@@ -34,9 +34,9 @@ Pick the animation method that matches your C64 RAM budget and visual goal:
    - **NTSC (60 Hz)**: `~16.67 ms` per video frame (`60` frames = `1` second).
 3. To add a **Tile Frame Animation**:
    - Click **`Add`** (or **`Duplicate`**), name it (for example, `Torch Flicker`), and **Right-click** any tile in the **Tileset Picker** to set the **Source Tile** placed on your map.
-   - **Double-click** tiles in the **Tileset Picker** to append frames onto the horizontal **Frame Sequence Filmstrip**, **Left-click** a tile to swap the selected frame, reorder frames with **`◀` / `▶`**, set frame durations (or click **`All`** to apply one duration across every frame), and check **Ping-Pong** for a back-and-forth loop.
+   - **Double-click** tiles in the **Tileset Picker** to append frames onto the horizontal **Frame Sequence Filmstrip**. **Left-click** a tile to swap the selected frame, or reorder frames with **`◀` / `▶`**. Set frame durations (or click **`All`** to apply one duration across every frame), and check **Ping-Pong** for a back-and-forth loop.
 4. To add a **Charset Pixel-Cycle Animation**:
-   - Switch to **Charset Pixel Cycles**, click **`Add Cycle`** (or **Right-click** any glyph in the **Charset Picker**), name it (for example, `Canal Flow L`), and **Left-click** a glyph in the **Charset Picker** to assign its **Character Index** (`0..255`).
+   - Switch to **Charset Pixel Cycles** and click **`Add Cycle`** (or **Right-click** any glyph in the **Charset Picker**). Name the cycle (for example, `Canal Flow L`), then **Left-click** a glyph in the **Charset Picker** to assign its **Character Index** (`0..255`).
    - Pick **Direction** (`↑ Up`, `↓ Down`, `← Left`, `→ Right`), set **Interval** (`frames`), and check **Multicolor 2-bit horizontal step** when scrolling `Left` or `Right` on multicolor glyphs.
 5. Use **Pause / Play**, **`◀` / `▶`** single-step, and **Speed (`0.5x`, `1x`, `2x`)** beside the **Live Preview** to inspect timing before clicking **OK**.
 6. Press ++p++ (or toggle **`Map -> Play Animations`**) to watch every animated tile and cycling character run on the Map canvas.

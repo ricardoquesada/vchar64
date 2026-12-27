@@ -38,9 +38,9 @@ VChar64 provides five defaults (`1: Solid`, `2: Platform`, `3: Hazard`, `4: Wate
 To rename materials, change overlay colors, load genre presets, or bulk-paint materials across your charset:
 
 1. Click the **`...`** button beside the **Material:** dropdown in the **Charset** toolbar (or select **`Map -> Edit Materials...`**).
-2. Edit any material's **Name** (`0–15`, up to 32 ASCII characters), click its **Color** swatch to choose a Material Vision tint, or pick a starter set from **Presets** (*Platformer*, *Top-Down RPG / Fortress*, or *Shoot-'em-Up*).
+2. Edit any material's **Name** (`0–15`, up to 32 ASCII characters), or click its **Color** swatch to pick a Material Vision tint. You can also load a starter set from **Presets** (*Platformer*, *Top-Down RPG / Fortress*, or *Shoot-'em-Up*).
 3. Check the **Export Constant** column as it updates live (for example, `"Bridge"` becomes `MAT_BRIDGE`, with warnings if two IDs collide) alongside each material's live assigned **Chars** count.
-4. Click any material ID (`0..15`) on the left to select it as your brush, then **Left-click or drag** across the **Charset Material Painter** on the right to bulk-paint characters (**Right-click or drag** clears back to `0: Air`). Check **Isolate selected material** to audit all glyphs using that ID.
+4. Click a material ID (`0..15`) on the left to pick your brush, then **Left-click or drag** across the **Charset Material Painter** on the right. **Right-click or drag** clears cells back to `0: Air`. Check **Isolate selected material** to audit all glyphs using that ID.
 5. Click **OK** to save definitions and painted character assignments in one undoable step (++ctrl+z++).
 
 ![Material Editor Dialog](assets/screenshot_material_dialog.png)

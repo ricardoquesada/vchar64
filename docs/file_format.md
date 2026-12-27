@@ -16,18 +16,18 @@ This reference specifies the binary layout of native **VChar64 `.vchar64proj` v6
 
 - **Byte Order**: All multi-byte integers (`u16`, `i16`, `u32`) are **little-endian**.
 - **Alignment**: Headers and records are tightly packed (`1`-byte alignment) with zero implicit padding.
-- **Colors**: VIC-II 4-bit color values (`0..15`) are masked with `& 0x0F`. Bitmap Screen RAM color bytes pack two 4-bit colors as `(VmxHi << 4) | VmxLo` (default `0x10` = white `1` on black `0`).
+- **Colors**: VChar64 masks VIC-II 4-bit color values (`0..15`) with `& 0x0F`. Bitmap Screen RAM color bytes pack two 4-bit colors as `(VmxHi << 4) | VmxLo` (default `0x10` = white `1` on black `0`).
 - **Strings**: Unless noted as UTF-8 (`"MNAM"`), text names are printable ASCII (`0x20..0x7E`), trimmed to their maximum length.
 - **Hard Bounds (Security & Validation)**:
-  - Characters (`num_chars`): `1..256` in Text/ECM modes; `1..4,096` in Bitmap modes.
-  - Tiles (`num_tiles`): `1..1,024` in Text/ECM modes; `1..4,096` in Bitmap modes.
+  - Characters (`num_chars`): `1..256` in Text/ECM modes, or `1..4,096` in Bitmap modes.
+  - Tiles (`num_tiles`): `1..1,024` in Text/ECM modes, or `1..4,096` in Bitmap modes.
   - Tile size (`tile_width × tile_height`): `1..32 × 1..32` characters.
   - Maps (`num_maps`): `1..255` maps per project.
-  - Map dimensions: `1..4,096` cells per axis; at most `16,777,216` cells per map and `67,108,864` aggregate cells across all maps.
-  - Metadata chunks: at most `256` trailing chunks; max payload `1 MiB` (`1,048,576` bytes) per chunk, except `"ENTY"` which allows up to `32 MiB` (`33,554,432` bytes).
+  - Map dimensions: `1..4,096` cells per axis. A file holds at most `16,777,216` cells per map and `67,108,864` aggregate cells across all maps.
+  - Metadata chunks: at most `256` trailing chunks. Each chunk allows a max payload of `1 MiB` (`1,048,576` bytes), except `"ENTY"` which allows up to `32 MiB` (`33,554,432` bytes).
 
 !!! info "Bitmap Color Terminology (`VmxHi`, `VmxLo`, `CmxLo`)"
-    In VIC-II / CharPad Pro terminology, **`Vmx`** is the **Video Matrix** (Screen RAM, e.g. `$0400–$07E7`), **`Cmx`** is the **Color Matrix** (`$D800` Color RAM), and **`Hi` / `Lo`** refer to the high nybble (`bits 7..4`) and low nybble (`bits 3..0`) of a byte:
+    In VIC-II and CharPad Pro terminology, **`Vmx`** is the **Video Matrix** (Screen RAM, e.g. `$0400–$07E7`). **`Cmx`** is the **Color Matrix** (`$D800` Color RAM). **`Hi`** and **`Lo`** refer to the high nybble (`bits 7..4`) and low nybble (`bits 3..0`) of a byte:
 
     | Pixel Bits | Bitmap Hi-Res (1bpp) | Bitmap Multicolor (2bpp) |
     | :--- | :--- | :--- |
@@ -62,10 +62,10 @@ flowchart LR
 | **v3** | PRG export addresses, `export_features`, `export_format`, `keyboard_mapping`. |
 | **v4** | Extended Color Mode (`vic_res = 2`) and `bg_color_3` (`$D024`). |
 | **v5** | 16-byte `VChar64V5ExtHeader`, `1..255` maps, Arbitrary tile table (`1..1,024` tiles), 16-bit LE maps, per-map `$D800` Color RAM planes. |
-| **v6** | Bitmap Hi-Res / Multicolor (`vic_res = 3..4`), up to `4,096` chars/tiles, 2D Sheet layout, `Per Char Def` color mode, 16-bit tile table cells, variable per-map sizes, Bitmap Screen RAM color planes, and trailing FourCC metadata chunks. |
+| **v6** | Bitmap Hi-Res and Multicolor (`vic_res = 3..4`), up to `4,096` chars/tiles, and 2D Sheet layout. Also adds `Per Char Def`, 16-bit tile tables, variable map sizes, Screen RAM colors, and FourCC chunks. |
 
 !!! note "Automatic v5 Fallback on Save"
-    VChar64 writes **v5** when a Text/ECM project uses uniform map sizes, `<= 256` characters, no Screen RAM color planes, no 2D Sheet layout, and no trailing metadata chunks. Whenever any v6 feature or metadata chunk is present, VChar64 writes **v6**. External writers can always emit **v6** directly.
+    VChar64 writes **v5** when a Text/ECM project uses uniform map sizes and `<= 256` characters. It also requires no Screen RAM color planes, no 2D Sheet layout, and no trailing metadata chunks. Whenever any v6 feature or metadata chunk is present, VChar64 writes **v6**. External writers can always emit **v6** directly.
 
 ---
 
@@ -76,16 +76,16 @@ Located at file offset `0x00` through `0x1F`:
 | Offset | Size | Type | Field | Description |
 | :--- | :--- | :--- | :--- | :--- |
 | `0x00` | `5` | `char[5]` | `id` | ASCII magic `"VChar"` (`56 43 68 61 72`). |
-| `0x05` | `1` | `u8` | `version` | Format version (`6` for v6; `5` for v5). |
+| `0x05` | `1` | `u8` | `version` | Format version (`6` for v6, `5` for v5). |
 | `0x06` | `4` | `u8[4]` | `colors` | Base VIC-II pen colors (`0..15`): `[0]` BG0 (`$D021`), `[1]` MC1/BG1/VmxHi (`$D022`), `[2]` MC2/BG2/VmxLo (`$D023`), `[3]` Global FG/CmxLo (`$D800`). |
 | `0x0A` | `1` | `u8` | `vic_res` | Video mode: `0` = Hi-Res, `1` = Multicolor, `2` = ECM, `3` = Bitmap Hi-Res *(v6)*, `4` = Bitmap Multicolor *(v6)*. |
-| `0x0B` | `2` | `u16 LE` | `num_chars` | Active character count (`256` typical in Text/ECM; `1..4,096` in Bitmap v6). |
+| `0x0B` | `2` | `u16 LE` | `num_chars` | Active character count (`256` typical in Text/ECM, `1..4,096` in Bitmap v6). |
 | `0x0D` | `1` | `u8` | `tile_width` | Tile width in characters (`1..32`). |
 | `0x0E` | `1` | `u8` | `tile_height` | Tile height in characters (`1..32`). |
-| `0x0F` | `1` | `u8` | `char_interleaved` | Formulaic interleave stride (`1..255`). Must be `1` for Arbitrary layout; holds row stride (`>= tile_width`, default `16`) for 2D Sheet layout. |
+| `0x0F` | `1` | `u8` | `char_interleaved` | Formulaic interleave stride (`1..255`). Must be `1` for Arbitrary layout. Holds row stride (`>= tile_width`, default `16`) for 2D Sheet layout. |
 | `0x10` | `1` | `u8` | `color_mode` | Foreground color mode: `0` = Global, `1` = Per Tile, `2` = Per Map Cell (`$D800`), `3` = Per Char Def *(v6)*. |
-| `0x11` | `2` | `u16 LE` | `map_width` | Width in tiles of map `0` (and all maps when uniform; `1..4,096`). |
-| `0x13` | `2` | `u16 LE` | `map_height` | Height in tiles of map `0` (and all maps when uniform; `1..4,096`). |
+| `0x11` | `2` | `u16 LE` | `map_width` | Width in tiles of map `0` (and all maps when uniform, `1..4,096`). |
+| `0x13` | `2` | `u16 LE` | `map_height` | Height in tiles of map `0` (and all maps when uniform, `1..4,096`). |
 | `0x15` | `2` | `u16 LE` | `address_charset` | PRG export load address for charset (default `0x3800`). |
 | `0x17` | `2` | `u16 LE` | `address_map` | PRG export load address for map (default `0x4000`). |
 | `0x19` | `2` | `u16 LE` | `address_attribs` | PRG export load address for colors/attribs (default `0x4400`). |
@@ -122,22 +122,22 @@ Immediately follows `VChar64Header` at file offset `0x20` through `0x2F` in all 
 | :--- | :--- | :--- | :--- | :--- |
 | `0x20` | `1` | `u8` | `tile_layout_mode` | `0` = Formulaic (Linear/Interleaved), `1` = Arbitrary (`_tileTable`), `2` = Formulaic 2D Sheet *(v6 Text/ECM only)*. |
 | `0x21` | `1` | `u8` | `map_cell_width` | Bytes per map cell: `1` (`u8`, requires `num_tiles <= 256`) or `2` (`u16 LE`). |
-| `0x22` | `2` | `u16 LE` | `num_tiles` | Active tile count (`1..1,024` in Text/ECM; `1..4,096` in Bitmap). In Formulaic modes, must equal the exact formula tile count (see below). |
-| `0x24` | `2` | `u16 LE` | `colors_count` | Number of bytes in the Tile Colors plane (`1..max_allowed_tiles`; typically `num_tiles` in Arbitrary mode or `max(256, num_tiles)` in Formulaic mode). |
+| `0x22` | `2` | `u16 LE` | `num_tiles` | Active tile count (`1..1,024` in Text/ECM, `1..4,096` in Bitmap). In Formulaic modes, must equal the exact formula tile count (see below). |
+| `0x24` | `2` | `u16 LE` | `colors_count` | Byte count in the Tile Colors plane (`1..max_allowed_tiles`). Typically `num_tiles` in Arbitrary mode or `max(256, num_tiles)` in Formulaic mode. |
 | `0x26` | `2` | `u16 LE` | `address_tiles` | PRG export load address for `-tiles` (default `0x4800`). |
 | `0x28` | `1` | `u8` | `map_export_width` | Exported map cell width preference: `0` = Auto, `1` = 8-bit, `2` = 16-bit LE. |
-| `0x29` | `1` | `u8` | `tile_table_cell_width` | *(v6; `0` in v5)* Bytes per Arbitrary tile table entry: `1` (`u8`) or `2` (`u16 LE`, used when `num_chars > 256`). |
-| `0x2A` | `1` | `u8` | `has_screen_colors` | *(v6; `0` in v5)* `1` if Screen RAM color planes follow the `$D800` color maps; `0` otherwise. |
-| `0x2B` | `2` | `u16 LE` | `address_screen_colors` | *(v6; `0` in v5)* PRG export load address for `-screen-colors` (default `0x4C00`). |
-| `0x2D` | `1` | `u8` | `v6_flags` | *(v6; `0` in v5)* Bit `0` (`0x01`): trailing FourCC metadata chunks present. Bit `1` (`0x02`): per-map variable dimension table present. |
+| `0x29` | `1` | `u8` | `tile_table_cell_width` | *(v6, `0` in v5)* Bytes per Arbitrary tile table entry: `1` (`u8`) or `2` (`u16 LE`, used when `num_chars > 256`). |
+| `0x2A` | `1` | `u8` | `has_screen_colors` | *(v6, `0` in v5)* `1` if Screen RAM color planes follow the `$D800` color maps, `0` otherwise. |
+| `0x2B` | `2` | `u16 LE` | `address_screen_colors` | *(v6, `0` in v5)* PRG export load address for `-screen-colors` (default `0x4C00`). |
+| `0x2D` | `1` | `u8` | `v6_flags` | *(v6, `0` in v5)* Bit `0` (`0x01`): trailing FourCC metadata chunks present. Bit `1` (`0x02`): per-map variable dimension table present. |
 | `0x2E` | `2` | `u8[2]` | `reserved` | Zero-filled (`0x00, 0x00`). |
 
 !!! info "Formulaic `num_tiles` Requirement"
-    When `tile_layout_mode` is `0` (**Formulaic**), the importer verifies:
+    When `tile_layout_mode` is `0` (**Formulaic**), the importer checks:
 
     `num_tiles == max(1, num_chars / (tile_width * tile_height))`
 
-    When `tile_layout_mode` is `2` (**Formulaic 2D Sheet**, Text/ECM only, with `row_stride = char_interleaved >= tile_width`), it verifies:
+    When `tile_layout_mode` is `2` (**Formulaic 2D Sheet**, Text/ECM only, with `row_stride = char_interleaved >= tile_width`), it checks:
 
     `num_tiles == max(1, (row_stride / tile_width) * ((num_chars / row_stride) / tile_height))`
 
@@ -155,13 +155,13 @@ Starting at file offset `0x30`, the binary planes appear in the following exact 
 ### 2. Tile Colors Plane
 
 - **Size**: `colors_count` bytes.
-- **Layout**: One byte per tile (`& 0x0F`), storing per-tile `$D800` Color RAM foreground colors (`0..15`; default `11`).
+- **Layout**: One byte per tile (`& 0x0F`), storing per-tile `$D800` Color RAM foreground colors (`0..15`, default `11`).
 
 ### 3. Arbitrary Tile Composition Table *(Conditional)*
 
 - **Present when**: `tile_layout_mode == 1`.
 - **Size**: `num_tiles * tile_width * tile_height * tile_table_cell_width` bytes.
-- **Layout**: Flat array of character indices (`u8` if `tile_table_cell_width == 1`, `u16 LE` if `2`). Sub-character `(sub_x, sub_y)` of tile `t` is stored at entry index:
+- **Layout**: Flat array of character indices (`u8` if `tile_table_cell_width == 1`, `u16 LE` if `2`). Sub-character `(sub_x, sub_y)` of tile `t` sits at entry index:
 
 ```text
 entry_index = t * (tile_width * tile_height) + sub_y * tile_width + sub_x
@@ -212,7 +212,7 @@ When `(v6_flags & 0x01) != 0`, zero or more IFF-style chunks follow immediately 
 
 !!! info "Forward Compatibility & Chunk Order"
     - Chunks may appear in any order, though VChar64 writes them in the table order below.
-    - All metadata chunks are optional; omitted chunks take project defaults.
+    - All metadata chunks are optional. Omitted chunks take project defaults.
     - Readers **must** skip unknown FourCC IDs by advancing `byte_length` bytes (and enforcing the chunk size/count limits).
 
 ### Chunk Summary Table
@@ -248,7 +248,7 @@ Stores UTF-8 map names (clamped to `64` characters on load):
 | Field | Type | Description |
 | :--- | :--- | :--- |
 | `entry_count` | `u16 LE` | Number of map name entries (`num_maps`). |
-| `entries[entry_count]` | repeated | Each entry is `u16 LE utf8_len` followed by `utf8_len` UTF-8 bytes (no NUL terminator). |
+| `entries[entry_count]` | repeated | Each entry holds `u16 LE utf8_len` and then `utf8_len` UTF-8 bytes (no NUL terminator). |
 
 ---
 
@@ -263,8 +263,8 @@ Stores proportional font metrics, Unicode code points, kerning pairs, and kernin
 | `2` | `u8` | `default_tracking_px` | Default inter-glyph tracking in pixels (`0..64`). |
 | `3` | `u8` | `reserved` | `0x00`. |
 | `4` | `u16 LE` | `address_kerning` | PRG export load address for `-kerning` (default `0x5000`). |
-| `6` | `u16 LE` | `glyph_count` | Number of glyph entries (`0` if disabled; `1..num_tiles` if enabled). |
-| `8` | `u16 LE` | `pair_count` | Number of kerning pairs (`0` if disabled; `0..65,535` if enabled). |
+| `6` | `u16 LE` | `glyph_count` | Number of glyph entries (`0` if disabled, `1..num_tiles` if enabled). |
+| `8` | `u16 LE` | `pair_count` | Number of kerning pairs (`0` if disabled, `0..65,535` if enabled). |
 
 Followed immediately by:
 
@@ -294,7 +294,7 @@ Stores 4-bit per-character collision/material IDs (`0..15`) and material export 
 | :--- | :--- | :--- |
 | `export_enabled` | `u8` | `0` or `1` (`EXPORT_FEATURE_CHAR_MATERIALS`). |
 | `address_materials` | `u16 LE` | PRG export load address for `-materials` (default `0x5400`). |
-| `count` | `u16 LE` | Material byte count (`0..num_chars`; `0` allowed when only export prefs differ). |
+| `count` | `u16 LE` | Material byte count (`0..num_chars`). `0` is valid when only export preferences differ. |
 | `materials[count]` | `u8[count]` | Per-character 4-bit material ID (`& 0x0F`). |
 
 ---
@@ -307,7 +307,7 @@ Stores 8-bit per-tile gameplay tags (`0..255`) and tile-tag export settings:
 | :--- | :--- | :--- |
 | `export_enabled` | `u8` | `0` or `1` (`EXPORT_FEATURE_TILE_TAGS`). |
 | `address_tile_tags` | `u16 LE` | PRG export load address for `-tile-tags` (default `0x5800`). |
-| `count` | `u16 LE` | Tag byte count (`0..num_tiles`; `0` allowed when only export prefs differ). |
+| `count` | `u16 LE` | Tag byte count (`0..num_tiles`). `0` is valid when only export preferences differ. |
 | `tags[count]` | `u8[count]` | Per-tile 8-bit tag (`0..255`). |
 
 ---
@@ -319,7 +319,7 @@ Stores per-tile names (sanitized to printable ASCII, max `32` characters):
 | Field | Type | Description |
 | :--- | :--- | :--- |
 | `entry_count` | `u16 LE` | Number of tile name entries (`<= num_tiles`). |
-| `entries[entry_count]` | repeated | Each entry is `u16 LE byte_len` followed by `byte_len` ASCII/UTF-8 bytes. |
+| `entries[entry_count]` | repeated | Each entry holds `u16 LE byte_len` and then `byte_len` ASCII/UTF-8 bytes. |
 
 ---
 
@@ -355,7 +355,7 @@ Each **Terrain Set** record contains:
 | `terrain_count` | `u8` | Number of named terrains (`0..15`, 1-based IDs `1..terrain_count`). |
 | `terrains[terrain_count]` | repeated | Each terrain: `u8 r`, `u8 g`, `u8 b`, `u8 name_len` (`0..32`), `char[name_len]`. |
 | `mask_count` | `u16 LE` | Number of non-empty tile masks (`0..4,096`). |
-| `masks[mask_count]` | repeated | `7` bytes each: `u16 LE tile_id`, `u8 base_terrain`, `u8 sides[4]` (`N, E, S, W` in Edge mode; `NW, NE, SW, SE` in Corner mode). |
+| `masks[mask_count]` | repeated | `7` bytes each: `u16 LE tile_id`, `u8 base_terrain`, `u8 sides[4]` (`N, E, S, W` in Edge mode, `NW, NE, SW, SE` in Corner mode). |
 
 ---
 
@@ -511,7 +511,7 @@ Stores the active [Text Mode Key Map](hardware_and_keymaps.md#part-3-text-mode-k
 
 ### `BNKS` — Shared Charset / Tileset Banks
 
-Stores up to `64` shared Charset/Tileset banks for Character Mode projects (`Hi-Res`, `Multicolor`, `ECM`; ignored in Bitmap modes). **Bank `0`** always lives in the primary v6 body (and Bank `0`'s `CHCL`/`CHMT`/`TLTG`/`TLNM` chunks), while `"BNKS"` carries all bank names (`0..bank_count - 1`) followed by the full asset payloads for **Banks `1..bank_count - 1`** (max chunk payload `16 MiB`):
+Stores up to `64` shared Charset/Tileset banks for Character Mode projects (`Hi-Res`, `Multicolor`, `ECM`). VChar64 ignores this chunk in Bitmap modes. **Bank `0`** always lives in the primary v6 body (along with its `CHCL`/`CHMT`/`TLTG`/`TLNM` chunks). `"BNKS"` carries all bank names (`0..bank_count - 1`) and full asset payloads for **Banks `1..bank_count - 1`** (max payload `16 MiB`):
 
 | Field | Type | Description |
 | :--- | :--- | :--- |
@@ -527,10 +527,10 @@ Each **Bank `1..N-1`** record contains:
 | `char_count` | `u16 LE` | Characters in bank (`1..256`). |
 | `charset` | `u8[char_count * 8]` | Raw `8×8` glyph bitmaps. |
 | `num_tiles` | `u16 LE` | Tile count for this bank (`1..4,096` in Arbitrary mode). |
-| `colors_count` | `u16 LE` | Tile color entries (`num_tiles` in Arbitrary mode; `max(256, num_tiles)` in Formula mode). |
+| `colors_count` | `u16 LE` | Tile color entries (`num_tiles` in Arbitrary mode, or `max(256, num_tiles)` in Formula mode). |
 | `tile_colors` | `u8[colors_count]` | Per-tile `$D800` foreground color (`& 0x0F`). |
 | `tile_table` | *(Arbitrary mode only)* | `u8 tile_table_cell_width` (`1`), followed by `num_tiles * tile_width * tile_height` glyph indices. |
-| `meta_flags` | `u8` | Bit `0`: per-char colors (`CHCL`); Bit `1`: char materials (`CHMT`); Bit `2`: tile tags (`TLTG`); Bit `3`: tile names (`TLNM`). |
+| `meta_flags` | `u8` | Bit `0`: per-char colors (`CHCL`). Bit `1`: char materials (`CHMT`). Bit `2`: tile tags (`TLTG`). Bit `3`: tile names (`TLNM`). |
 | `optional_meta` | variable | For each set bit in `meta_flags` (in bit order `0..3`): `u16 LE count` followed by `u8[count]` bytes (or `count` length-prefixed `u16 LE + ASCII` strings for tile names). |
 
 ---
@@ -634,5 +634,5 @@ def write_vchar64_v6(
         f.write(mnam_chunk)
 ```
 
-!!! tip "Verify generated files with `vchar64-cli`"
-    Run `vchar64-cli info your_project.vchar64proj --json` to validate headers, planes, and chunks against VChar64's production importer.
+!!! tip "Check generated files with `vchar64-cli`"
+    Run `vchar64-cli info your_project.vchar64proj --json` to check headers, planes, and chunks against VChar64's production importer.

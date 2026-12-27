@@ -26,7 +26,7 @@ Open **`Tools -> Target Hardware Profile...`** to inspect or switch the active p
 ![Target Hardware Profile Dialog](assets/screenshot_hardware_profile.png)
 
 /// caption
-Target Hardware Profile dialog (`Tools -> Target Hardware Profile...`) displaying the Atari 8-bit ANTIC/GTIA profile saved in [`examples/demo_atari_profile_keymap.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_atari_profile_keymap.vchar64proj).
+Target Hardware Profile dialog (`Tools -> Target Hardware Profile...`) showing the Atari 8-bit ANTIC/GTIA profile saved in [`examples/demo_atari_profile_keymap.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_atari_profile_keymap.vchar64proj).
 ///
 
 ---

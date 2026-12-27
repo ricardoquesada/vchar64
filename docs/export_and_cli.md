@@ -59,7 +59,7 @@ Match the exported byte order to your scrolling or room-loading engine:
 
 - **Row-Major (`row-major`, default)**: Left-to-right, top-to-bottom rows. Use for static screens and vertical scrollers (*Commando*, *1942*).
 - **Column-Major (`column-major`)**: Top-to-bottom columns moving left-to-right. Use for horizontal scrollers (*Giana Sisters*, *Sanxion*) so each incoming screen column is one contiguous ROM slice.
-- **Room-Sliced (`room-sliced`)**: Groups cells sequentially by **Room Grid** rooms (from `Map -> Map Properties...`), with each room stored row-major. When Per-Room Color Overrides (`RCOL`) are defined, ASM and C exports automatically append a `<label>_room_colors` 5-byte-per-room palette table (`BG, MC1, MC2, FG, BG3`). When Per-Room Charset Bank Overrides (`RBNK`) are defined, ASM and C exports automatically append a `<label>_room_banks` 1-byte-per-room bank lookup table. Use for flip-screen adventures and Metroidvania games.
+- **Room-Sliced (`room-sliced`)**: Groups cells sequentially by **Room Grid** rooms (from `Map -> Map Properties...`), with each room stored row-major. When a map uses Per-Room Color Overrides (`RCOL`), ASM and C exports append a `<label>_room_colors` 5-byte-per-room palette table (`BG, MC1, MC2, FG, BG3`). When a map uses Per-Room Charset Bank Overrides (`RBNK`), ASM and C exports append a `<label>_room_banks` 1-byte-per-room bank lookup table. Use for flip-screen adventures and Metroidvania games.
 
 ### Multi-Bank Export Behavior
 
@@ -146,7 +146,7 @@ Use External Commands to assemble your game and launch VICE directly from inside
 | `%clibin` | Full path to the bundled `vchar64-cli` executable |
 
 3. Check **Save project before running** or **Run quick export before running**.
-4. Press ++f5++ (`Tools -> Run External Command`) to save, export, assemble, and launch your build. VChar64 expands macros in a single pass with automatic shell quoting and runs the command asynchronously in a non-modal output window with **Terminate** and **Close** controls.
+4. Press ++f5++ (`Tools -> Run External Command`) to save, export, assemble, and launch your build. VChar64 expands macros in one pass with automatic shell quoting. It runs the command asynchronously in a non-modal output window with `Terminate` and `Close` buttons.
 
 ```bash
 # Example External Command (64tass + VICE):

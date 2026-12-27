@@ -89,16 +89,16 @@ Entity & Trigger Zone Editor configuring 6 Entity Types (`Player`, `Guard`, `Ite
 Fine-tune every entity placed on the current map:
 
 - Filter by Entity Type or sort by **Order**, **By X**, **By Y**, or **By Room**.
-- **Drag any entity badge** directly on the **live map preview** to reposition it, **Right-click** any tile to place the selected entity there, or **Double-click** an empty tile to add a new entity at that location.
-- Use **Add Entity**, **Duplicate**, or **Remove** to manage instances directly inside the dialog.
-- Change the entity's **Type** from the color-badged dropdown (click **Apply Defaults** to reset its parameters to the new type's defaults), and fine-tune **X**, **Y**, and per-instance parameter bytes. Unused parameters beyond `paramCount` appear disabled so you know exactly which bytes VChar64 exports.
+- **Drag any entity badge** on the **live map preview** to reposition it. **Right-click** a tile to move the selected entity there, or **Double-click** an empty tile to add one.
+- Use `Add Entity`, `Duplicate`, or `Remove` to manage instances directly inside the dialog.
+- Change the entity's **Type** from the color-badged dropdown, and click **Apply Defaults** to reset its parameters. Fine-tune **X**, **Y**, and per-instance parameter bytes. Unused parameters beyond `paramCount` appear disabled so you know exactly which bytes VChar64 exports.
 
 #### Tab 3: Trigger Zones *(Active Map)*
 
 Edit every Trigger Zone on the current map:
 
-- **Drag a zone** on the **live map preview** to move it, **drag its corners or edges** to resize it, or **Right-click / Right-drag** to reposition or redraw it directly (or use **Add Zone**, **Duplicate**, and **Remove**).
-- Rename zones (for example, `Ambush`, `Boss Arena`, `Key`), adjust clamped tile coordinates (**X**, **Y**, **W**, **H**) and the 8-bit **Tag** (`0..255`), and inspect live tile coverage and entity counts inside the zone.
+- **Drag a zone** on the **live map preview** to move it, or **drag its corners or edges** to resize it. You can also **Right-click / Right-drag** to reposition or redraw it, or use `Add Zone`, `Duplicate`, and `Remove`.
+- Rename zones (for example, `Ambush`, `Boss Arena`, `Key`) and adjust clamped coordinates (**X**, **Y**, **W**, **H**) and **Tag** (`0..255`). Inspect live tile coverage and entity counts inside the zone.
 
 !!! note "Automatic Map Transform Sync"
     Entities and Trigger Zones stay aligned when you edit your map. Cropping, resizing, flipping horizontally or vertically, and scrolling regions (`Map` menu) move or clamp entities and zones automatically. Each map in a multi-map project owns its own independent entity layer.
@@ -115,7 +115,7 @@ Edit every Trigger Zone on the current map:
 ### Binary / ASM Layout
 
 - On maps `<= 255×255`, VChar64 writes compact 8-bit coordinates: `x, y, typeId, p0..pN` (only the `paramCount` active parameter bytes), ending with `$ff`. In RAW and PRG binary exports, trigger zones follow immediately after the entity end sentinel as `x, y, w, h, tag` records terminated by a `$ff` zone end sentinel.
-- On wide maps (`width > 255` or `height > 255`), VChar64 upgrades coordinates to 16-bit little-endian `.word` values automatically for both entities and trigger zones, and emits a 2-byte `$ffff` (`0xFFFF`) end sentinel instead of 1-byte `$ff`.
+- On wide maps (`width > 255` or `height > 255`), VChar64 upgrades entity and trigger zone coordinates to 16-bit little-endian `.word` values automatically. It also writes a 2-byte `$ffff` (`0xFFFF`) end sentinel instead of 1-byte `$ff`.
 
 === "6502 Assembly (64tass)"
 

@@ -6,17 +6,27 @@
 
 ![VChar64 screenshot](docs/vchar64_screenshot.png)
 
+*VChar64 workspace showing Tile Inspector, Map canvas, VIC-II Colors, Tileset, and Charset docks.*
+
+![VChar64 Room Grid — Bruce Lee 20-room, 3-bank world](docs/assets/screenshot_room_grid.png)
+
+*Room Grid (`5×4` rooms, `40×11` tiles per room) editing [`examples/game_bruce_lee_world_multi_charset_1x2_room_grid.vchar64proj`](examples/game_bruce_lee_world_multi_charset_1x2_room_grid.vchar64proj) with per-room VIC-II palettes and 3 shared Charset/Tileset Banks.*
+
+![VChar64 Multi-Map — Maniac Mansion 52-room, 52-bank project](docs/assets/screenshot_multimap.png)
+
+*Multi-map workspace editing [`examples/game_maniac_mansion_multi_charset_multimap.vchar64proj`](examples/game_maniac_mansion_multi_charset_multimap.vchar64proj) with 52 named room tabs, independent map dimensions, and 52 shared Charset/Tileset Banks.*
+
 ## About
 
-VChar64 is a multiplatform graphics editor for Commodore 64 and classic 8-bit computers. It edits charsets, tilesets, bitmaps, proportional fonts, maps, collision materials, autotiled terrains, entities, and animations.
+VChar64 is a multiplatform graphics editor for Commodore 64 and classic 8-bit computers. It edits charsets, tilesets, bitmaps, proportional fonts, multi-map worlds, Room Grids, collision materials, autotiled terrains, entities, and animations.
 
-Read the full User Guide in [docs/index.md](docs/index.md) (built with MkDocs Material via `mkdocs serve`).
+Read the full User Guide online at [retro.moe/vchar64](https://retro.moe/vchar64/) or locally in [docs/index.md](docs/index.md) (built with MkDocs Material via `mkdocs serve`).
 
 I built VChar64 for my own C64 projects. You can send pull requests, report bugs, or suggest improvements on GitHub.
 
 ## Features
 
-### VIC-II Display, Palettes, and Hardware Profiles
+### VIC-II Modes, Palettes, and Hardware Profiles
 
 - **5 VIC-II modes**:
   - Hi-Res (`256` chars)
@@ -31,23 +41,25 @@ I built VChar64 for my own C64 projects. You can send pull requests, report bugs
 ### Character, Tile, Map, Material, Terrain, and Entity Editing
 
 - **Character and tile tools**: Cut, Copy, Paste (including reference-only paste), Clear, Invert, Flip, Rotate, Shift, Pixel Flood Fill, Symmetry Mirror, and Swap Pens.
-- **Tile system**: Edit tiles from `1×1` to `32×32` characters in Formulaic or Arbitrary Tile Composition layouts (up to `1,024` tiles in Text/ECM or `4,096` in Bitmap).
-- **Multi-map editor**: Store up to `255` named maps per project with independent dimensions, per-map and per-room VIC-II color overrides, and Room Grid rooms. Use multi-tile stamps, Random Stamp mode, Stamp Memory (`1–9`), and 7 Text Mode Key Maps (`.kmp`).
-- **Materials and Material Vision (`M`)**: Assign 4-bit collision IDs (`0–15`) per character, edit material names and overlay colors, inspect levels with Material Vision, and export `MAT_*` constants.
-- **Terrains and Autotiling (`A`)**: Define 4-bit Edge (`NESW`) or Corner (`Wang`) terrain sets and paint connected walls, pipes, roads, and coastlines automatically.
-- **Entities and Trigger Zones (`N`)**: Place grid-aligned 8-bit objects (spawns, enemies, pickups, doors) with up to 4 byte parameters. Draw Trigger Zones (`Shift+Drag`) and export sorted tables.
+- **Tile system**: Edit tiles from `1×1` to `32×32` characters. Use Formulaic (**Linear**, **Interleaved**, or **2D Charset Sheet**) or **Arbitrary Tile Composition** layouts (`1,024` tiles in Text/ECM, `4,096` in Bitmap).
+- **Shared Charset / Tileset Banks**: Store up to `64` independent Charset/Tileset Banks per project in Character modes (`Hi-Res`, `Multicolor`, `ECM`). Banks resolve as `Room -> Map -> Bank 0` with live dock switching and a Bank Manager.
+- **Multi-map editor and Room Grid**: Store up to `255` named maps per project with independent dimensions, per-map and per-room VIC-II palettes, and Room Grid overlays (`R0`, `R1`, `R{N} · B{K}`). Edit room colors live in the Colors dock, use multi-tile stamps, Random Stamp mode, Stamp Memory (`1–9`), and 7 Text Mode Key Maps (`.kmp`).
+- **Materials and Material Vision (`M`)**: Assign 4-bit collision IDs (`0–15`) per character and bulk-paint glyphs in the `16×16` Charset Material Painter. Inspect levels with Material Vision and export `MAT_*` constants.
+- **Terrains and Autotiling (`A`)**: Define 4-bit Edge (`NESW`) or Corner (`Wang`) terrain sets with a 16-pattern checklist and test sandbox. Paint connected walls, pipes, roads, and coastlines automatically.
+- **Entities and Trigger Zones (`N`)**: Place grid-aligned 8-bit objects (spawns, enemies, pickups, doors) with up to 4 byte parameters. Drag objects on live map previews, draw Trigger Zones (`Shift+Drag`), and export sorted tables.
 
 ### Animations, Fonts, and Live Previews
 
-- **Tile and Charset Animations (`P`)**: Author PAL (`50 Hz`) or NTSC (`60 Hz`) tile frame sequences and zero-extra-char charset pixel cycles with non-destructive playback.
+- **Tile and Charset Animations (`P`)**: Author PAL (`50 Hz`) or NTSC (`60 Hz`) tile sequences and zero-extra-char charset pixel cycles. Edit frames with the filmstrip, inline pickers, and non-destructive live playback.
 - **Live previews**: Toggle PAL chroma-bleed and CRT scanlines, or stream live graphics over TCP/IP to real C64 hardware with the [TCP/IP server](server/README.md).
-- **Fonts, Kerning, and Optimizer**: Import `.ttf`/`.otf` fonts, compute optical or TrueType kerning tables, and delete duplicate or unused characters and tiles.
+- **Fonts, Kerning, and Optimizer**: Import `.ttf`/`.otf` fonts and compute optical or TrueType kerning tables on Pixel or 8-pixel (`Bitmap/ORA` and `Char-Cell`) grids. Deduplicate unused characters and tiles per bank or across all banks.
 
-### Import, Export, and Headless CLI
+### Import, Export, Examples, and Headless CLI
 
-- **Import (drag-and-drop)**: Open `.vchar64proj` (`v1–v6`), CharPad `.ctm` (`v4–v9`), and Koala (`.koa`, `.kla`). Import images (including PETSCII), VICE `.vsf` snapshots, TrueType/OpenType fonts, and raw/PRG binaries.
-- **Export**: Write RAW (`.bin`), PRG (`.prg`), 6502 Assembly (64tass, KickAssembler, ca65, ACME, DASM), ISO C17 (`.c`), and PNG.
+- **Import (drag-and-drop)**: Open `.vchar64proj` (`v1–v6`), CharPad `.ctm` (`v4–v9`), and Koala (`.koa`, `.kla`). Import images (including PETSCII), TrueType/OpenType fonts, and raw/PRG/Atari `.fnt` binaries. Rip C64/C128 **VICE `.vsf` snapshots** in the **VICE Snapshot Studio** with a 64 KiB RAM Map, Screen-Anchored map discovery, non-destructive crop, multi-bank import, and merge-into-project.
+- **Export**: Write RAW (`.bin`), PRG (`.prg`), 6502 Assembly (64tass, KickAssembler, ca65, ACME, DASM), ISO C17 (`.c`), and PNG. Export shared banks, per-room color tables, materials, tile tags, entities, and kerning tables.
 - **Build automation**: Run row-major, column-major, room-sliced, RLE-compressed, or single-file bundled exports from the GUI, External Commands (`F5`), or headless `vchar64-cli`.
+- **Bundled examples**: Explore 30+ `.vchar64proj` projects in [`examples/`](examples/). The collection includes authentic C64 game worlds (*Bruce Lee*, *Maniac Mansion*, *Antiriad*, *Cauldron II*, *H.E.R.O.*, *Commando*, *Zak McKracken*, *Impossible Mission*, *Rick Dangerous*, *Boulder Dash*). It also includes classic fonts and feature demos.
 
 ## Requirements
 

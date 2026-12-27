@@ -35,7 +35,7 @@ Select **`View -> Layouts -> Charset Design`** to expand the **Charset** and **T
 
 - **Pixel Editing in Tile Inspector**: Left-click to paint the active VIC-II pen, or right-click to paint Background (`$D021`). Toggle **Pixel Flood Fill**, **`1×1`/`2×2` Brush**, or **H/V Symmetry** from the Tile Inspector toolbar.
 - **Fast Glyph Transforms (`Tile` menu)**: Flip horizontally or vertically, rotate 90 degrees, shift pixels with wraparound (for scrolling charsets), invert bits, or swap pen colors (`Tile -> Swap Pens...`).
-- **Tile Compose Mode**: For `2×2` or larger demoscene fonts, build glyphs from shared `8×8` characters in the **Charset** dock so duplicate corners and borders reuse one character slot.
+- **Tile Compose Mode**: For `2×2` or larger demoscene fonts, build glyphs from shared `8×8` characters in the **Charset** dock. Duplicate corners and borders then reuse one character slot.
 - **Direct Binary Round-Trip**: Open or export raw `2 KiB` charsets (`.raw`, `.64c`, `.prg`, or Atari `.fnt`) directly when you only need character data.
 
 ![Multicolor 2x2 Font in Charset Design Layout](assets/screenshot_charset_editing.png)
@@ -44,7 +44,7 @@ Select **`View -> Layouts -> Charset Design`** to expand the **Charset** and **T
 Charset Design layout editing a classic C64 multicolor `2×2` font in [`examples/font_doppel_2x2.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/font_doppel_2x2.vchar64proj).
 ///
 
-For `1×1` (`8×8`) single-character work, every tile corresponds directly to one glyph in the **Charset** dock. In Extended Color Mode (`ECM`), VChar64 displays all four background banks (`$D021..$D024`) simultaneously in the Charset dock:
+For `1×1` (`8×8`) single-character work, every tile corresponds directly to one glyph in the **Charset** dock. In Extended Color Mode (`ECM`), VChar64 shows all four background banks (`$D021..$D024`) simultaneously in the Charset dock:
 
 ![1x1 Extended Color Mode Charset Editing](assets/screenshot_charset_1x1_ecm.png)
 
@@ -107,12 +107,12 @@ One `.vchar64proj` v6 file holds up to **255 maps** with independent dimensions.
 - Add, duplicate, rename, delete, or drag-reorder maps from the **Map** menu or by right-clicking map tabs.
 - Open `Map -> Map Properties...` to configure:
     - **Per-Map Color Overrides**: Override `$D021..$D024` and global foreground color (or Bitmap Screen Hi/Lo/Color RAM registers) per map. For example, reuse one tileset as a green forest on Map 1 and a dark lava cave on Map 2.
-    - **Room Grid & Per-Room Color Overrides**: Show a cyan dashed room grid (for example `40×25` or `16×12` tiles) with optional `R0`, `R1`, `R2` badges (also imported automatically from CharPad Pro CTM v9 Flexi-Grid settings), and assign custom VIC-II palettes to individual rooms (`R0`, `R1`, ...) across all 5 VIC-II modes (`Room -> Map -> Base` precedence). Room-Sliced Map Export emits a `<label>_room_colors` table automatically when overrides are active.
-- Use the **Room Palette** bar in the **Colors** dock, the **`Map -> Room`** submenu, or canvas room badges to navigate and live-edit rooms:
-    - **Click** any `R{N}` badge on the map (or pick a room in the **Colors** dock **Room Palette** selector) to select that room and immediately switch the **Colors**, **Tile Inspector**, **Tileset**, and **Charset** docks to that room's live VIC-II palette.
-    - While a room is active, click any swatch in the **Colors** dock palette to edit that room's VIC-II colors live (automatically creating a custom override for inherited rooms, with full ++ctrl+z++ undo/redo), or switch back to **Map Default** to edit the shared base palette.
+    - **Room Grid & Per-Room Color Overrides**: Show a cyan dashed room grid (for example `40×25` or `16×12` tiles) with optional `R0`, `R1`, `R2` badges. VChar64 also imports CharPad Pro CTM v9 Flexi-Grid settings automatically. Assign custom VIC-II palettes to individual rooms (`R0`, `R1`, ...) across all 5 VIC-II modes (`Room -> Map -> Base` precedence). Room-Sliced Map Export emits a `<label>_room_colors` table automatically when overrides are active.
+- Use the **Room Palette** bar in the **Colors** dock, the **`Map -> Room`** submenu, or canvas room badges to navigate and live-edit rooms.
+    - **Click** any `R{N}` badge on the map (or pick a room in the **Colors** dock **Room Palette** selector) to select that room. The **Colors**, **Tile Inspector**, **Tileset**, and **Charset** docks immediately switch to that room's live VIC-II palette.
+    - While a room is active, click any swatch in the **Colors** dock palette to edit that room's VIC-II colors live. Editing an inherited room creates a custom override automatically with full ++ctrl+z++ undo/redo. Switch back to **Map Default** to edit the shared base palette.
     - **Double-click** any `R{N}` badge to open **Map Properties** pre-focused on that room.
-    - Use **`Map -> Room`** (or the **Colors** dock **Copy / Paste / Reset** buttons) to toggle the Room Grid / indices, **Select Current Room**, **Go to Room...**, **Previous / Next Room**, and **Copy / Paste / Reset Room Colors** across rooms.
+    - Use **`Map -> Room`** (or the **Colors** dock **Copy / Paste / Reset** buttons) to toggle the Room Grid or room indices. You can also run **Select Current Room**, **Go to Room...**, **Previous / Next Room**, and **Copy / Paste / Reset Room Colors**.
     - Hover anywhere on a Room Grid map to see `Room: R{N}` (and `(Custom)` when overridden) in the status bar.
 
 ![Multi-Map Levels with Shared Charset Banks](assets/screenshot_multimap.png)
@@ -124,7 +124,7 @@ Multi-map editing in [`examples/game_maniac_mansion_multi_charset_multimap.vchar
 ![Room Grid with Per-Room Palettes and Charset Banks](assets/screenshot_room_grid.png)
 
 /// caption
-Room Grid (`5×4` rooms, `40×11` tiles per room) in [`examples/game_bruce_lee_world_multi_charset_1x2_room_grid.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_bruce_lee_world_multi_charset_1x2_room_grid.vchar64proj) with room `R11 · B1` selected, showing per-room VIC-II color overrides in the **Room Palette** bar and `Bank 1: Fortress Interior` in the **Tileset** and **Charset** docks.
+Room Grid (`5×4` rooms, `40×11` tiles per room) in [`examples/game_bruce_lee_world_multi_charset_1x2_room_grid.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_bruce_lee_world_multi_charset_1x2_room_grid.vchar64proj) with room `R11 · B1` selected. Shows per-room VIC-II colors in the **Room Palette** bar and `Bank 1: Fortress Interior` in **Tileset** and **Charset**.
 ///
 
 ---
@@ -136,10 +136,10 @@ In Character modes (**Hi-Res**, **Multicolor**, and **Extended Color**), a singl
 Banks resolve with the same 3-tier cascade as per-room palettes: **`Room override -> Map bank -> Bank 0`**.
 
 - **Zero clutter for single-bank projects**: The dock Bank bar stays hidden while a project has only `Bank 0`. Create or manage banks anytime via **`Tile -> Charset Banks`** (`Manage Charset Banks...`, `Duplicate Current Bank`, `New Blank Bank`, `Import Charset as Bank...`), **`Map -> Room -> Charset Bank`**, or **`Map -> Map Properties...`**.
-- **Direct-Assign Dock Bar**: Once a project has `> 1` bank, a compact **Bank** bar (`Bank (R14): [combo] [+] [...]`) appears in both the **Charset** and **Tileset** docks. Picking a bank assigns it directly to the active Room (or active Map when Room Grid is off or **Map Default** is selected), with full ++ctrl+z++ undo/redo.
+- **Direct-Assign Dock Bar**: Once a project has `> 1` bank, a compact **Bank** bar (`Bank (R14): [combo] [+] [...]`) appears in both the **Charset** and **Tileset** docks. Pick a bank to assign it directly to the active Room (or active Map when Room Grid is off or you choose **Map Default**). Every assignment supports ++ctrl+z++ undo/redo.
 - **Auto-Follow & Hover Preview**: Clicking a room badge, navigating rooms, or clicking/painting inside another room automatically switches the active room, palette, and charset/tileset bank. Hovering a brush over a different room previews the ghost tile using that room's bank and palette.
-- **Room Badges**: Overridden rooms display `R{N} · B{K}` (for example, `R134 · B5`) on the canvas, and hovering shows the full bank name in the status bar (`Room: R134 · Bank 5 (Deep Sanctum)`).
-- **Bank Manager (`Tile -> Charset Banks -> Manage Charset Banks...`)**: Inspect/edit any bank without changing map/room assignments, duplicate, create blank banks, import `.raw`/`.64c`/`.prg` charsets as new banks, rename, reorder (automatically remapping map, room, terrain, and animation references), or delete unused/in-use banks (undoable).
+- **Room Badges**: Overridden rooms show `R{N} · B{K}` (for example, `R134 · B5`) on the canvas, and hovering shows the full bank name in the status bar (`Room: R134 · Bank 5 (Deep Sanctum)`).
+- **Bank Manager (`Tile -> Charset Banks -> Manage Charset Banks...`)**: Inspect or edit any bank without changing map or room assignments. Duplicate, create blank banks, import `.raw`/`.64c`/`.prg` charsets as new banks, rename, reorder (remapping map, room, terrain, and animation references), or delete banks with undo.
 - **Example Project**: Open [`examples/game_antiriad_underground_multi_charset_4x4_room_grid.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_antiriad_underground_multi_charset_4x4_room_grid.vchar64proj) to explore a 50-room, 7-bank, 10-palette C64 connected world in native Character Multicolor mode.
 
 ---
@@ -148,4 +148,4 @@ Banks resolve with the same 3-tier cascade as per-room palettes: **`Room overrid
 
 - **Select Same Tile** (++s++): Highlights every cell on the active map that matches the selected tile.
 - **Find Current Tile in Map** / **Find Current Char in Tileset & Map** (`Map` menu): Highlights every cell using that tile or glyph before you delete it.
-- **Optimize / Compress** (`Tools -> Optimize / Compress...`): Deletes duplicate or unused tiles and characters, keeps index `0` fixed when requested, preserves animation frames while remapping animations and terrains, and previews exact byte savings before applying. In multi-bank projects, optimization defaults to the **Active Bank** with an optional **Optimize all charset banks independently** checkbox (never merging tiles or characters across banks).
+- **Optimize / Compress** (`Tools -> Optimize / Compress...`): Deletes duplicate or unused tiles and characters, and keeps index `0` fixed when requested. It preserves animation frames while remapping animations and terrains, and previews exact byte savings before applying. In multi-bank projects, optimization defaults to the **Active Bank**. Check **Optimize all charset banks independently** to optimize every bank without merging tiles or characters across banks.
