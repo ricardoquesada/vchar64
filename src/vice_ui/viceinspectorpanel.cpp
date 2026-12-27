@@ -25,6 +25,7 @@ limitations under the License.
 #include <vector>
 
 #include <QAbstractItemView>
+#include <QApplication>
 #include <QButtonGroup>
 #include <QCheckBox>
 #include <QComboBox>
@@ -51,6 +52,7 @@ limitations under the License.
 #include <QStackedWidget>
 #include <QString>
 #include <QStringList>
+#include <QStyle>
 #include <QStyleOptionViewItem>
 #include <QStyledItemDelegate>
 #include <QToolButton>
@@ -118,7 +120,10 @@ public:
         opt.features &= ~QStyleOptionViewItem::HasDisplay;
         opt.features &= ~QStyleOptionViewItem::HasDecoration;
         opt.features &= ~QStyleOptionViewItem::HasCheckIndicator;
-        QStyledItemDelegate::paint(painter, opt, index);
+        const QStyle* const style = (opt.widget != nullptr) ? opt.widget->style() : QApplication::style();
+        if (style != nullptr) {
+            style->drawControl(QStyle::CE_ItemViewItem, &opt, painter, opt.widget);
+        }
     }
 };
 

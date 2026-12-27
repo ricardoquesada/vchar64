@@ -6756,7 +6756,8 @@ void TestGuiWorkflows::testCaptureDocumentationScreenshots()
 
         QTemporaryDir vsf_temp_dir;
         QVERIFY(vsf_temp_dir.isValid());
-        const QString vsf_path = vsf_temp_dir.filePath(QStringLiteral("demo_c64.vsf"));
+        QVERIFY(QDir(vsf_temp_dir.path()).mkpath(QStringLiteral("vsf")));
+        const QString vsf_path = vsf_temp_dir.filePath(QStringLiteral("vsf/demo_c64.vsf"));
         QVERIFY(WriteDemoViceSnapshot(vsf_path));
         ImportVICEDialog vice_dialog(
             main_window,
@@ -6792,7 +6793,7 @@ void TestGuiWorkflows::testCaptureDocumentationScreenshots()
                 bd_stage_tabs->setCurrentIndex(1); // Tileset
                 QApplication::processEvents();
                 for (int row = 0; row < bd_tilesets->count(); ++row) {
-                    if (bd_tilesets->item(row)->text().contains(QStringLiteral("Screen 2x2"))) {
+                    if (bd_tilesets->item(row)->text().contains(QStringLiteral("Formulaic 2x2"))) {
                         bd_tilesets->setCurrentRow(row);
                         emit bd_tilesets->itemClicked(bd_tilesets->item(row));
                         break;
@@ -6805,6 +6806,7 @@ void TestGuiWorkflows::testCaptureDocumentationScreenshots()
                 if (ViceViewportCanvas* const bd_tileset_canvas = bd_dialog.findChild<ViceViewportCanvas*>(QStringLiteral("tilesetPreview"))) {
                     bd_tileset_canvas->setCameraState(ViewportCanvas::CameraState { 3.0, QPointF(56.0, 8.0) });
                 }
+                QTRY_VERIFY_WITH_TIMEOUT(!bd_inspector->isScanning(), 5000);
                 QApplication::processEvents();
                 SaveScreenshotIfRequested(&bd_dialog, QStringLiteral("screenshot_vice_ripper_tileset.png"));
             }
@@ -6913,12 +6915,15 @@ void TestGuiWorkflows::testCaptureDocumentationScreenshots()
         MainWindow* const charset_window = MainWindow::getInstance();
         charset_window->resize(1340, 860);
         charset_window->show();
-        const QString chrome_path = QStringLiteral(SOURCE_DIR "/examples/font_subchrist_chrome_2x2.vchar64proj");
-        QVERIFY2(QFileInfo::exists(chrome_path), qPrintable(chrome_path));
-        QVERIFY(charset_window->openFile(chrome_path));
+        const QString doppel_path = QStringLiteral(SOURCE_DIR "/examples/font_doppel_2x2.vchar64proj");
+        QVERIFY2(QFileInfo::exists(doppel_path), qPrintable(doppel_path));
+        QVERIFY(charset_window->openFile(doppel_path));
         State* const charset_state = charset_window->findChild<ActiveDocumentRelay*>()->activeState();
         QVERIFY(charset_state != nullptr);
-        charset_state->setTileIndex(1); // Iconic multicolor 'A' chrome glyph
+        charset_state->setTileIndex(1); // Multicolor 'A' glyph in Tile Inspector
+        if (MapWidget* const charset_map_widget = charset_window->findChild<MapWidget*>()) {
+            charset_map_widget->setZoomFactor(3.0, std::nullopt);
+        }
         for (QAction* action : charset_window->findChildren<QAction*>()) {
             if (action->text() == QStringLiteral("Charset Design")) {
                 action->trigger();
@@ -7082,6 +7087,95 @@ void TestGuiWorkflows::testCaptureDocumentationScreenshots()
         coastal_dialog.show();
         QApplication::processEvents();
         SaveScreenshotIfRequested(&coastal_dialog, QStringLiteral("screenshot_coastal_editor.png"));
+    }
+
+    // Shot 18: Room Grid + Per-Room Palettes + Shared Charset Banks (Bruce Lee 20-room, 3-bank world)
+    {
+        MainWindow::deleteInstance();
+        MainWindow* const room_grid_window = MainWindow::getInstance();
+        room_grid_window->resize(1340, 860);
+        room_grid_window->show();
+        const QString bruce_lee_path = QStringLiteral(SOURCE_DIR "/examples/game_bruce_lee_world_multi_charset_1x2_room_grid.vchar64proj");
+        QVERIFY2(QFileInfo::exists(bruce_lee_path), qPrintable(bruce_lee_path));
+        QVERIFY(room_grid_window->openFile(bruce_lee_path));
+        State* const bruce_state = room_grid_window->findChild<ActiveDocumentRelay*>()->activeState();
+        QVERIFY(bruce_state != nullptr);
+        MapWidget* const bruce_map_widget = room_grid_window->findChild<MapWidget*>();
+        QVERIFY(bruce_map_widget != nullptr);
+        // Select Room R11 (custom palette + Bank 1: Fortress Interior) so the Colors dock Room Palette
+        // bar and Charset/Tileset Bank bars show live non-default room context, then frame multiple rooms.
+        QVERIFY(bruce_map_widget->selectRoom(11, false));
+        int best_tile = 1;
+        int best_score = -1;
+        for (int tile_index = 1; tile_index < bruce_state->maxTiles(); ++tile_index) {
+            int set_bits = 0;
+            int distinct_pairs = 0;
+            int transitions = 0;
+            for (int row = 0; row < 2; ++row) {
+                const uint8_t* const glyph = bruce_state->getCharAtIndex(bruce_state->getTileCharIndex(tile_index, 0, row));
+                for (int byte_index = 0; byte_index < 8; ++byte_index) {
+                    set_bits += std::popcount(glyph[byte_index]);
+                    int prev_pair = -1;
+                    for (int shift = 6; shift >= 0; shift -= 2) {
+                        const int pair = (glyph[byte_index] >> shift) & 0x03;
+                        distinct_pairs |= (1 << pair);
+                        if (prev_pair >= 0 && pair != prev_pair) {
+                            ++transitions;
+                        }
+                        prev_pair = pair;
+                    }
+                }
+            }
+            const int color_variety = std::popcount(static_cast<unsigned int>(distinct_pairs));
+            const int score = (color_variety * 64) + (transitions * 4) + (128 - std::abs(set_bits - 64));
+            if (set_bits > 0 && score > best_score) {
+                best_score = score;
+                best_tile = tile_index;
+            }
+        }
+        bruce_state->setTileIndex(best_tile);
+        bruce_map_widget->setCameraState(ViewportCanvas::CameraState { 0.80, QPointF(560.0, 265.0) });
+        QApplication::processEvents();
+        SaveScreenshotIfRequested(room_grid_window, QStringLiteral("screenshot_room_grid.png"));
+    }
+
+    // Shot 19: Multi-Map Levels + 52 Shared Charset Banks (Maniac Mansion)
+    {
+        MainWindow::deleteInstance();
+        MainWindow* const multimap_window = MainWindow::getInstance();
+        multimap_window->resize(1340, 860);
+        multimap_window->show();
+        const QString maniac_path = QStringLiteral(SOURCE_DIR "/examples/game_maniac_mansion_multi_charset_multimap.vchar64proj");
+        QVERIFY2(QFileInfo::exists(maniac_path), qPrintable(maniac_path));
+        QVERIFY(multimap_window->openFile(maniac_path));
+        State* const maniac_state = multimap_window->findChild<ActiveDocumentRelay*>()->activeState();
+        QVERIFY(maniac_state != nullptr);
+        MapWidget* const maniac_map_widget = multimap_window->findChild<MapWidget*>();
+        QVERIFY(maniac_map_widget != nullptr);
+        maniac_state->setMapIndex(0); // Front of Mansion (160x17)
+        int best_tile = 1;
+        int best_score = -1;
+        for (int tile_index = 1; tile_index < maniac_state->maxTiles(); ++tile_index) {
+            const uint8_t* const glyph = maniac_state->getCharAtIndex(maniac_state->getTileCharIndex(tile_index, 0, 0));
+            int set_bits = 0;
+            int distinct_pairs = 0;
+            for (int byte_index = 0; byte_index < 8; ++byte_index) {
+                set_bits += std::popcount(glyph[byte_index]);
+                for (int shift = 0; shift < 8; shift += 2) {
+                    distinct_pairs |= (1 << ((glyph[byte_index] >> shift) & 0x03));
+                }
+            }
+            const int color_variety = std::popcount(static_cast<unsigned int>(distinct_pairs));
+            const int score = (color_variety * 32) + (64 - std::abs(set_bits - 32));
+            if (set_bits > 0 && score > best_score) {
+                best_score = score;
+                best_tile = tile_index;
+            }
+        }
+        maniac_state->setTileIndex(best_tile);
+        maniac_map_widget->setCameraState(ViewportCanvas::CameraState { 1.5, QPointF(420.0, 68.0) });
+        QApplication::processEvents();
+        SaveScreenshotIfRequested(multimap_window, QStringLiteral("screenshot_multimap.png"));
     }
 }
 

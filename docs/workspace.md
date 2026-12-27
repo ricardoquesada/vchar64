@@ -41,7 +41,7 @@ Select **`View -> Layouts -> Charset Design`** to expand the **Charset** and **T
 ![Multicolor 2x2 Font in Charset Design Layout](assets/screenshot_charset_editing.png)
 
 /// caption
-Charset Design layout editing a classic C64 multicolor `2×2` chrome font in [`examples/font_subchrist_chrome_2x2.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/font_subchrist_chrome_2x2.vchar64proj).
+Charset Design layout editing a classic C64 multicolor `2×2` font in [`examples/font_doppel_2x2.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/font_doppel_2x2.vchar64proj).
 ///
 
 For `1×1` (`8×8`) single-character work, every tile corresponds directly to one glyph in the **Charset** dock. In Extended Color Mode (`ECM`), VChar64 displays all four background banks (`$D021..$D024`) simultaneously in the Charset dock:
@@ -114,6 +114,18 @@ One `.vchar64proj` v6 file holds up to **255 maps** with independent dimensions.
     - **Double-click** any `R{N}` badge to open **Map Properties** pre-focused on that room.
     - Use **`Map -> Room`** (or the **Colors** dock **Copy / Paste / Reset** buttons) to toggle the Room Grid / indices, **Select Current Room**, **Go to Room...**, **Previous / Next Room**, and **Copy / Paste / Reset Room Colors** across rooms.
     - Hover anywhere on a Room Grid map to see `Room: R{N}` (and `(Custom)` when overridden) in the status bar.
+
+![Multi-Map Levels with Shared Charset Banks](assets/screenshot_multimap.png)
+
+/// caption
+Multi-map editing in [`examples/game_maniac_mansion_multi_charset_multimap.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_maniac_mansion_multi_charset_multimap.vchar64proj) showing named room tabs (`Front of Mansion`, `Main Foyer`, `Living Room`, `Library`, `Kitchen`, …) with independent map dimensions (`160×17`, `80×17`, `40×17`, …) and 52 shared Charset Banks.
+///
+
+![Room Grid with Per-Room Palettes and Charset Banks](assets/screenshot_room_grid.png)
+
+/// caption
+Room Grid (`5×4` rooms, `40×11` tiles per room) in [`examples/game_bruce_lee_world_multi_charset_1x2_room_grid.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_bruce_lee_world_multi_charset_1x2_room_grid.vchar64proj) with room `R11 · B1` selected, showing per-room VIC-II color overrides in the **Room Palette** bar and `Bank 1: Fortress Interior` in the **Tileset** and **Charset** docks.
+///
 
 ---
 

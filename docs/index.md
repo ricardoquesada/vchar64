@@ -39,7 +39,7 @@ VChar64 separates visual artwork, level building, collision rules, and gameplay 
 
 ## Workspace Highlights
 
-Inspect charset editing, TrueType font import, level maps, collision overlays, autotiling, entities, and PAL CRT preview in one window:
+Inspect charset editing, TrueType font import, level maps, Room Grids, multi-map worlds, collision overlays, autotiling, entities, and PAL CRT preview in one window:
 
 === "Charset Editing"
 
@@ -48,7 +48,7 @@ Inspect charset editing, TrueType font import, level maps, collision overlays, a
     ![VChar64 Charset Design Layout](assets/screenshot_charset_editing.png)
 
     /// caption
-    Charset Design layout editing [`examples/font_subchrist_chrome_2x2.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/font_subchrist_chrome_2x2.vchar64proj) with the multicolor `A` glyph zoomed in Tile Inspector.
+    Charset Design layout editing [`examples/font_doppel_2x2.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/font_doppel_2x2.vchar64proj) with the multicolor `A` glyph zoomed in Tile Inspector.
     ///
 
 === "TrueType Fonts"
@@ -69,6 +69,26 @@ Inspect charset editing, TrueType font import, level maps, collision overlays, a
 
     /// caption
     Main workspace editing [`examples/demo_fortress_materials_entities_anims_room_grid.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_fortress_materials_entities_anims_room_grid.vchar64proj) with Tile Inspector, Map canvas, Minimap, Tileset, Charset, and Colors dock.
+    ///
+
+=== "Room Grid"
+
+    Organize connected worlds on a Room Grid (`R0..R19`) with per-room VIC-II palettes and up to `64` shared Charset/Tileset Banks.
+
+    ![Room Grid with Per-Room Palettes and Charset Banks](assets/screenshot_room_grid.png){ loading=lazy }
+
+    /// caption
+    Room Grid (`5×4` rooms, `40×11` tiles per room) editing [`examples/game_bruce_lee_world_multi_charset_1x2_room_grid.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_bruce_lee_world_multi_charset_1x2_room_grid.vchar64proj) with `R11 · B1` selected, live per-room colors in the Colors dock, and `Bank 1: Fortress Interior` active in Tileset and Charset.
+    ///
+
+=== "Multi-Map"
+
+    Store up to `255` named maps with independent dimensions, per-map palettes, and shared Charset/Tileset Banks inside one `.vchar64proj` file.
+
+    ![Multi-Map Project with Shared Charset Banks](assets/screenshot_multimap.png){ loading=lazy }
+
+    /// caption
+    Multi-map workspace editing [`examples/game_maniac_mansion_multi_charset_multimap.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_maniac_mansion_multi_charset_multimap.vchar64proj) with 52 named room tabs (`Front of Mansion`, `Main Foyer`, `Living Room`, `Library`, `Kitchen`, …) and 52 shared Charset Banks.
     ///
 
 === "Materials & Vision"
@@ -155,8 +175,10 @@ Every example shown in this documentation ships inside the repository's `example
 
 | Project File | What It Demonstrates | Guide Section |
 | :--- | :--- | :--- |
-| [`font_subchrist_chrome_2x2.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/font_subchrist_chrome_2x2.vchar64proj) | Classic C64 multicolor `2×2` demoscene font and Charset Design workflow. | [Charset Editing](workspace.md#charset-editing-vchar64s-core-workflow) |
+| [`font_doppel_2x2.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/font_doppel_2x2.vchar64proj) | Classic C64 multicolor `2×2` demoscene font and Charset Design workflow. | [Charset Editing](workspace.md#charset-editing-vchar64s-core-workflow) |
 | [`game_hero_caverns_charset_ecm_multimap_room_grid.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_hero_caverns_charset_ecm_multimap_room_grid.vchar64proj) | Classic `1×1` (`8×8`) Extended Color Mode (`ECM`) charset with 4 background banks across all 12 cavern levels (`40×15` Room Grid). | [Charset Editing](workspace.md#charset-editing-vchar64s-core-workflow) |
+| [`game_bruce_lee_world_multi_charset_1x2_room_grid.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_bruce_lee_world_multi_charset_1x2_room_grid.vchar64proj) | 20-room connected Bruce Lee world (`5×4` Room Grid, `1×2` multicolor tiles, 16 per-room palettes, 3 Charset Banks). | [Room Grid & Banks](workspace.md#multi-map-levels-per-map-palettes-and-room-grid) |
+| [`game_maniac_mansion_multi_charset_multimap.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_maniac_mansion_multi_charset_multimap.vchar64proj) | All 52 Maniac Mansion rooms as named maps with independent dimensions and 52 shared Charset Banks. | [Multi-Map Levels](workspace.md#multi-map-levels-per-map-palettes-and-room-grid) |
 | [`game_commando_multi_charset_multimap.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_commando_multi_charset_multimap.vchar64proj) | Authentic Commando Levels 1–3 vertical scroller (`40×200` multicolor, 3 charset banks). | [Workspace](workspace.md) |
 | [`demo_fortress_materials_entities_anims_room_grid.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_fortress_materials_entities_anims_room_grid.vchar64proj) | Original `2×2` multicolor 4-room fortress showcase with Materials, Entities, Trigger Zones, PAL Animations, and Room Grid. | [Guided Tutorial](tutorial.md), [Materials](materials.md), [Entities](entities.md), [Animations](animations_and_preview.md) |
 | [`demo_autotiling_edges_dungeon.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_autotiling_edges_dungeon.vchar64proj) | 16-pattern Edge 4-bit (`NESW`) Stone Wall terrain set and autotiled dungeon fortress. | [Terrains & Autotiling](terrains.md) |
