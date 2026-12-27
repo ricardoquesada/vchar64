@@ -53,6 +53,7 @@ ui_*.h
 tests/unit_tests/test_stateimport
 tests/unit_tests/test_stateexport
 test_export.*
+tests/vsf/
 
 # Documentation (MkDocs)
 site/
