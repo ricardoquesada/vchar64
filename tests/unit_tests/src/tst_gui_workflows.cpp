@@ -5761,6 +5761,54 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
         QCOMPARE(state.roomGrid().roomSize, QSize(20, 22));
         QVERIFY(state.roomGrid().showRoomIndices);
     }
+
+    // 26. Rick Dangerous (All 4 Complete Worlds: South America, Egypt,
+    //     Schwarzendumpf Castle, Missile Base; 2 Native Multi-Charset Banks
+    //     from $D000/$7000 with $8000/$8100 Per-Char Colors, 120 + 130 4x4
+    //     Arbitrary Metatiles from $B300/$B400, and Per-World MCOL Palettes)
+    {
+        const QString project_path = examples_dir
+            + QStringLiteral("/game_rick_dangerous_multi_charset_4x4_multimap.vchar64proj");
+        QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
+        State state;
+        const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, project_path);
+        QVERIFY2(load_result.isOk(), qPrintable(load_result.errorMessage()));
+        QCOMPARE(state.characterMode(), State::CHARACTER_MODE_MULTICOLOR);
+        QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_CHAR_DEF);
+        QCOMPARE(state.activeCharCount(), 256);
+        QCOMPARE(state.tileProperties().layoutMode, State::TILE_LAYOUT_ARBITRARY);
+        QCOMPARE(state.tileProperties().size, QSize(4, 4));
+        QCOMPARE(state.bankCount(), 2);
+        QCOMPARE(state.rawBankName(0), QStringLiteral("South America & Egypt"));
+        QCOMPARE(state.rawBankName(1), QStringLiteral("Castle & Missile Base"));
+        QCOMPARE(state.maxTilesForBank(0), 120);
+        QCOMPARE(state.maxTilesForBank(1), 130);
+        QCOMPARE(state.getMapCount(), 4);
+        QCOMPARE(state.getMapName(0), QStringLiteral("World 1 - South America"));
+        QCOMPARE(state.getMapSize(0), QSize(48, 75));
+        QCOMPARE(state.mapBankIndex(0), 0);
+        QCOMPARE(state.getMapName(1), QStringLiteral("World 2 - Egypt"));
+        QCOMPARE(state.getMapSize(1), QSize(56, 64));
+        QCOMPARE(state.mapBankIndex(1), 0);
+        QCOMPARE(state.getMapName(2), QStringLiteral("World 3 - Schwarzendumpf Castle"));
+        QCOMPARE(state.getMapSize(2), QSize(96, 71));
+        QCOMPARE(state.mapBankIndex(2), 1);
+        QCOMPARE(state.getMapName(3), QStringLiteral("World 4 - Missile Base"));
+        QCOMPARE(state.getMapSize(3), QSize(72, 32));
+        QCOMPARE(state.mapBankIndex(3), 1);
+        QCOMPARE(state.basePenColor(State::PEN_BACKGROUND), uint8_t { 0x00U });
+        QCOMPARE(state.basePenColor(State::PEN_MULTICOLOR1), uint8_t { 0x0BU });
+        QCOMPARE(state.basePenColor(State::PEN_MULTICOLOR2), uint8_t { 0x0CU });
+        QVERIFY(!state.mapColorOverride(0).enabled);
+        QVERIFY(state.mapColorOverride(1).enabled);
+        QCOMPARE(state.mapColorOverride(1).penColors[State::PEN_MULTICOLOR1], uint8_t { 0x09U });
+        QCOMPARE(state.mapColorOverride(1).penColors[State::PEN_MULTICOLOR2], uint8_t { 0x08U });
+        QVERIFY(state.mapColorOverride(2).enabled);
+        QCOMPARE(state.mapColorOverride(2).penColors[State::PEN_MULTICOLOR1], uint8_t { 0x0CU });
+        QCOMPARE(state.mapColorOverride(2).penColors[State::PEN_MULTICOLOR2], uint8_t { 0x08U });
+        QVERIFY(state.mapColorOverride(3).enabled);
+        QVERIFY(!state.roomGrid().enabled);
+    }
 }
 
 void TestGuiWorkflows::testExternalCommandsMacroQuotingAndSafety()
