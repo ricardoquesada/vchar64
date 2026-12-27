@@ -15,6 +15,7 @@ Create Commodore 64, Commodore 128, Atari 8-bit, C16/Plus4, and ZX Spectrum char
 
 [:material-download: Install & Build](install.md){ .md-button .md-button--primary }
 [:material-compass-outline: Guided Tutorial](tutorial.md){ .md-button }
+[:material-folder-multiple-image: Examples](examples.md){ .md-button }
 [:material-keyboard-outline: Keyboard Shortcuts](keyboard_shortcuts.md){ .md-button }
 
 VChar64 is a multiplatform graphics editor built for classic 8-bit video hardware. You edit characters, tiles, multi-screen maps, collision materials, autotiled terrains, entities, and animations in one project.
@@ -171,7 +172,7 @@ Follow the [Guided Tutorial](tutorial.md) for a 10-minute walkthrough, or read [
 
 ## Example Projects in This Guide
 
-Every example shown in this documentation ships inside the repository's `examples/` folder. Open any `.vchar64proj` file in VChar64 to inspect or modify it live:
+Every example shown in this documentation ships inside the repository's `examples/` folder. Browse all 44 rendered previews on the [Example Projects](examples.md) page, or open any `.vchar64proj` file in VChar64:
 
 | Project File | What It Demonstrates | Guide Section |
 | :--- | :--- | :--- |

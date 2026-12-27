@@ -53,7 +53,7 @@ See [docs/install.md](docs/install.md) for Qt setup, sanitizer builds, Qt Creato
 ## Documentation & Examples
 
 - **User Guide**: <https://retro.moe/vchar64/>
-- **Examples**: [`examples/`](examples/) (30+ C64 game worlds, fonts, and demos)
+- **Examples Gallery**: <https://retro.moe/vchar64/examples/> ([`examples/`](examples/))
 
 ## License
 

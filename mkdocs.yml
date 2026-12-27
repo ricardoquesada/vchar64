@@ -88,6 +88,7 @@ nav:
       - Hardware Profiles & Key Maps: hardware_and_keymaps.md
       - Keyboard Shortcuts: keyboard_shortcuts.md
       - Changelog: changelog.md
+  - Examples: examples.md
 
 markdown_extensions:
   - abbr
