@@ -284,9 +284,9 @@ public:
     // Upper bound (32 MiB) for a trailing v6 `"ENTY"` entity-layer chunk
     // payload, covering up to 255 maps of max entities and trigger zones.
     static constexpr uint32_t kMaxEntityMetadataChunkBytes = 32U * 1024U * 1024U;
-    // Upper bound (8 MiB) for a trailing v6 `"BNKS"` multi-bank charset/tileset
-    // chunk payload (up to 32 Character-mode banks with Arbitrary tilesets).
-    static constexpr uint32_t kMaxBanksMetadataChunkBytes = 8U * 1024U * 1024U;
+    // Upper bound (16 MiB) for a trailing v6 `"BNKS"` multi-bank charset/tileset
+    // chunk payload (up to 64 Character-mode banks with Arbitrary tilesets).
+    static constexpr uint32_t kMaxBanksMetadataChunkBytes = 16U * 1024U * 1024U;
     // Maximum number of trailing v6 FourCC metadata chunks permitted in a
     // single `.vchar64proj` file to prevent untrusted chunk-flooding DoS.
     static constexpr size_t kMaxMetadataChunks = 256U;

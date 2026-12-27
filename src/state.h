@@ -271,8 +271,8 @@ public:
     // Maximum number of maps (levels/rooms) per project (255).
     static constexpr int kMaxMaps = 255;
     // Maximum number of shared Charset/Tileset banks per Character-mode project
-    // (32 banks = 64 KiB max charset data).
-    static constexpr int kMaxCharsetBanks = 32;
+    // (64 banks = 128 KiB max charset data).
+    static constexpr int kMaxCharsetBanks = 64;
     // Maximum UTF-16 character length stored for a custom Charset Bank name.
     static constexpr int kMaxBankNameLength = 64;
     // Maximum aggregate map cells across all maps (64 MiB = 67,108,864 bytes).

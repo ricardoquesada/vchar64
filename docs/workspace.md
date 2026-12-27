@@ -119,7 +119,7 @@ One `.vchar64proj` v6 file holds up to **255 maps** with independent dimensions.
 
 ## Shared Charset / Tileset Banks (Character Modes)
 
-In Character modes (**Hi-Res**, **Multicolor**, and **Extended Color**), a single `.vchar64proj` project can hold up to **32 independent Charset/Tileset Banks** (`Bank 0` through `Bank 31`). Each bank owns its own name, `256`/`64`-character charset, tileset (including independent Arbitrary tile count, tile colors, tags, and names), per-character colors (`CHCL`), and character materials (`CHMT`).
+In Character modes (**Hi-Res**, **Multicolor**, and **Extended Color**), a single `.vchar64proj` project can hold up to **64 independent Charset/Tileset Banks** (`Bank 0` through `Bank 63`). Each bank owns its own name, `256`/`64`-character charset, tileset (including independent Arbitrary tile count, tile colors, tags, and names), per-character colors (`CHCL`), and character materials (`CHMT`).
 
 Banks resolve with the same 3-tier cascade as per-room palettes: **`Room override -> Map bank -> Bank 0`**.
 
