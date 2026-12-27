@@ -51,6 +51,8 @@ limitations under the License.
 #include <QStackedWidget>
 #include <QString>
 #include <QStringList>
+#include <QStyleOptionViewItem>
+#include <QStyledItemDelegate>
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <QWidget>
@@ -93,6 +95,32 @@ constexpr int kMaxCharsetOffset = 0xF800;
 constexpr int kMaxScreenRamOffset = 0xFC00;
 constexpr int kMaxUiTileDimension = 16;
 constexpr int kMaxUiMapDimension = 1024;
+
+// Paints only the native item selection/hover background while suppressing the
+// item's built-in icon and text so `QListWidget::setItemWidget()` owns foreground
+// layout without double-rendering or losing `QListWidgetItem::text()`/`icon()`.
+class BackgroundOnlyItemDelegate final : public QStyledItemDelegate {
+public:
+    explicit BackgroundOnlyItemDelegate(QObject* parent = nullptr)
+        : QStyledItemDelegate(parent)
+    {
+    }
+
+    void paint(
+        QPainter* painter,
+        const QStyleOptionViewItem& option,
+        const QModelIndex& index) const override
+    {
+        QStyleOptionViewItem opt(option);
+        initStyleOption(&opt, index);
+        opt.text.clear();
+        opt.icon = QIcon();
+        opt.features &= ~QStyleOptionViewItem::HasDisplay;
+        opt.features &= ~QStyleOptionViewItem::HasDecoration;
+        opt.features &= ~QStyleOptionViewItem::HasCheckIndicator;
+        QStyledItemDelegate::paint(painter, opt, index);
+    }
+};
 
 // Combo-box indices for `_formulaicPatternCombo`.
 enum class FormulaicPatternIndex : int {
@@ -565,7 +593,13 @@ void ViceInspectorPanel::refreshThumbnails(
             const bool is_multicolor = charset.isActiveVic
                 ? (_activeVic.characterMode == static_cast<uint8_t>(State::CHARACTER_MODE_MULTICOLOR))
                 : charset.multicolorHint;
-            item->setIcon(RenderCharsetThumb(ram_64k, charset.address, is_multicolor, preview_state, _activeVic));
+            const QIcon thumb = RenderCharsetThumb(ram_64k, charset.address, is_multicolor, preview_state, _activeVic);
+            item->setIcon(thumb);
+            if (static_cast<size_t>(i) < _charsetRowWidgets.size()
+                && _charsetRowWidgets[static_cast<size_t>(i)].thumbLabel != nullptr) {
+                _charsetRowWidgets[static_cast<size_t>(i)].thumbLabel->setPixmap(
+                    thumb.pixmap(kCharsetThumbPx, kCharsetThumbPx));
+            }
         }
     }
 
@@ -633,7 +667,7 @@ void ViceInspectorPanel::clearAnalysis()
     _mapDiscoveries.clear();
     _bitmaps.clear();
     _extraCharsetAddresses.clear();
-    _pressedCharsetIndex = -1;
+    _charsetRowWidgets.clear();
     _cropCandidateIndex = -1;
     _scanning = false;
     _scanStatusLabel->clear();
@@ -849,10 +883,34 @@ QWidget* ViceInspectorPanel::buildCharsetPage()
     layout->setSpacing(6);
 
     // Candidates: Detected Charsets.
-    layout->addWidget(MakeSectionHeader(tr("Detected Charsets"), page));
+    auto* const charset_header_row = new QHBoxLayout();
+    charset_header_row->setContentsMargins(0, 0, 0, 0);
+    charset_header_row->setSpacing(4);
+    charset_header_row->addWidget(MakeSectionHeader(tr("Detected Charsets"), page));
+    charset_header_row->addStretch(1);
+    _selectAllCharsetsBtn = MakeCompactPushButton(tr("All"), page, QStringLiteral("selectAllCharsetsButton"));
+    _selectAllCharsetsBtn->setToolTip(tr("Include all detected charsets as extra banks"));
+    _selectAllCharsetsBtn->setVisible(false);
+    charset_header_row->addWidget(_selectAllCharsetsBtn);
+    _clearExtraCharsetsBtn = MakeCompactPushButton(tr("None"), page, QStringLiteral("clearExtraCharsetsButton"));
+    _clearExtraCharsetsBtn->setToolTip(tr("Clear extra charsets and keep only the primary charset"));
+    _clearExtraCharsetsBtn->setVisible(false);
+    charset_header_row->addWidget(_clearExtraCharsetsBtn);
+    layout->addLayout(charset_header_row);
+
+    _charsetsMultiHint = new QLabel(
+        tr("Click a row to preview as primary · Toggle + Bank to import extra banks"),
+        page);
+    _charsetsMultiHint->setObjectName(QStringLiteral("charsetsMultiHintLabel"));
+    _charsetsMultiHint->setWordWrap(true);
+    _charsetsMultiHint->setStyleSheet(QStringLiteral("QLabel { color: palette(placeholderText); font-size: 11px; }"));
+    _charsetsMultiHint->setVisible(false);
+    layout->addWidget(_charsetsMultiHint);
+
     _charsetListWidget = new QListWidget(page);
     _charsetListWidget->setObjectName(QStringLiteral("charsetCandidateListWidget"));
     _charsetListWidget->setIconSize(QSize(kCharsetThumbPx, kCharsetThumbPx));
+    _charsetListWidget->setItemDelegate(new BackgroundOnlyItemDelegate(_charsetListWidget));
     _charsetListWidget->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     _charsetListWidget->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     _charsetListWidget->setSpacing(2);
@@ -1497,57 +1555,54 @@ void ViceInspectorPanel::connectSignals()
 void ViceInspectorPanel::connectCharsetSignals()
 {
     // Stage 0: Charset & Palette candidates.
-    connect(_charsetListWidget, &QListWidget::itemPressed, this, [this](QListWidgetItem* item) {
-        if (item == nullptr) {
-            _pressedCharsetIndex = -1;
+    connect(_selectAllCharsetsBtn, &QPushButton::clicked, this, [this]() {
+        if (!_multiCharsetEnabled || _charsets.size() <= 1U) {
             return;
         }
-        _pressedCharsetIndex = item->data(Qt::UserRole).toInt();
-        _pressedCharsetCheckState = item->checkState();
+        std::vector<uint16_t> all_extras;
+        all_extras.reserve(_charsets.size());
+        for (const vchar64::vice::CharsetDiscovery& charset : _charsets) {
+            if (charset.address != _primaryCharsetAddress) {
+                all_extras.push_back(charset.address);
+            }
+        }
+        std::sort(all_extras.begin(), all_extras.end());
+        all_extras.erase(std::unique(all_extras.begin(), all_extras.end()), all_extras.end());
+        if (all_extras != _extraCharsetAddresses) {
+            _extraCharsetAddresses = std::move(all_extras);
+            syncCharsetListRowStates();
+            emit extraCharsetAddressesChanged(_extraCharsetAddresses);
+        }
     });
-    connect(_charsetListWidget, &QListWidget::itemChanged, this, [this](QListWidgetItem* item) {
-        if (item == nullptr || !_multiCharsetEnabled) {
+    connect(_clearExtraCharsetsBtn, &QPushButton::clicked, this, [this]() {
+        if (_extraCharsetAddresses.empty()) {
+            return;
+        }
+        _extraCharsetAddresses.clear();
+        syncCharsetListRowStates();
+        emit extraCharsetAddressesChanged(_extraCharsetAddresses);
+    });
+    connect(_charsetListWidget, &QListWidget::itemClicked, this, [this](QListWidgetItem* item) {
+        if (item == nullptr) {
             return;
         }
         const int charset_index = item->data(Qt::UserRole).toInt();
         if (charset_index < 0 || static_cast<size_t>(charset_index) >= _charsets.size()) {
             return;
         }
-        const uint16_t address = _charsets[static_cast<size_t>(charset_index)].address;
-        if (address == _primaryCharsetAddress) {
-            if (item->checkState() != Qt::Checked) {
-                const QSignalBlocker blocker(_charsetListWidget);
-                item->setCheckState(Qt::Checked);
-            }
-            return;
-        }
-
-        const bool checked = (item->checkState() == Qt::Checked);
-        const auto pos = std::lower_bound(_extraCharsetAddresses.begin(), _extraCharsetAddresses.end(), address);
-        const bool already_present = (pos != _extraCharsetAddresses.end() && *pos == address);
-        if (checked && !already_present) {
-            _extraCharsetAddresses.insert(pos, address);
-            emit extraCharsetAddressesChanged(_extraCharsetAddresses);
-        } else if (!checked && already_present) {
+        const vchar64::vice::CharsetDiscovery& discovery = _charsets[static_cast<size_t>(charset_index)];
+        // Symmetrical promotion: if this row was toggled on as an extra bank,
+        // remove it from `_extraCharsetAddresses` when promoting it to Primary
+        // so switching away later behaves identically for every row.
+        const auto pos = std::lower_bound(
+            _extraCharsetAddresses.begin(),
+            _extraCharsetAddresses.end(),
+            discovery.address);
+        if (pos != _extraCharsetAddresses.end() && *pos == discovery.address) {
             _extraCharsetAddresses.erase(pos);
             emit extraCharsetAddressesChanged(_extraCharsetAddresses);
         }
-    });
-    connect(_charsetListWidget, &QListWidget::itemClicked, this, [this](QListWidgetItem* item) {
-        if (item == nullptr) {
-            _pressedCharsetIndex = -1;
-            return;
-        }
-        const int charset_index = item->data(Qt::UserRole).toInt();
-        const bool toggled_checkbox = (_pressedCharsetIndex == charset_index)
-            && (item->checkState() != _pressedCharsetCheckState);
-        _pressedCharsetIndex = -1;
-        if (toggled_checkbox) {
-            return;
-        }
-        if (charset_index >= 0 && static_cast<size_t>(charset_index) < _charsets.size()) {
-            emit charsetDiscoveryActivated(_charsets[static_cast<size_t>(charset_index)]);
-        }
+        emit charsetDiscoveryActivated(discovery);
     });
     connect(_paletteListWidget, &QListWidget::itemClicked, this, [this](QListWidgetItem* item) {
         if (item == nullptr) {
@@ -1970,7 +2025,7 @@ void ViceInspectorPanel::syncCharsetControls(vchar64::vice::ViceRipSession& sess
     _primaryCharsetAddress = config.charsetOrBitmapAddress;
     _multiCharsetEnabled = !is_bitmap;
     _extraCharsetAddresses = session.extraCharsetAddresses();
-    syncCharsetListCheckStates();
+    syncCharsetListRowStates();
     const int max_charset = _allowUnaligned ? 0xFFFF : kMaxCharsetOffset;
     const int max_screen = _allowUnaligned ? 0xFFFF : kMaxScreenRamOffset;
     const int clamped_charset = std::clamp(static_cast<int>(config.charsetOrBitmapAddress), 0, max_charset);
@@ -2244,7 +2299,7 @@ void ViceInspectorPanel::syncBitmapControls(vchar64::vice::ViceRipSession& sessi
     _primaryCharsetAddress = config.charsetOrBitmapAddress;
     _multiCharsetEnabled = !is_bitmap;
     _extraCharsetAddresses = session.extraCharsetAddresses();
-    syncCharsetListCheckStates();
+    syncCharsetListRowStates();
     const int max_bitmap = _allowUnaligned ? 0xFFFF : kMaxCharsetOffset;
     const int max_screen = _allowUnaligned ? 0xFFFF : kMaxScreenRamOffset;
     const int clamped_bitmap = std::clamp(static_cast<int>(config.charsetOrBitmapAddress), 0, max_bitmap);
@@ -2331,20 +2386,109 @@ void ViceInspectorPanel::rebuildSceneList()
 
 void ViceInspectorPanel::rebuildCharsetList()
 {
+    constexpr int kRowHeightPx = kCharsetThumbPx + 8;
+    constexpr int kBankActionWidthPx = 64;
+
     const QSignalBlocker blocker(_charsetListWidget);
     _charsetListWidget->clear();
+    _charsetRowWidgets.clear();
+    _charsetRowWidgets.reserve(_charsets.size());
+
     for (size_t i = 0U; i < _charsets.size(); ++i) {
+        const uint16_t address = _charsets[i].address;
+
         auto* const item = new QListWidgetItem(_charsetListWidget);
         item->setData(Qt::UserRole, static_cast<int>(i));
+        item->setSizeHint(QSize(0, kRowHeightPx));
+
+        auto* const row_widget = new QWidget(_charsetListWidget);
+        row_widget->setAutoFillBackground(false);
+        auto* const row_layout = new QHBoxLayout(row_widget);
+        row_layout->setContentsMargins(4, 3, 6, 3);
+        row_layout->setSpacing(8);
+
+        auto* const thumb_label = new QLabel(row_widget);
+        thumb_label->setFixedSize(kCharsetThumbPx, kCharsetThumbPx);
+        thumb_label->setAlignment(Qt::AlignCenter);
+        thumb_label->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+        row_layout->addWidget(thumb_label);
+
+        auto* const text_col = new QWidget(row_widget);
+        text_col->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+        auto* const text_vbox = new QVBoxLayout(text_col);
+        text_vbox->setContentsMargins(0, 0, 0, 0);
+        text_vbox->setSpacing(1);
+
+        auto* const address_label = new QLabel(FormatHex4(address), text_col);
+        address_label->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+        address_label->setStyleSheet(QStringLiteral("QLabel { font-weight: 600; }"));
+        text_vbox->addWidget(address_label);
+
+        auto* const tags_label = new QLabel(text_col);
+        tags_label->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+        tags_label->setStyleSheet(QStringLiteral("QLabel { color: palette(placeholderText); font-size: 11px; }"));
+        text_vbox->addWidget(tags_label);
+
+        row_layout->addWidget(text_col, 1);
+
+        auto* const primary_badge = new QLabel(tr("Primary"), row_widget);
+        primary_badge->setObjectName(QStringLiteral("charsetPrimaryBadge"));
+        primary_badge->setAlignment(Qt::AlignCenter);
+        primary_badge->setFixedSize(kBankActionWidthPx, 24);
+        primary_badge->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+        primary_badge->setStyleSheet(QStringLiteral(
+            "QLabel {"
+            " background-color: palette(alternateBase);"
+            " color: palette(text);"
+            " border: 1px solid palette(mid);"
+            " border-radius: 3px;"
+            " font-size: 11px;"
+            " font-weight: 600;"
+            "}"));
+        row_layout->addWidget(primary_badge);
+
+        auto* const bank_btn = new QPushButton(tr("+ Bank"), row_widget);
+        bank_btn->setObjectName(QStringLiteral("charsetBankToggleButton"));
+        bank_btn->setCheckable(true);
+        bank_btn->setFocusPolicy(Qt::NoFocus);
+        bank_btn->setFixedSize(kBankActionWidthPx, 24);
+        bank_btn->setStyleSheet(QStringLiteral(
+            "QPushButton {"
+            " font-size: 11px;"
+            " padding: 1px 4px;"
+            " border-radius: 3px;"
+            "}"
+            "QPushButton:checked {"
+            " background-color: palette(highlight);"
+            " color: palette(highlightedText);"
+            " font-weight: 600;"
+            "}"));
+        connect(bank_btn, &QPushButton::toggled, this, [this, address](bool checked) {
+            toggleExtraCharsetAddress(address, checked);
+        });
+        row_layout->addWidget(bank_btn);
+
+        _charsetListWidget->setItemWidget(item, row_widget);
+        _charsetRowWidgets.push_back(CharsetRowWidgets {
+            thumb_label,
+            address_label,
+            tags_label,
+            primary_badge,
+            bank_btn,
+        });
     }
-    syncCharsetListCheckStates();
-    FitListHeight(_charsetListWidget, kCharsetThumbPx + 8, 196);
+
+    syncCharsetListRowStates();
+    FitListHeight(_charsetListWidget, kRowHeightPx, 208);
 }
 
-void ViceInspectorPanel::syncCharsetListCheckStates()
+void ViceInspectorPanel::syncCharsetListRowStates()
 {
     const QSignalBlocker blocker(_charsetListWidget);
     const int count = std::min(_charsetListWidget->count(), static_cast<int>(_charsets.size()));
+    int primary_row = -1;
+    bool has_unchecked_non_primary = false;
+
     for (int i = 0; i < count; ++i) {
         QListWidgetItem* const item = _charsetListWidget->item(i);
         if (item == nullptr) {
@@ -2352,11 +2496,11 @@ void ViceInspectorPanel::syncCharsetListCheckStates()
         }
         const vchar64::vice::CharsetDiscovery& charset = _charsets[static_cast<size_t>(i)];
         const bool is_primary = _multiCharsetEnabled && (charset.address == _primaryCharsetAddress);
+        if (is_primary && primary_row < 0) {
+            primary_row = i;
+        }
 
         QStringList tags;
-        if (is_primary) {
-            tags.append(tr("Primary"));
-        }
         if (charset.isActiveVic) {
             tags.append(tr("Active"));
         }
@@ -2367,34 +2511,96 @@ void ViceInspectorPanel::syncCharsetListCheckStates()
         if (charset.isHalfCharset) {
             tags.append(tr("128c"));
         }
-        item->setText(QStringLiteral("%1  [%2]").arg(FormatHex4(charset.address), tags.join(QStringLiteral(" · "))));
+        const QString tags_text = tags.join(QStringLiteral(" · "));
+        item->setText(QStringLiteral("%1  [%2]").arg(FormatHex4(charset.address), tags_text));
+
+        const bool is_extra = !is_primary
+            && std::binary_search(_extraCharsetAddresses.cbegin(), _extraCharsetAddresses.cend(), charset.address);
+        if (!is_primary && !is_extra) {
+            has_unchecked_non_primary = true;
+        }
+
+        if (static_cast<size_t>(i) < _charsetRowWidgets.size()) {
+            const CharsetRowWidgets& row = _charsetRowWidgets[static_cast<size_t>(i)];
+            if (row.addressLabel != nullptr) {
+                row.addressLabel->setText(FormatHex4(charset.address));
+            }
+            if (row.tagsLabel != nullptr) {
+                row.tagsLabel->setText(tags_text);
+            }
+            if (row.primaryBadge != nullptr) {
+                row.primaryBadge->setVisible(_multiCharsetEnabled && is_primary);
+            }
+            if (row.bankToggleBtn != nullptr) {
+                const QSignalBlocker btn_blocker(row.bankToggleBtn);
+                row.bankToggleBtn->setVisible(_multiCharsetEnabled && !is_primary);
+                row.bankToggleBtn->setChecked(is_extra);
+                row.bankToggleBtn->setText(is_extra ? tr("✓ Bank") : tr("+ Bank"));
+                row.bankToggleBtn->setToolTip(is_extra
+                        ? tr("Included as an extra bank (click to remove)")
+                        : tr("Click to also import %1 as an extra bank").arg(FormatHex4(charset.address)));
+            }
+        }
 
         if (!_multiCharsetEnabled) {
-            item->setFlags(item->flags() & ~Qt::ItemIsUserCheckable);
-            item->setData(Qt::CheckStateRole, QVariant());
             item->setToolTip(tr("Charset @ %1 · Gap %2 · Entropy %3")
                     .arg(FormatHex4(charset.address))
                     .arg(charset.periodicityGap, 0, 'f', 3)
                     .arg(charset.entropy, 0, 'f', 2));
         } else if (is_primary) {
-            item->setFlags(item->flags() & ~Qt::ItemIsUserCheckable);
-            item->setCheckState(Qt::Checked);
             item->setToolTip(tr("Primary charset @ %1 (imported as primary bank) · Gap %2 · Entropy %3")
                     .arg(FormatHex4(charset.address))
                     .arg(charset.periodicityGap, 0, 'f', 3)
                     .arg(charset.entropy, 0, 'f', 2));
         } else {
-            item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
-            const bool is_extra = std::binary_search(
-                _extraCharsetAddresses.cbegin(),
-                _extraCharsetAddresses.cend(),
-                charset.address);
-            item->setCheckState(is_extra ? Qt::Checked : Qt::Unchecked);
-            item->setToolTip(tr("Charset @ %1 · Click row to preview as primary; check box to also import as an extra bank · Gap %2 · Entropy %3")
+            item->setToolTip(tr("Charset @ %1 · Click row to preview as primary; click + Bank to also import as an extra bank · Gap %2 · Entropy %3")
                     .arg(FormatHex4(charset.address))
                     .arg(charset.periodicityGap, 0, 'f', 3)
                     .arg(charset.entropy, 0, 'f', 2));
         }
+    }
+
+    if (primary_row >= 0) {
+        _charsetListWidget->setCurrentRow(primary_row);
+    } else {
+        _charsetListWidget->clearSelection();
+    }
+
+    const bool show_multi_controls = _multiCharsetEnabled && _charsets.size() > 1U;
+    if (_charsetsMultiHint != nullptr) {
+        _charsetsMultiHint->setVisible(show_multi_controls);
+    }
+    if (_selectAllCharsetsBtn != nullptr) {
+        _selectAllCharsetsBtn->setVisible(show_multi_controls);
+        _selectAllCharsetsBtn->setEnabled(has_unchecked_non_primary);
+    }
+    if (_clearExtraCharsetsBtn != nullptr) {
+        _clearExtraCharsetsBtn->setVisible(show_multi_controls);
+        _clearExtraCharsetsBtn->setEnabled(!_extraCharsetAddresses.empty());
+    }
+}
+
+void ViceInspectorPanel::toggleExtraCharsetAddress(uint16_t address, bool include)
+{
+    if (!_multiCharsetEnabled || address == _primaryCharsetAddress) {
+        syncCharsetListRowStates();
+        return;
+    }
+
+    const auto pos = std::lower_bound(_extraCharsetAddresses.begin(), _extraCharsetAddresses.end(), address);
+    const bool already_present = (pos != _extraCharsetAddresses.end() && *pos == address);
+    bool changed = false;
+    if (include && !already_present) {
+        _extraCharsetAddresses.insert(pos, address);
+        changed = true;
+    } else if (!include && already_present) {
+        _extraCharsetAddresses.erase(pos);
+        changed = true;
+    }
+
+    syncCharsetListRowStates();
+    if (changed) {
+        emit extraCharsetAddressesChanged(_extraCharsetAddresses);
     }
 }
 

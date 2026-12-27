@@ -10650,8 +10650,9 @@ void TestGuiWorkflows::testViceDialogMultiCharsetSelectionAndBankMerge()
     const QString rambo_path = QStringLiteral(SOURCE_DIR "/tests/rambo-hiscores.vsf");
     QVERIFY2(QFileInfo::exists(rambo_path), qPrintable(rambo_path));
 
-    // 1. New Project mode: checkbox toggling queues extra detected charsets without
-    //    switching the primary charset, updates footer label/plan, and imports multi-bank State.
+    // 1. New Project mode: real mouse clicks on the right-side "+ Bank" button
+    //    toggle extra banks without switching Primary, All/None buttons work,
+    //    and clicking the left side of a row promotes it symmetrically.
     {
         ImportVICEDialog vice_dialog(nullptr, nullptr, QString(), rambo_path);
         vice_dialog.resize(1280, 860);
@@ -10664,49 +10665,109 @@ void TestGuiWorkflows::testViceDialogMultiCharsetSelectionAndBankMerge()
         auto* const footer_charset_check = vice_dialog.findChild<QCheckBox*>(QStringLiteral("footerCharsetCheck"));
         auto* const charset_merge_combo = vice_dialog.findChild<QComboBox*>(QStringLiteral("charsetMergeModeCombo"));
         auto* const plan_label = vice_dialog.findChild<QLabel*>(QStringLiteral("actionPlanLabel"));
-        QVERIFY(inspector && charset_list && charset_addr_spin && footer_charset_check && charset_merge_combo && plan_label);
+        auto* const all_btn = vice_dialog.findChild<QPushButton*>(QStringLiteral("selectAllCharsetsButton"));
+        auto* const none_btn = vice_dialog.findChild<QPushButton*>(QStringLiteral("clearExtraCharsetsButton"));
+        QVERIFY(inspector && charset_list && charset_addr_spin && footer_charset_check
+            && charset_merge_combo && plan_label && all_btn && none_btn);
 
         QVERIFY(QTest::qWaitFor([inspector, charset_list]() {
             return !inspector->isScanning() && charset_list->count() >= 2;
         },
             10000));
 
-        // Charset merge mode combo is hidden in New Project mode.
+        // Charset merge mode combo is hidden in New Project mode; multi-charset controls are visible.
         QVERIFY(!charset_merge_combo->isVisible());
+        auto* const multi_hint = vice_dialog.findChild<QLabel*>(QStringLiteral("charsetsMultiHintLabel"));
+        QVERIFY(multi_hint != nullptr);
+        QVERIFY(multi_hint->isVisible());
+        QVERIFY(all_btn->isVisible() && all_btn->isEnabled());
+        QVERIFY(none_btn->isVisible() && !none_btn->isEnabled());
         QCOMPARE(footer_charset_check->text(), QStringLiteral("Charset"));
 
         const int initial_primary_addr = charset_addr_spin->value();
         int primary_row = -1;
         int extra_row = -1;
+        QPushButton* extra_bank_btn = nullptr;
         for (int i = 0; i < charset_list->count(); ++i) {
             QListWidgetItem* const item = charset_list->item(i);
             QVERIFY(item != nullptr);
-            if (!(item->flags() & Qt::ItemIsUserCheckable)) {
-                QCOMPARE(item->checkState(), Qt::Checked);
+            QWidget* const row_widget = charset_list->itemWidget(item);
+            QVERIFY(row_widget != nullptr);
+            auto* const primary_badge = row_widget->findChild<QLabel*>(QStringLiteral("charsetPrimaryBadge"));
+            auto* const bank_btn = row_widget->findChild<QPushButton*>(QStringLiteral("charsetBankToggleButton"));
+            QVERIFY(primary_badge != nullptr && bank_btn != nullptr);
+            if (primary_badge->isVisible()) {
+                QVERIFY(!bank_btn->isVisible());
                 if (primary_row < 0) {
                     primary_row = i;
                 }
             } else {
-                QCOMPARE(item->checkState(), Qt::Unchecked);
+                QVERIFY(bank_btn->isVisible());
+                QVERIFY(!bank_btn->isChecked());
                 if (extra_row < 0) {
                     extra_row = i;
+                    extra_bank_btn = bank_btn;
                 }
             }
         }
         QVERIFY(primary_row >= 0);
-        QVERIFY(extra_row >= 0);
+        QVERIFY(extra_row >= 0 && extra_bank_btn != nullptr);
+        QCOMPARE(charset_list->currentRow(), primary_row);
 
-        // Simulate clicking the checkbox on `extra_row` (itemPressed -> checkState toggle -> itemClicked):
-        // must queue the extra charset WITHOUT changing the primary charset address.
-        QListWidgetItem* const extra_item = charset_list->item(extra_row);
-        emit charset_list->itemPressed(extra_item);
-        extra_item->setCheckState(Qt::Checked);
-        emit charset_list->itemClicked(extra_item);
+        // Real QTest::mouseClick on "+ Bank" must toggle it ON without switching Primary!
+        QTest::mouseClick(extra_bank_btn, Qt::LeftButton);
         QApplication::processEvents();
-
+        QVERIFY(extra_bank_btn->isChecked());
         QCOMPARE(charset_addr_spin->value(), initial_primary_addr);
         QCOMPARE(footer_charset_check->text(), QStringLiteral("Charsets (2)"));
         QVERIFY(plan_label->text().contains(QStringLiteral("2 Charset Banks")));
+        QVERIFY(none_btn->isEnabled());
+
+        // Real QTest::mouseClick on "✓ Bank" toggles it cleanly back OFF.
+        QTest::mouseClick(extra_bank_btn, Qt::LeftButton);
+        QApplication::processEvents();
+        QVERIFY(!extra_bank_btn->isChecked());
+        QCOMPARE(footer_charset_check->text(), QStringLiteral("Charset"));
+        QVERIFY(!none_btn->isEnabled());
+
+        // "All" includes all detected charsets; "None" clears back to primary only.
+        QTest::mouseClick(all_btn, Qt::LeftButton);
+        QApplication::processEvents();
+        QCOMPARE(footer_charset_check->text(), QStringLiteral("Charsets (%1)").arg(charset_list->count()));
+        QVERIFY(!all_btn->isEnabled());
+        QVERIFY(none_btn->isEnabled());
+
+        QTest::mouseClick(none_btn, Qt::LeftButton);
+        QApplication::processEvents();
+        QCOMPARE(footer_charset_check->text(), QStringLiteral("Charset"));
+        QVERIFY(all_btn->isEnabled());
+        QVERIFY(!none_btn->isEnabled());
+
+        // Check `extra_row`, then click its left thumbnail/label area to promote it to Primary:
+        // verifies real mouse click through row widget promotes cleanly and removes ghost check.
+        QTest::mouseClick(extra_bank_btn, Qt::LeftButton);
+        QApplication::processEvents();
+        QVERIFY(extra_bank_btn->isChecked());
+
+        const QRect extra_rect = charset_list->visualItemRect(charset_list->item(extra_row));
+        const QPoint extra_left_click(extra_rect.left() + 18, extra_rect.center().y());
+        QTest::mouseClick(charset_list->viewport(), Qt::LeftButton, Qt::NoModifier, extra_left_click);
+        QApplication::processEvents();
+        QVERIFY(!extra_bank_btn->isVisible());
+        QCOMPARE(footer_charset_check->text(), QStringLiteral("Charset"));
+
+        const QRect orig_primary_rect = charset_list->visualItemRect(charset_list->item(primary_row));
+        const QPoint orig_primary_click(orig_primary_rect.left() + 18, orig_primary_rect.center().y());
+        QTest::mouseClick(charset_list->viewport(), Qt::LeftButton, Qt::NoModifier, orig_primary_click);
+        QApplication::processEvents();
+        QVERIFY(extra_bank_btn->isVisible());
+        QVERIFY(!extra_bank_btn->isChecked());
+        QCOMPARE(charset_addr_spin->value(), initial_primary_addr);
+
+        // Toggle `extra_bank_btn` ON and accept New Project to verify 2-bank creation.
+        QTest::mouseClick(extra_bank_btn, Qt::LeftButton);
+        QApplication::processEvents();
+        QCOMPARE(footer_charset_check->text(), QStringLiteral("Charsets (2)"));
 
         vice_dialog.accept();
         std::unique_ptr<State> imported = vice_dialog.takeImportedState();
@@ -10754,21 +10815,23 @@ void TestGuiWorkflows::testViceDialogMultiCharsetSelectionAndBankMerge()
             static_cast<vchar64::ViceCharsetMergeMode>(charset_merge_combo->currentData().toInt()),
             vchar64::ViceCharsetMergeMode::kReplaceActiveBank);
 
-        // Switch to "Add as New Bank" and check one extra charset row.
+        // Switch to "Add as New Bank" and toggle one extra charset via real mouse click.
         const int add_bank_idx = charset_merge_combo->findData(
             static_cast<int>(vchar64::ViceCharsetMergeMode::kAddNewBank));
         QVERIFY(add_bank_idx >= 0);
         charset_merge_combo->setCurrentIndex(add_bank_idx);
 
-        int extra_row = -1;
+        QPushButton* extra_bank_btn = nullptr;
         for (int i = 0; i < charset_list->count(); ++i) {
-            if (charset_list->item(i)->flags() & Qt::ItemIsUserCheckable) {
-                extra_row = i;
+            QWidget* const row_widget = charset_list->itemWidget(charset_list->item(i));
+            auto* const bank_btn = row_widget->findChild<QPushButton*>(QStringLiteral("charsetBankToggleButton"));
+            if (bank_btn != nullptr && bank_btn->isVisible()) {
+                extra_bank_btn = bank_btn;
                 break;
             }
         }
-        QVERIFY(extra_row >= 0);
-        charset_list->item(extra_row)->setCheckState(Qt::Checked);
+        QVERIFY(extra_bank_btn != nullptr);
+        QTest::mouseClick(extra_bank_btn, Qt::LeftButton);
         QApplication::processEvents();
 
         QVERIFY2(

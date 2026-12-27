@@ -219,7 +219,8 @@ private:
 
     void rebuildSceneList();
     void rebuildCharsetList();
-    void syncCharsetListCheckStates();
+    void syncCharsetListRowStates();
+    void toggleExtraCharsetAddress(uint16_t address, bool include);
     void rebuildPaletteList();
     void rebuildTilesetList();
     void rebuildMapList();
@@ -227,12 +228,19 @@ private:
     void updateDuplicateHalfCropChip();
     void updateFormulaicControlsUi(uint8_t characterMode);
 
+    struct CharsetRowWidgets {
+        QLabel* thumbLabel = nullptr;
+        QLabel* addressLabel = nullptr;
+        QLabel* tagsLabel = nullptr;
+        QLabel* primaryBadge = nullptr;
+        QPushButton* bankToggleBtn = nullptr;
+    };
+
     uint8_t _cachedCharacterMode = 0U;
     uint16_t _primaryCharsetAddress = 0x1000U;
     bool _multiCharsetEnabled = true;
     std::vector<uint16_t> _extraCharsetAddresses;
-    int _pressedCharsetIndex = -1;
-    Qt::CheckState _pressedCharsetCheckState = Qt::Unchecked;
+    std::vector<CharsetRowWidgets> _charsetRowWidgets;
     bool _allowUnaligned = false;
     bool _validSnapshot = false;
     bool _hadNonDefaultCharsetAdvanced = false;
@@ -261,6 +269,9 @@ private:
     QStackedWidget* _stageStack = nullptr;
 
     // Stage 0: Charset & Screen.
+    QPushButton* _selectAllCharsetsBtn = nullptr;
+    QPushButton* _clearExtraCharsetsBtn = nullptr;
+    QLabel* _charsetsMultiHint = nullptr;
     QListWidget* _charsetListWidget = nullptr;
     QWidget* _palettesSection = nullptr;
     QListWidget* _paletteListWidget = nullptr;
