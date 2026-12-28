@@ -48,6 +48,7 @@ limitations under the License.
 #include <QByteArray>
 #include <QMetaObject>
 #include <QObject>
+#include <QPointer>
 #include <QString>
 #include <QTcpSocket>
 #include <QTimer>
@@ -158,8 +159,6 @@ void ServerPreview::setActiveState(const State* state)
 
     _stateConnections.reserve(10);
     _stateConnections.push_back(
-        QObject::connect(_activeState, &State::fileLoaded, this, &ServerPreview::fileLoaded));
-    _stateConnections.push_back(
         QObject::connect(_activeState, &State::charsetUpdated, this, &ServerPreview::charsetUpdated));
     _stateConnections.push_back(
         QObject::connect(_activeState, &State::bytesUpdated, this, &ServerPreview::bytesUpdated));
@@ -256,13 +255,25 @@ void ServerPreview::disconnectPreview()
     }
 
     const QAbstractSocket::SocketState socket_state = _socket->state();
-    if (socket_state == QAbstractSocket::ConnectedState) {
+    if (socket_state == QAbstractSocket::ConnectedState && _socket->bytesToWrite() == 0) {
         _socket->disconnectFromHost();
-    } else if (socket_state != QAbstractSocket::UnconnectedState) {
-        const bool was_connecting = (socket_state == QAbstractSocket::HostLookupState
-            || socket_state == QAbstractSocket::ConnectingState);
+        return;
+    }
+    if (socket_state != QAbstractSocket::UnconnectedState) {
+        // Abort immediately when connecting, closing, or connected with unsent
+        // buffered bytes so a hung C64 cannot stall the socket in ClosingState.
+        // Track whether `abort()` synchronously triggered `onDisconnected()` so
+        // `previewDisconnected()` is emitted exactly once.
+        bool disconnected_emitted = false;
+        const QPointer<ServerPreview> self(this);
+        const QMetaObject::Connection probe = QObject::connect(
+            this,
+            &ServerPreview::previewDisconnected,
+            this,
+            [&disconnected_emitted]() { disconnected_emitted = true; });
         _socket->abort();
-        if (was_connecting) {
+        QObject::disconnect(probe);
+        if (!disconnected_emitted && self != nullptr) {
             emit previewDisconnected();
         }
     }
@@ -291,11 +302,6 @@ void ServerPreview::setConnectTimeoutMs(int timeout_ms) noexcept
 void ServerPreview::setPongTimeoutMs(int timeout_ms) noexcept
 {
     _pongTimer.setInterval(std::max(1, timeout_ms));
-}
-
-void ServerPreview::fileLoaded()
-{
-    requestFullSync();
 }
 
 void ServerPreview::charsetUpdated()

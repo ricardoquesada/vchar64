@@ -115,7 +115,7 @@ public:
     [[nodiscard]] uint64_t rxBytesReceived() const noexcept { return _rxBytesReceived; }
 
 public slots:
-    void fileLoaded();
+    void requestFullSync();
     void charsetUpdated();
     void bytesUpdated(int pos, int count);
     void tileUpdated(int tileIndex);
@@ -144,7 +144,6 @@ private:
     void detachStateConnections();
     void resetTransportState() noexcept;
     void abortTransport(const QString& errorMessage);
-    void requestFullSync();
     void enqueueFullSyncPackets();
 
     void enqueuePacket(QByteArray packet);

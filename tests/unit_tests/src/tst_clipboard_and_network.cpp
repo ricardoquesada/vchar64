@@ -477,6 +477,7 @@ private slots:
     void testAutoUpdaterNetworkWorkerResponsesAndLimits();
     void testWave3ClipboardPreviewAndAutoUpdater();
     void testWave4AutoUpdaterTimeoutAndSanitizerLinearSpeed();
+    void testAuditWave6AutoUpdaterVersionCompareAndPreviewAbort();
 
 private:
     QTemporaryDir temp_settings_dir_;
@@ -3101,7 +3102,7 @@ void TestClipboardAndNetwork::testServerPreviewBitmapModeGuardNoWirePackets()
     // 2. Incremental updates and explicit sync slots in Bitmap Hi-Res must transmit zero bytes.
     state.tilePaint(0, QPoint(0, 0), State::PEN_MULTICOLOR1);
     state.setColorForPen(State::PEN_MULTICOLOR1, 7);
-    preview.fileLoaded();
+    preview.requestFullSync();
     preview.charsetUpdated();
     preview.bytesUpdated(0, 16);
     preview.tilePropertiesUpdated();
@@ -3117,7 +3118,7 @@ void TestClipboardAndNetwork::testServerPreviewBitmapModeGuardNoWirePackets()
     state.tilePaint(1, QPoint(2, 1), State::PEN_FOREGROUND);
     state.setColorForPen(State::PEN_FOREGROUND, 14);
     state.setColorForPen(State::PEN_BACKGROUND, 6);
-    preview.fileLoaded();
+    preview.requestFullSync();
     preview.charsetUpdated();
     preview.bytesUpdated(0, 32);
     QCoreApplication::processEvents();
@@ -3138,7 +3139,7 @@ void TestClipboardAndNetwork::testServerPreviewBitmapModeGuardNoWirePackets()
     QCOMPARE(contiki.packets().front().address_or_index, static_cast<uint16_t>(0U));
 
     contiki.ClearRecordedPackets();
-    preview.fileLoaded();
+    preview.requestFullSync();
     QTRY_VERIFY(
         !preview.isAwaitingPong()
         && preview.queuedBytes() == 0U
@@ -3220,19 +3221,19 @@ void TestClipboardAndNetwork::testServerPreviewFlushesQueuedTextPacketsWhenEnter
     QCOMPARE(preview.queuedBytes(), static_cast<size_t>(0));
 
     // 2. Return to Text Hi-Res (layout_or_buffers_changed queues charset/screen packets and triggers PING),
-    //    call fileLoaded() while awaiting PONG to set _fullSyncPending = true,
-    //    then transition directly to Bitmap Multicolor and invoke fileLoaded().
+    //    call requestFullSync() while awaiting PONG to set _fullSyncPending = true,
+    //    then transition directly to Bitmap Multicolor and invoke requestFullSync().
     const size_t prior_pings = contiki.pending_pong_tokens().size();
     state.setCharacterMode(State::CHARACTER_MODE_HIRES);
     QTRY_VERIFY(preview.isAwaitingPong() && contiki.pending_pong_tokens().size() > prior_pings);
     QVERIFY(!contiki.packets().empty());
     QCOMPARE(contiki.packets().front().type, static_cast<uint8_t>(TYPE_SET_CHARS));
     QCOMPARE(contiki.packets().front().address_or_index, static_cast<uint16_t>(0U));
-    preview.fileLoaded();
+    preview.requestFullSync();
     QVERIFY(preview.isFullSyncPending());
 
     state.setCharacterModeDirect(State::CHARACTER_MODE_BITMAP_MULTICOLOR);
-    preview.fileLoaded();
+    preview.requestFullSync();
     QCOMPARE(preview.queuedBytes(), static_cast<size_t>(0));
     QVERIFY(!preview.isFullSyncPending());
 
@@ -3796,7 +3797,7 @@ void TestClipboardAndNetwork::testServerPreviewErrorsTimeoutsFragmentationAndRes
 
         owned_state.reset();
         QCOMPARE(harness.preview.activeState(), nullptr);
-        harness.preview.fileLoaded();
+        harness.preview.requestFullSync();
         harness.preview.charsetUpdated();
         // Graceful TCP FIN fence guarantees zero bytes arrived prior to disconnect.
         harness.preview.disconnectPreview();
@@ -4739,6 +4740,81 @@ void TestClipboardAndNetwork::testWave4AutoUpdaterTimeoutAndSanitizerLinearSpeed
         QVERIFY2(
             elapsed_ms < 1000,
             qPrintable(QStringLiteral("Adversarial 256 KiB release notes took %1 ms").arg(elapsed_ms)));
+    }
+}
+
+void TestClipboardAndNetwork::testAuditWave6AutoUpdaterVersionCompareAndPreviewAbort()
+{
+    // 1. [#11] AutoUpdater compares normalized version segments via QVersionNumber::compare()
+    //    so a 2-segment pre-release (`1.2-rc1`) upgrades to a 3-segment stable tag (`v1.2.0`)
+    //    and vice versa, while equal stable versions (`1.2` vs `v1.2.0`) report up-to-date.
+    {
+        const QByteArray stable_3seg_json = QByteArrayLiteral(
+            "{\"tag_name\":\"v1.2.0\",\"name\":\"VChar64 v1.2.0\","
+            "\"html_url\":\"https://github.com/ricardoquesada/vchar64/releases/tag/v1.2.0\","
+            "\"body\":\"Stable release\",\"draft\":false,\"prerelease\":false}");
+        const QByteArray stable_2seg_json = QByteArrayLiteral(
+            "{\"tag_name\":\"v1.2\",\"name\":\"VChar64 v1.2\","
+            "\"html_url\":\"https://github.com/ricardoquesada/vchar64/releases/tag/v1.2\","
+            "\"body\":\"Stable release\",\"draft\":false,\"prerelease\":false}");
+
+        AutoUpdater updater_2to3;
+        updater_2to3.setCurrentVersion(QStringLiteral("1.2-rc1"));
+        QSignalSpy avail_2to3(&updater_2to3, &AutoUpdater::updateAvailable);
+        QSignalSpy uptodate_2to3(&updater_2to3, &AutoUpdater::upToDate);
+        updater_2to3.processReleasePayload(stable_3seg_json);
+        QCOMPARE(avail_2to3.count(), 1);
+        QCOMPARE(uptodate_2to3.count(), 0);
+
+        AutoUpdater updater_3to2;
+        updater_3to2.setCurrentVersion(QStringLiteral("1.2.0-rc1"));
+        QSignalSpy avail_3to2(&updater_3to2, &AutoUpdater::updateAvailable);
+        QSignalSpy uptodate_3to2(&updater_3to2, &AutoUpdater::upToDate);
+        updater_3to2.processReleasePayload(stable_2seg_json);
+        QCOMPARE(avail_3to2.count(), 1);
+        QCOMPARE(uptodate_3to2.count(), 0);
+
+        AutoUpdater updater_equal_stable;
+        updater_equal_stable.setCurrentVersion(QStringLiteral("1.2"));
+        QSignalSpy avail_eq(&updater_equal_stable, &AutoUpdater::updateAvailable);
+        QSignalSpy uptodate_eq(&updater_equal_stable, &AutoUpdater::upToDate);
+        updater_equal_stable.processReleasePayload(stable_3seg_json);
+        QCOMPARE(avail_eq.count(), 0);
+        QCOMPARE(uptodate_eq.count(), 1);
+    }
+
+    // 2. [#12] ServerPreview::disconnectPreview() with unsent buffered bytes aborts
+    //    immediately instead of hanging in ClosingState, emitting previewDisconnected()
+    //    exactly once.
+    {
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+
+        State state;
+        ServerPreview preview;
+        preview.setActiveState(&state);
+        QSignalSpy connected_spy(&preview, &ServerPreview::previewConnected);
+        QSignalSpy disconnected_spy(&preview, &ServerPreview::previewDisconnected);
+
+        preview.connectPreview(QStringLiteral("127.0.0.1"), server.serverPort());
+        QTRY_VERIFY(server.hasPendingConnections());
+        std::unique_ptr<QTcpSocket> peer_socket(server.nextPendingConnection());
+        QVERIFY(peer_socket != nullptr);
+        // Never read from `peer_socket` so the peer behaves like a hung C64.
+        peer_socket->setReadBufferSize(1);
+        QTRY_COMPARE(connected_spy.count(), 1);
+        QVERIFY(preview.isConnected());
+
+        // Trigger a full sync (which writes immediately to the client socket while the
+        // peer stops reading) and immediately disconnect.
+        preview.requestFullSync();
+        preview.disconnectPreview();
+
+        QVERIFY(!preview.isConnected());
+        QVERIFY(!preview.isConnecting());
+        QCOMPARE(disconnected_spy.count(), 1);
+        QCoreApplication::processEvents();
+        QCOMPARE(disconnected_spy.count(), 1);
     }
 }
 

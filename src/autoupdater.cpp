@@ -867,8 +867,11 @@ void AutoUpdater::processReleasePayload(const QByteArray& utf8_json)
         return;
     }
 
-    const bool is_newer_release = (new_version > current_version)
-        || (new_version == current_version && current_is_prerelease && !is_prerelease_tag);
+    const int version_cmp = QVersionNumber::compare(
+        new_version.normalized(),
+        current_version.normalized());
+    const bool is_newer_release = (version_cmp > 0)
+        || (version_cmp == 0 && current_is_prerelease && !is_prerelease_tag);
     if (is_prerelease_tag || !is_newer_release) {
         emit upToDate();
         emit updateCheckFinished();
