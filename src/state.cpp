@@ -28,13 +28,6 @@ limitations under the License.
 #include <utility>
 #include <vector>
 
-#include <QChar>
-#include <QFile>
-#include <QFileInfo>
-#include <QIODevice>
-#include <QImage>
-#include <QLatin1Char>
-#include <QLatin1String>
 #include <QList>
 #include <QObject>
 #include <QPoint>
@@ -42,8 +35,6 @@ limitations under the License.
 #include <QRect>
 #include <QSize>
 #include <QString>
-#include <QStringList>
-#include <QStringView>
 #include <QTime>
 #include <QUndoStack>
 #include <QtGlobal>
@@ -51,43 +42,22 @@ limitations under the License.
 #include "commands.h"
 #include "core/animation.h"
 #include "core/assetoptimizer.h"
-#include "core/documentimagerenderer.h"
+#include "core/binaryio.h"
 #include "core/entitylayer.h"
 #include "core/fontkerning.h"
 #include "core/hardwareprofile.h"
 #include "core/keymap.h"
 #include "core/materialpalette.h"
-#include "core/result.h"
 #include "core/terrainset.h"
-#include "fileutils.h"
-#include "stateexport.h"
-#include "stateimport.h"
 
 namespace {
 
-enum class ImportedFileType {
-    kVChar64,
-    kPrg,
-    kRaw,
-    kCtm,
-};
+using ::vchar64::MapLinearIndex;
+using ::vchar64::TileTableOffset;
 
 struct StartupBanner {
     const char* text;
     size_t length;
-};
-
-constexpr std::array<QLatin1String, 10> kFeatureSuffixes = {
-    QLatin1String("-charset"),
-    QLatin1String("-map"),
-    QLatin1String("-colors"),
-    QLatin1String("-char-colors"),
-    QLatin1String("-tiles"),
-    QLatin1String("-screen-colors"),
-    QLatin1String("-kerning"),
-    QLatin1String("-materials"),
-    QLatin1String("-tile-tags"),
-    QLatin1String("-entities"),
 };
 
 constexpr std::array<QPoint, 4> kFloodFillNeighbors = {
@@ -310,13 +280,6 @@ constexpr std::array<StartupBanner, 2> kStartupBanners = { {
     { kHello128, sizeof(kHello128) - 1U },
 } };
 
-// Returns the row-major flat buffer index for `(x, y)` in a map of width
-// `map_width`.
-[[nodiscard]] size_t MapLinearIndex(int x, int y, int map_width) noexcept
-{
-    return static_cast<size_t>(y) * static_cast<size_t>(map_width) + static_cast<size_t>(x);
-}
-
 // Returns true when `mode` is one of the five supported VIC-II display modes.
 [[nodiscard]] bool IsValidCharacterMode(State::CharacterMode mode) noexcept
 {
@@ -409,73 +372,6 @@ struct SheetGridMetrics {
     return true;
 }
 
-// Returns `filename` with "-charset", "-map", "-colors", "-char-colors", or
-// zero-padded "-map01".."-map255" / "-char-colors01".."-char-colors255" inserted
-// before the file extension. Preserves multi-dot stems, "/" root paths,
-// extensionless files inside dotted directories, and non-map trailing digits
-// (e.g., "level01") or "-char" stems (e.g., "my-char.raw").
-[[nodiscard]] QString BuildSuffixedFilename(
-    const QString& filename,
-    State::ExportFeature suffix,
-    int map_index,
-    int map_count)
-{
-    const QFileInfo info(filename);
-    const QString extension = info.suffix();
-    const QString directory_path = info.path();
-    QString base_name = State::stripExportSuffix(info.completeBaseName());
-
-    if (suffix == State::EXPORT_FEATURE_CHARSET) {
-        base_name.append(kFeatureSuffixes[0]);
-    } else if (suffix == State::EXPORT_FEATURE_MAP) {
-        base_name.append(kFeatureSuffixes[1]);
-        if (map_count > 1 && map_index >= 0) {
-            base_name.append(QStringLiteral("%1").arg(map_index + 1, 2, 10, QLatin1Char('0')));
-        }
-    } else if (suffix == State::EXPORT_FEATURE_CHAR_COLORS) {
-        base_name.append(kFeatureSuffixes[3]);
-        if (map_count > 1 && map_index >= 0) {
-            base_name.append(QStringLiteral("%1").arg(map_index + 1, 2, 10, QLatin1Char('0')));
-        }
-    } else if (suffix == State::EXPORT_FEATURE_SCREEN_COLORS) {
-        base_name.append(kFeatureSuffixes[5]);
-        if (map_count > 1 && map_index >= 0) {
-            base_name.append(QStringLiteral("%1").arg(map_index + 1, 2, 10, QLatin1Char('0')));
-        }
-    } else if (suffix == State::EXPORT_FEATURE_TILES) {
-        base_name.append(kFeatureSuffixes[4]);
-    } else if (suffix == State::EXPORT_FEATURE_KERNING) {
-        base_name.append(kFeatureSuffixes[6]);
-    } else if (suffix == State::EXPORT_FEATURE_CHAR_MATERIALS) {
-        base_name.append(kFeatureSuffixes[7]);
-    } else if (suffix == State::EXPORT_FEATURE_TILE_TAGS) {
-        base_name.append(kFeatureSuffixes[8]);
-    } else if (suffix == State::EXPORT_FEATURE_ENTITIES) {
-        base_name.append(kFeatureSuffixes[9]);
-        if (map_count > 1 && map_index >= 0) {
-            base_name.append(QStringLiteral("%1").arg(map_index + 1, 2, 10, QLatin1Char('0')));
-        }
-    } else {
-        base_name.append(kFeatureSuffixes[2]);
-    }
-
-    QString prefix;
-    if (directory_path == QStringLiteral("/")) {
-        prefix = QStringLiteral("/");
-    } else if (directory_path == QStringLiteral(".")
-        && !filename.startsWith(QStringLiteral("./"))
-        && !filename.startsWith(QStringLiteral(".\\"))) {
-        prefix = QString();
-    } else {
-        prefix = directory_path + QLatin1Char('/');
-    }
-
-    if (extension.isEmpty()) {
-        return prefix + base_name;
-    }
-    return prefix + base_name + QLatin1Char('.') + extension;
-}
-
 // Resizes `plane` from `old_size` to `new_size`, copying the overlapping
 // top-left rectangle and padding newly exposed cells with `fill_value`.
 template <typename BufferT, typename FillT>
@@ -537,21 +433,6 @@ void ResizeMapPlanesVariable(
         }
     }
     return any_clamped;
-}
-
-// Returns the flat element index inside `_tileTable` for
-// `(tile_index, sub_x, sub_y)`.
-[[nodiscard]] size_t TileTableOffset(
-    int tile_index,
-    int sub_x,
-    int sub_y,
-    int tile_width,
-    int tile_height) noexcept
-{
-    return (static_cast<size_t>(tile_index) * static_cast<size_t>(tile_height)
-               + static_cast<size_t>(sub_y))
-        * static_cast<size_t>(tile_width)
-        + static_cast<size_t>(sub_x);
 }
 
 // Clamps every TerrainSet in `terrain_sets` (scoped to `target_bank` when >= 0)
@@ -799,6 +680,35 @@ void ClampTerrainSetsPerBank(
     }
 }
 
+// Clamps an animation set's bank indices, per-bank tile animation indices, and
+// charset cycle character indices against `state`'s active geometry and banks.
+void ClampAnimationSetPerBank(
+    const State& state,
+    vchar64::AnimationSet& animation_set)
+{
+    const int bank_count = std::max(1, state.bankCount());
+    animation_set.tileAnimations.erase(
+        std::remove_if(
+            animation_set.tileAnimations.begin(),
+            animation_set.tileAnimations.end(),
+            [bank_count](const vchar64::TileAnimation& animation) noexcept {
+                return animation.bankIndex < 0 || animation.bankIndex >= bank_count;
+            }),
+        animation_set.tileAnimations.end());
+    animation_set.charCycles.erase(
+        std::remove_if(
+            animation_set.charCycles.begin(),
+            animation_set.charCycles.end(),
+            [bank_count](const vchar64::CharCycleAnimation& cycle) noexcept {
+                return cycle.bankIndex < 0 || cycle.bankIndex >= bank_count;
+            }),
+        animation_set.charCycles.end());
+    for (int bank_index = 0; bank_index < bank_count; ++bank_index) {
+        static_cast<void>(ClampTileAnimations(animation_set, state.maxTilesForBank(bank_index), bank_index));
+    }
+    static_cast<void>(ClampCharCycleAnimations(animation_set, state.activeCharCount()));
+}
+
 // Bijective tile-and-physical-char swap plan for Formulaic ECM tilesets, where
 // physical glyphs 0..63 are shared across the 4 ECM background banks.
 struct FormulaicEcmTileSwapPlan {
@@ -991,21 +901,6 @@ struct FormulaicEcmTileSwapPlan {
     return true;
 }
 
-// Formats the per-bank tileset PNG path (`<stem>_b<bank_index>.<ext>`) derived
-// from `base_charset_path` so `State::exportPNG()` and `State::pngExportPaths()`
-// always emit identical paths.
-[[nodiscard]] QString FormatBankTilesetPngPath(
-    const QString& base_charset_path,
-    int bank_index)
-{
-    const QString normalized_path = QFileInfo(base_charset_path).suffix().isEmpty()
-        ? (base_charset_path + QStringLiteral(".png"))
-        : base_charset_path;
-    return FileUtils::appendSuffixBeforeExtension(
-        normalized_path,
-        QStringLiteral("_b%1").arg(bank_index));
-}
-
 } // namespace
 
 State::CharsetBuffer State::makeDefaultCharsetBuffer(int char_count)
@@ -1040,15 +935,7 @@ State::CharScreenColorsBuffer State::makeDefaultCharScreenColorsBuffer(int char_
 
 QString State::sanitizeTileName(const QString& name)
 {
-    QString filtered;
-    filtered.reserve(std::min<qsizetype>(name.size(), kMaxTileNameLength));
-    for (const QChar ch : name) {
-        const char16_t code = ch.unicode();
-        if (code >= 0x20U && code <= 0x7EU) {
-            filtered.append(ch);
-        }
-    }
-    return filtered.trimmed().left(kMaxTileNameLength);
+    return vchar64::SanitizePrintableAsciiName(name, kMaxTileNameLength);
 }
 
 State::State(const QString& filename, const QSize& map_size)
@@ -1242,339 +1129,6 @@ void State::reset()
     _maps[0].assign(cell_count, uint16_t { 0U });
     _colorMaps[0].assign(cell_count, TILE_COLORS_DEFAULT);
     _undoStack->clear();
-}
-
-vchar64::Result<vchar64::ImportReport> State::openFile(const QString& filename)
-{
-    QFile file(filename);
-    if (!file.open(QIODevice::ReadOnly)) {
-        return vchar64::Result<vchar64::ImportReport>::err(
-            vchar64::ErrorCode::FileOpenFailed,
-            QStringLiteral("Failed to open file '%1': %2").arg(filename, file.errorString()));
-    }
-
-    quint16 loaded_address = 0;
-    ImportedFileType filetype = ImportedFileType::kRaw;
-
-    const QFileInfo info(file);
-    const QString suffix = info.suffix().toLower();
-
-    vchar64::Result<vchar64::ImportReport> result = vchar64::Result<vchar64::ImportReport>::err(
-        vchar64::ErrorCode::FileReadFailed);
-
-    if (suffix == QStringLiteral("vchar64proj")) {
-        filetype = ImportedFileType::kVChar64;
-        result = StateImport::loadVChar64(*this, file);
-    } else if (suffix == QStringLiteral("64c") || suffix == QStringLiteral("prg")) {
-        filetype = ImportedFileType::kPrg;
-        result = StateImport::loadPRG(*this, file, &loaded_address);
-    } else if (suffix == QStringLiteral("ctm")) {
-        filetype = ImportedFileType::kCtm;
-        result = StateImport::loadCTM(*this, file);
-    } else {
-        filetype = ImportedFileType::kRaw;
-        result = StateImport::loadRaw(*this, file);
-    }
-
-    file.close();
-
-    if (!result.isOk()) {
-        return result;
-    }
-
-    if (filetype != ImportedFileType::kVChar64) {
-        _keyboardMapping = (filetype == ImportedFileType::kRaw && suffix == QStringLiteral("fnt"))
-            ? KEYBOARD_MAPPING_ATARI8
-            : KEYBOARD_MAPPING_C64;
-    }
-
-    // Built-in Qt resource files (":/...") do not bind save/export paths.
-    if (!filename.startsWith(QLatin1Char(':'))) {
-        _loadedFilename = filename;
-        _savedFilename.clear();
-        _exportedFilename.clear();
-
-        if (filetype == ImportedFileType::kVChar64) {
-            _savedFilename = filename;
-        } else if (filetype == ImportedFileType::kRaw || filetype == ImportedFileType::kPrg) {
-            _exportedFilename = filename;
-            _exportProperties.features = EXPORT_FEATURE_CHARSET;
-            if (filetype == ImportedFileType::kPrg) {
-                _exportProperties.addresses[0] = loaded_address;
-                _exportProperties.format = EXPORT_FORMAT_PRG;
-            } else {
-                _exportProperties.format = EXPORT_FORMAT_RAW;
-            }
-        }
-    }
-
-    _undoStack->clear();
-    return result;
-}
-
-vchar64::Result<void> State::saveProject(const QString& filename)
-{
-    if (_undoStack->isClean() && _savedFilename == filename && QFileInfo::exists(filename)) {
-        return vchar64::Result<void>::ok();
-    }
-
-    const vchar64::Result<void> save_result = StateExport::saveVChar64(*this, filename).toVoid();
-    if (!save_result.isOk()) {
-        return save_result;
-    }
-
-    _loadedFilename = filename;
-    _savedFilename = filename;
-    _undoStack->setClean();
-    emit contentsChanged();
-    return vchar64::Result<void>::ok();
-}
-
-vchar64::Result<void> State::exportRaw(const QString& filename, const ExportProperties& properties)
-{
-    return StateExport::exportProjectAssets(*this, filename, properties, EXPORT_FORMAT_RAW);
-}
-
-vchar64::Result<void> State::exportPRG(const QString& filename, const ExportProperties& properties)
-{
-    return StateExport::exportProjectAssets(*this, filename, properties, EXPORT_FORMAT_PRG);
-}
-
-vchar64::Result<void> State::exportAsm(const QString& filename, const ExportProperties& properties)
-{
-    return StateExport::exportProjectAssets(*this, filename, properties, EXPORT_FORMAT_ASM);
-}
-
-vchar64::Result<void> State::exportC(const QString& filename, const ExportProperties& properties)
-{
-    return StateExport::exportProjectAssets(*this, filename, properties, EXPORT_FORMAT_C);
-}
-
-vchar64::Result<void> State::exportPNG(
-    const QString& filename,
-    bool export_tileset,
-    bool export_map,
-    bool transparent_background,
-    bool export_all_maps)
-{
-    if (!export_tileset && !export_map) {
-        return vchar64::Result<void>::err(
-            vchar64::ErrorCode::InvalidDimensions,
-            QStringLiteral("No PNG export target selected"));
-    }
-
-    if (export_tileset) {
-        const int total_banks = bankCount();
-        const QString base_charset_path = filenameFixSuffix(filename, EXPORT_FEATURE_CHARSET);
-        if (total_banks <= 1) {
-            const QImage tileset_image = DocumentImageRenderer::renderTileset(*this, transparent_background);
-            const vchar64::Result<void> status = StateExport::savePNG(
-                base_charset_path,
-                tileset_image)
-                                                     .toVoid();
-            if (!status.isOk()) {
-                return status;
-            }
-        } else {
-            for (int bank_index = 0; bank_index < total_banks; ++bank_index) {
-                const QImage tileset_image = DocumentImageRenderer::renderTileset(
-                    *this,
-                    transparent_background,
-                    bank_index);
-                const QString bank_path = FormatBankTilesetPngPath(base_charset_path, bank_index);
-                const vchar64::Result<void> status = StateExport::savePNG(
-                    bank_path,
-                    tileset_image)
-                                                         .toVoid();
-                if (!status.isOk()) {
-                    return status;
-                }
-            }
-        }
-    }
-
-    if (export_map) {
-        // Export a single "-map.png" for single-map projects or when exporting only
-        // the active map; otherwise write one zero-padded "-mapNN.png" per map.
-        const int map_count = getMapCount();
-        if (!export_all_maps || map_count <= 1) {
-            const QImage map_image = DocumentImageRenderer::renderMap(*this, _mapIndex, transparent_background);
-            const vchar64::Result<void> status = StateExport::savePNG(
-                filenameFixSuffix(filename, EXPORT_FEATURE_MAP),
-                map_image)
-                                                     .toVoid();
-            if (!status.isOk()) {
-                return status;
-            }
-        } else {
-            for (int map_index = 0; map_index < map_count; ++map_index) {
-                const QImage map_image = DocumentImageRenderer::renderMap(*this, map_index, transparent_background);
-                const vchar64::Result<void> status = StateExport::savePNG(
-                    mapFilenameFixSuffix(filename, map_index, map_count),
-                    map_image)
-                                                         .toVoid();
-                if (!status.isOk()) {
-                    return status;
-                }
-            }
-        }
-    }
-
-    return vchar64::Result<void>::ok();
-}
-
-QStringList State::pngExportPaths(
-    const QString& base_filename,
-    bool export_tileset,
-    bool export_map,
-    bool export_all_maps) const
-{
-    QStringList targets;
-    if (export_tileset) {
-        const QString base_charset_path = filenameFixSuffix(base_filename, EXPORT_FEATURE_CHARSET);
-        const int total_banks = bankCount();
-        if (total_banks <= 1) {
-            targets.append(base_charset_path);
-        } else {
-            for (int bank_index = 0; bank_index < total_banks; ++bank_index) {
-                targets.append(FormatBankTilesetPngPath(base_charset_path, bank_index));
-            }
-        }
-    }
-    if (export_map) {
-        const int map_count = getMapCount();
-        if (!export_all_maps || map_count <= 1) {
-            targets.append(filenameFixSuffix(base_filename, EXPORT_FEATURE_MAP));
-        } else {
-            for (int map_index = 0; map_index < map_count; ++map_index) {
-                targets.append(mapFilenameFixSuffix(base_filename, map_index, map_count));
-            }
-        }
-    }
-    return targets;
-}
-
-vchar64::Result<void> State::export_()
-{
-    if (_exportedFilename.isEmpty()) {
-        return vchar64::Result<void>::err(
-            vchar64::ErrorCode::FileOpenFailed,
-            QStringLiteral("No export filename configured"));
-    }
-
-    switch (_exportProperties.format) {
-    case EXPORT_FORMAT_RAW:
-        return exportRaw(_exportedFilename, _exportProperties);
-    case EXPORT_FORMAT_PRG:
-        return exportPRG(_exportedFilename, _exportProperties);
-    case EXPORT_FORMAT_ASM:
-        return exportAsm(_exportedFilename, _exportProperties);
-    case EXPORT_FORMAT_C:
-        return exportC(_exportedFilename, _exportProperties);
-    }
-
-    return vchar64::Result<void>::err(
-        vchar64::ErrorCode::InvalidExportFormat,
-        QStringLiteral("Unknown export format"));
-}
-
-size_t State::exportTilesByteCount() const noexcept
-{
-    const size_t element_size = (activeCharCount() > 256) ? 2U : 1U;
-    if (isArbitraryTileLayout()) {
-        return _tileTable.size() * element_size;
-    }
-    const size_t tile_width = static_cast<size_t>(std::max(1, _tileProperties.size.width()));
-    const size_t tile_height = static_cast<size_t>(std::max(1, _tileProperties.size.height()));
-    const size_t num_tiles = static_cast<size_t>(std::max(1, maxTiles()));
-    return num_tiles * tile_width * tile_height * element_size;
-}
-
-size_t State::exportScreenColorsByteCount() const noexcept
-{
-    if (!isBitmapMode()) {
-        return 0U;
-    }
-    if (_foregroundColorMode == FOREGROUND_COLOR_PER_CHAR && !_screenColorMaps.empty()) {
-        const ScreenColorMapBuffer* active_screen_map = screenColorMapAt(_mapIndex);
-        return (active_screen_map != nullptr) ? active_screen_map->size() : 0U;
-    }
-    if (_foregroundColorMode == FOREGROUND_COLOR_PER_CHAR_DEF) {
-        return static_cast<size_t>(activeCharCount());
-    }
-    return exportTileColorsByteCount();
-}
-
-size_t State::exportKerningByteCount() const
-{
-    if (!hasFontKerning()) {
-        return 0U;
-    }
-    vchar64::FontKerningTable normalized = _fontKerning;
-    const int glyph_count = static_cast<int>(
-        std::min<size_t>(normalized.glyphs.size(), static_cast<size_t>(kMaxBitmapTiles)));
-    normalized.normalize(glyph_count, _tileProperties.size.width() * 8);
-    if (!normalized.enabled || normalized.glyphs.empty()) {
-        return 0U;
-    }
-    return vchar64::serializeKerningBinary(
-        normalized,
-        _tileProperties.size.width(),
-        _tileProperties.size.height())
-        .size();
-}
-
-QString State::filenameFixSuffix(const QString& filename, ExportFeature suffix)
-{
-    return BuildSuffixedFilename(filename, suffix, -1, 1);
-}
-
-QString State::mapFilenameFixSuffix(
-    const QString& filename,
-    int map_index,
-    int map_count,
-    ExportFeature suffix)
-{
-    const int safe_index = (map_count > 1)
-        ? std::clamp(map_index, 0, map_count - 1)
-        : 0;
-    return BuildSuffixedFilename(filename, suffix, safe_index, map_count);
-}
-
-QString State::stripExportSuffix(QString base_name)
-{
-    // Strip longest/numbered suffixes first ("-screen-colors\d*", "-char-colors\d*"
-    // before "-colors", "-tiles", and "-map\d*") so "level-char-colors.bin" or
-    // "level-screen-colors.bin" never leaves a dangling stem, while preserving
-    // non-map trailing digits and user "-char" stems.
-    qsizetype stem_end = base_name.size();
-    while (stem_end > 0 && base_name.at(stem_end - 1).isDigit()) {
-        --stem_end;
-    }
-
-    const QStringView prefix = QStringView(base_name).first(stem_end);
-    if (prefix.endsWith(kFeatureSuffixes[5])) {
-        base_name.truncate(stem_end - static_cast<qsizetype>(kFeatureSuffixes[5].size()));
-    } else if (prefix.endsWith(kFeatureSuffixes[3])) {
-        base_name.truncate(stem_end - static_cast<qsizetype>(kFeatureSuffixes[3].size()));
-    } else if (prefix.endsWith(kFeatureSuffixes[9])) {
-        base_name.truncate(stem_end - static_cast<qsizetype>(kFeatureSuffixes[9].size()));
-    } else if (prefix.endsWith(kFeatureSuffixes[1])) {
-        base_name.truncate(stem_end - static_cast<qsizetype>(kFeatureSuffixes[1].size()));
-    } else if (base_name.endsWith(kFeatureSuffixes[0])) {
-        base_name.chop(static_cast<qsizetype>(kFeatureSuffixes[0].size()));
-    } else if (base_name.endsWith(kFeatureSuffixes[2])) {
-        base_name.chop(static_cast<qsizetype>(kFeatureSuffixes[2].size()));
-    } else if (base_name.endsWith(kFeatureSuffixes[4])) {
-        base_name.chop(static_cast<qsizetype>(kFeatureSuffixes[4].size()));
-    } else if (base_name.endsWith(kFeatureSuffixes[6])) {
-        base_name.chop(static_cast<qsizetype>(kFeatureSuffixes[6].size()));
-    } else if (base_name.endsWith(kFeatureSuffixes[7])) {
-        base_name.chop(static_cast<qsizetype>(kFeatureSuffixes[7].size()));
-    } else if (base_name.endsWith(kFeatureSuffixes[8])) {
-        base_name.chop(static_cast<qsizetype>(kFeatureSuffixes[8].size()));
-    }
-    return base_name;
 }
 
 int State::getColorForPen(int pen, int tile_index) const
@@ -2084,23 +1638,32 @@ const State::RoomColorMap& State::roomColorOverridesForMap(int map_index) const 
 
 bool State::hasRoomColorOverrides(int map_index) const noexcept
 {
-    const auto map_has_enabled = [](const RoomColorMap& room_map) noexcept {
+    const auto map_has_enabled = [this](int target_map, const RoomColorMap& room_map) noexcept {
+        const int room_limit = _roomGrid.enabled ? roomCountForMap(target_map) : -1;
         for (const auto& [room_id, override_entry] : room_map) {
-            static_cast<void>(room_id);
-            if (override_entry.enabled) {
-                return true;
+            if (!override_entry.enabled || room_id < 0) {
+                continue;
             }
+            if (room_limit >= 0 && room_id >= room_limit) {
+                continue;
+            }
+            return true;
         }
         return false;
     };
     if (map_index == -2) {
-        return std::any_of(_roomColorOverrides.begin(), _roomColorOverrides.end(), map_has_enabled);
+        for (size_t i = 0U; i < _roomColorOverrides.size(); ++i) {
+            if (map_has_enabled(static_cast<int>(i), _roomColorOverrides[i])) {
+                return true;
+            }
+        }
+        return false;
     }
     const int resolved = (map_index < 0) ? _mapIndex : map_index;
     if (resolved < 0 || static_cast<size_t>(resolved) >= _roomColorOverrides.size()) {
         return false;
     }
-    return map_has_enabled(_roomColorOverrides[static_cast<size_t>(resolved)]);
+    return map_has_enabled(resolved, _roomColorOverrides[static_cast<size_t>(resolved)]);
 }
 
 uint8_t State::effectivePenColorForRoom(int pen, int room_index, int map_index) const noexcept
@@ -2399,8 +1962,19 @@ bool State::hasRoomBankOverrides(int map_index) const noexcept
     if (!supportsCharsetBanks() || bankCount() <= 1) {
         return false;
     }
-    const RoomBankMap& overrides = roomBankOverridesForMap(map_index);
-    return !overrides.empty();
+    const int resolved = (map_index < 0) ? _mapIndex : map_index;
+    const RoomBankMap& overrides = roomBankOverridesForMap(resolved);
+    if (!_roomGrid.enabled) {
+        return !overrides.empty();
+    }
+    const int room_limit = roomCountForMap(resolved);
+    for (const auto& [room_id, bank_id] : overrides) {
+        Q_UNUSED(bank_id)
+        if (room_id >= 0 && room_id < room_limit) {
+            return true;
+        }
+    }
+    return false;
 }
 
 bool State::hasAnyRoomBankOverrides() const noexcept
@@ -2408,10 +1982,12 @@ bool State::hasAnyRoomBankOverrides() const noexcept
     if (!supportsCharsetBanks() || bankCount() <= 1) {
         return false;
     }
-    return std::any_of(
-        _roomBankOverrides.begin(),
-        _roomBankOverrides.end(),
-        [](const RoomBankMap& overrides) { return !overrides.empty(); });
+    for (int map_index = 0; map_index < getMapCount(); ++map_index) {
+        if (hasRoomBankOverrides(map_index)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 int State::roomBankOverride(int room_index, int map_index) const noexcept
@@ -2481,8 +2057,11 @@ int State::bankReferenceCount(int bank_index) const noexcept
         if (mapBankIndex(map_index) == bank_index) {
             ++refs;
         }
+        const int room_limit = _roomGrid.enabled ? roomCountForMap(map_index) : -1;
         for (const auto& [room_id, room_bank] : roomBankOverridesForMap(map_index)) {
-            Q_UNUSED(room_id)
+            if (room_id < 0 || (room_limit >= 0 && room_id >= room_limit)) {
+                continue;
+            }
             if (room_bank == bank_index) {
                 ++refs;
             }
@@ -3031,15 +2610,18 @@ void State::setEntityDataDirect(
 
 void State::setAnimationSet(const vchar64::AnimationSet& animation_set)
 {
-    if (_animationSet == animation_set) {
+    vchar64::AnimationSet clamped = animation_set;
+    ClampAnimationSetPerBank(*this, clamped);
+    if (_animationSet == clamped) {
         return;
     }
-    _undoStack->push(new SetAnimationSetCommand(this, animation_set));
+    _undoStack->push(new SetAnimationSetCommand(this, std::move(clamped)));
 }
 
 void State::setAnimationSetDirect(const vchar64::AnimationSet& animation_set)
 {
     _animationSet = animation_set;
+    ClampAnimationSetPerBank(*this, _animationSet);
 }
 
 void State::setHardwarePlatform(vchar64::HardwarePlatform platform)
@@ -7974,6 +7556,7 @@ void State::_setActiveMapSize(const QSize& map_size)
     if (active < _mapEntityLayers.size()) {
         _mapEntityLayers[active].clampToMapSize(map_size);
     }
+    _pruneOutOfRangeRoomOverrides(active, active + 1U);
 
     _reconcileActiveRoomAndNotifyMapSize(true);
 }
@@ -7984,7 +7567,9 @@ void State::_restoreSingleMap(
     const MapBuffer& map_cells,
     const ColorMapBuffer& color_cells,
     const ScreenColorMapBuffer* screen_color_cells,
-    const vchar64::MapEntityLayer& entity_layer)
+    const vchar64::MapEntityLayer& entity_layer,
+    const RoomColorMap* room_color_overrides,
+    const RoomBankMap* room_bank_overrides)
 {
     if (map_index < 0 || map_index >= getMapCount()) {
         return;
@@ -8002,6 +7587,18 @@ void State::_restoreSingleMap(
     if (target_map_index < _mapEntityLayers.size()) {
         _mapEntityLayers[target_map_index] = entity_layer;
     }
+    if (room_color_overrides != nullptr) {
+        if (_roomColorOverrides.size() != _maps.size()) {
+            _roomColorOverrides.resize(_maps.size());
+        }
+        _roomColorOverrides[target_map_index] = *room_color_overrides;
+    }
+    if (room_bank_overrides != nullptr) {
+        if (_roomBankOverrides.size() != _maps.size()) {
+            _roomBankOverrides.resize(_maps.size());
+        }
+        _roomBankOverrides[target_map_index] = *room_bank_overrides;
+    }
     if (_mapIndex == map_index) {
         _mapSize = map_size;
     }
@@ -8014,7 +7611,9 @@ void State::_restoreMapsVariable(
     const std::vector<ColorMapBuffer>& color_maps,
     const std::vector<QSize>& map_sizes,
     const std::vector<ScreenColorMapBuffer>* screen_color_maps,
-    const std::vector<vchar64::MapEntityLayer>& entity_layers)
+    const std::vector<vchar64::MapEntityLayer>& entity_layers,
+    const std::vector<RoomColorMap>* room_color_overrides,
+    const std::vector<RoomBankMap>* room_bank_overrides)
 {
     if (maps.empty() || maps.size() != color_maps.size() || maps.size() != map_sizes.size()) {
         return;
@@ -8024,7 +7623,14 @@ void State::_restoreMapsVariable(
     _mapSizes = map_sizes;
     _mapNames.resize(_maps.size());
     _mapColorOverrides.resize(_maps.size());
+    if (room_color_overrides != nullptr) {
+        _roomColorOverrides = *room_color_overrides;
+    }
     _roomColorOverrides.resize(_maps.size());
+    if (room_bank_overrides != nullptr) {
+        _roomBankOverrides = *room_bank_overrides;
+    }
+    _roomBankOverrides.resize(_maps.size());
     _mapEntityLayers = entity_layers;
     _mapEntityLayers.resize(_maps.size());
     if (screen_color_maps != nullptr) {
@@ -8034,6 +7640,37 @@ void State::_restoreMapsVariable(
     _mapSize = _mapSizes[static_cast<size_t>(_mapIndex)];
 
     _reconcileActiveRoomAndNotifyMapSize(true);
+}
+
+void State::_pruneOutOfRangeRoomOverrides(size_t first_map, size_t end_map)
+{
+    if (!_roomGrid.enabled) {
+        return;
+    }
+    const size_t limit = std::min(end_map, _maps.size());
+    for (size_t map_index = first_map; map_index < limit; ++map_index) {
+        const int room_count = roomCountForMap(static_cast<int>(map_index));
+        if (map_index < _roomColorOverrides.size()) {
+            RoomColorMap& color_map = _roomColorOverrides[map_index];
+            for (auto it = color_map.begin(); it != color_map.end();) {
+                if (it->first < 0 || it->first >= room_count) {
+                    it = color_map.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+        }
+        if (map_index < _roomBankOverrides.size()) {
+            RoomBankMap& bank_map = _roomBankOverrides[map_index];
+            for (auto it = bank_map.begin(); it != bank_map.end();) {
+                if (it->first < 0 || it->first >= room_count) {
+                    it = bank_map.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+        }
+    }
 }
 
 void State::_setMapColorOverride(int map_index, const MapColorOverride& override_config)
@@ -8549,6 +8186,7 @@ void State::_setMapEntityLayer(int map_index, const vchar64::MapEntityLayer& lay
 void State::_setAnimationSet(const vchar64::AnimationSet& animation_set)
 {
     _animationSet = animation_set;
+    ClampAnimationSetPerBank(*this, _animationSet);
     emit animationsUpdated();
     emit contentsChanged();
 }
@@ -8844,6 +8482,7 @@ void State::_cropMaps(const QRect& region)
         for (vchar64::MapEntityLayer& layer : _mapEntityLayers) {
             layer.cropToRect(clipped);
         }
+        _pruneOutOfRangeRoomOverrides(0U, _maps.size());
     } else {
         const size_t active = static_cast<size_t>(std::clamp(_mapIndex, 0, static_cast<int>(_maps.size()) - 1));
         crop_single(_maps[active]);
@@ -8857,6 +8496,7 @@ void State::_cropMaps(const QRect& region)
         if (active < _mapEntityLayers.size()) {
             _mapEntityLayers[active].cropToRect(clipped);
         }
+        _pruneOutOfRangeRoomOverrides(active, active + 1U);
     }
     _mapSize = cropped_size;
     _reconcileActiveRoomAndNotifyMapSize(true);
@@ -9597,6 +9237,7 @@ void State::_setMapSize(const QSize& map_size)
     for (vchar64::MapEntityLayer& layer : _mapEntityLayers) {
         layer.clampToMapSize(map_size);
     }
+    _pruneOutOfRangeRoomOverrides(0U, _maps.size());
 
     _reconcileActiveRoomAndNotifyMapSize(false);
 }
@@ -9922,9 +9563,21 @@ void State::_insertMapRow(int row, bool single_map_only)
 void State::_deleteMapRow(
     int row,
     bool single_map_only,
-    const std::vector<vchar64::MapEntityLayer>* restore_entity_layers)
+    const std::vector<vchar64::MapEntityLayer>* restore_entity_layers,
+    const std::vector<RoomColorMap>* restore_room_color_overrides,
+    const std::vector<RoomBankMap>* restore_room_bank_overrides)
 {
-    _editMapAxis(true, row, false, single_map_only, nullptr, nullptr, nullptr, restore_entity_layers);
+    _editMapAxis(
+        true,
+        row,
+        false,
+        single_map_only,
+        nullptr,
+        nullptr,
+        nullptr,
+        restore_entity_layers,
+        restore_room_color_overrides,
+        restore_room_bank_overrides);
 }
 
 void State::_restoreMapRow(
@@ -9933,9 +9586,21 @@ void State::_restoreMapRow(
     const std::vector<ColorMapBuffer>& color_rows,
     const std::vector<ScreenColorMapBuffer>& screen_rows,
     bool single_map_only,
-    const std::vector<vchar64::MapEntityLayer>* restore_entity_layers)
+    const std::vector<vchar64::MapEntityLayer>* restore_entity_layers,
+    const std::vector<RoomColorMap>* restore_room_color_overrides,
+    const std::vector<RoomBankMap>* restore_room_bank_overrides)
 {
-    _editMapAxis(true, row, true, single_map_only, &rows, &color_rows, &screen_rows, restore_entity_layers);
+    _editMapAxis(
+        true,
+        row,
+        true,
+        single_map_only,
+        &rows,
+        &color_rows,
+        &screen_rows,
+        restore_entity_layers,
+        restore_room_color_overrides,
+        restore_room_bank_overrides);
 }
 
 void State::_insertMapColumn(int col, bool single_map_only)
@@ -9946,9 +9611,21 @@ void State::_insertMapColumn(int col, bool single_map_only)
 void State::_deleteMapColumn(
     int col,
     bool single_map_only,
-    const std::vector<vchar64::MapEntityLayer>* restore_entity_layers)
+    const std::vector<vchar64::MapEntityLayer>* restore_entity_layers,
+    const std::vector<RoomColorMap>* restore_room_color_overrides,
+    const std::vector<RoomBankMap>* restore_room_bank_overrides)
 {
-    _editMapAxis(false, col, false, single_map_only, nullptr, nullptr, nullptr, restore_entity_layers);
+    _editMapAxis(
+        false,
+        col,
+        false,
+        single_map_only,
+        nullptr,
+        nullptr,
+        nullptr,
+        restore_entity_layers,
+        restore_room_color_overrides,
+        restore_room_bank_overrides);
 }
 
 void State::_restoreMapColumn(
@@ -9957,9 +9634,21 @@ void State::_restoreMapColumn(
     const std::vector<ColorMapBuffer>& color_cols,
     const std::vector<ScreenColorMapBuffer>& screen_cols,
     bool single_map_only,
-    const std::vector<vchar64::MapEntityLayer>* restore_entity_layers)
+    const std::vector<vchar64::MapEntityLayer>* restore_entity_layers,
+    const std::vector<RoomColorMap>* restore_room_color_overrides,
+    const std::vector<RoomBankMap>* restore_room_bank_overrides)
 {
-    _editMapAxis(false, col, true, single_map_only, &cols, &color_cols, &screen_cols, restore_entity_layers);
+    _editMapAxis(
+        false,
+        col,
+        true,
+        single_map_only,
+        &cols,
+        &color_cols,
+        &screen_cols,
+        restore_entity_layers,
+        restore_room_color_overrides,
+        restore_room_bank_overrides);
 }
 
 void State::_editMapAxis(
@@ -9970,7 +9659,9 @@ void State::_editMapAxis(
     const std::vector<MapBuffer>* restore_maps,
     const std::vector<ColorMapBuffer>* restore_color_maps,
     const std::vector<ScreenColorMapBuffer>* restore_screen_maps,
-    const std::vector<vchar64::MapEntityLayer>* restore_entity_layers)
+    const std::vector<vchar64::MapEntityLayer>* restore_entity_layers,
+    const std::vector<RoomColorMap>* restore_room_color_overrides,
+    const std::vector<RoomBankMap>* restore_room_bank_overrides)
 {
     const int old_width = _mapSize.width();
     const int old_height = _mapSize.height();
@@ -10081,6 +9772,36 @@ void State::_editMapAxis(
             _mapEntityLayers[active] = (*restore_entity_layers)[0];
         } else {
             shift_entity_layer(_mapEntityLayers[active]);
+        }
+    }
+
+    if (uniform_maps) {
+        if (restore_room_color_overrides != nullptr
+            && restore_room_color_overrides->size() == _maps.size()) {
+            _roomColorOverrides = *restore_room_color_overrides;
+        }
+        if (restore_room_bank_overrides != nullptr
+            && restore_room_bank_overrides->size() == _maps.size()) {
+            _roomBankOverrides = *restore_room_bank_overrides;
+        }
+        if (restore_room_color_overrides == nullptr && restore_room_bank_overrides == nullptr) {
+            _pruneOutOfRangeRoomOverrides(0U, _maps.size());
+        }
+    } else {
+        if (restore_room_color_overrides != nullptr && !restore_room_color_overrides->empty()) {
+            if (_roomColorOverrides.size() != _maps.size()) {
+                _roomColorOverrides.resize(_maps.size());
+            }
+            _roomColorOverrides[active] = (*restore_room_color_overrides)[0];
+        }
+        if (restore_room_bank_overrides != nullptr && !restore_room_bank_overrides->empty()) {
+            if (_roomBankOverrides.size() != _maps.size()) {
+                _roomBankOverrides.resize(_maps.size());
+            }
+            _roomBankOverrides[active] = (*restore_room_bank_overrides)[0];
+        }
+        if (restore_room_color_overrides == nullptr && restore_room_bank_overrides == nullptr) {
+            _pruneOutOfRangeRoomOverrides(active, active + 1U);
         }
     }
 

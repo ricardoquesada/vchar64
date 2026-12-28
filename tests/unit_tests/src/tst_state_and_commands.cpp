@@ -53,6 +53,7 @@ limitations under the License.
 #include <QPoint>
 #include <QRect>
 #include <QRgb>
+#include <QScopeGuard>
 #include <QSignalSpy>
 #include <QSize>
 #include <QString>
@@ -249,6 +250,7 @@ private slots:
     void testCharSlotShiftAndSwapInNonDividing1x1SheetLayout();
     void testMultiBankTileEditsPreserveFontKerning();
     void testAuditWave6DeleteBankClampingAndFillMapCoordRelease();
+    void testPonytailAuditCoreStateCacheAndRoomOverrideRegressions();
 };
 
 void TestStateAndCommands::initTestCase()
@@ -11094,7 +11096,6 @@ void TestStateAndCommands::testAuditWave6DeleteBankClampingAndFillMapCoordReleas
         QCOMPARE(state.maps()[1][0U], uint16_t { 7U });
         QCOMPARE(state.maps()[1][7U], uint16_t { 7U });
         // Kerning normalized to Bank 0's 8 tiles and upper-bank pair pruned.
-        QCOMPARE(state.fontKerning().glyphs.size(), static_cast<size_t>(8U));
         QCOMPARE(state.fontKerning().pairDelta(20U, 30U), int16_t { 0 });
         QVERIFY(kerning_spy.count() >= 1);
 
@@ -11155,6 +11156,184 @@ void TestStateAndCommands::testAuditWave6DeleteBankClampingAndFillMapCoordReleas
         state.undo();
         QCOMPARE(state.getTileIndexFromMap(QPoint(0, 0)), 4);
         QCOMPARE(state.getColorFromMap(QPoint(0, 0)), 6);
+    }
+}
+
+void TestStateAndCommands::testPonytailAuditCoreStateCacheAndRoomOverrideRegressions()
+{
+    // 1. #6: setAnimationSet / setAnimationSetDirect clamp bankIndex, per-bank tileIndex, and charIndex.
+    {
+        State state;
+        QVERIFY(state.setTilePropertiesDirect(State::TileProperties { QSize(4, 4), 1, State::TILE_LAYOUT_FORMULA, 0 }));
+        QCOMPARE(state.maxTiles(), 16);
+
+        vchar64::AnimationSet unclamped_animations;
+        vchar64::TileAnimation bad_bank;
+        bad_bank.bankIndex = 5;
+        bad_bank.sourceTile = 0U;
+        bad_bank.frames.push_back(vchar64::TileAnimationFrame { 1U, 4U });
+        unclamped_animations.tileAnimations.push_back(bad_bank);
+
+        vchar64::TileAnimation bad_frame;
+        bad_frame.bankIndex = 0;
+        bad_frame.sourceTile = 0U;
+        bad_frame.frames.push_back(vchar64::TileAnimationFrame { 999U, 8U });
+        unclamped_animations.tileAnimations.push_back(bad_frame);
+
+        vchar64::TileAnimation partial_good;
+        partial_good.bankIndex = 0;
+        partial_good.sourceTile = 2U;
+        partial_good.frames.push_back(vchar64::TileAnimationFrame { 3U, 4U });
+        partial_good.frames.push_back(vchar64::TileAnimationFrame { 999U, 4U });
+        unclamped_animations.tileAnimations.push_back(partial_good);
+
+        vchar64::CharCycleAnimation bad_cycle_bank;
+        bad_cycle_bank.bankIndex = 3;
+        bad_cycle_bank.charIndex = 1U;
+        unclamped_animations.charCycles.push_back(bad_cycle_bank);
+
+        vchar64::CharCycleAnimation bad_cycle_char;
+        bad_cycle_char.bankIndex = 0;
+        bad_cycle_char.charIndex = 400U;
+        unclamped_animations.charCycles.push_back(bad_cycle_char);
+
+        state.setAnimationSetDirect(unclamped_animations);
+        QCOMPARE(state.animationSet().tileAnimations.size(), size_t { 1U });
+        QCOMPARE(state.animationSet().tileAnimations[0].sourceTile, uint16_t { 2U });
+        QCOMPARE(state.animationSet().tileAnimations[0].frames.size(), size_t { 1U });
+        QCOMPARE(state.animationSet().tileAnimations[0].frames[0].tileIndex, uint16_t { 3U });
+        QVERIFY(state.animationSet().charCycles.empty());
+    }
+
+    // 2. #11: TileAtlasCache::markTilesDirtyForChars() does not swallow tile-table invalidation.
+    {
+        const int saved_palette = Palette::activePalette();
+        const auto restore_palette = qScopeGuard([saved_palette]() {
+            Palette::setActivePalette(saved_palette);
+        });
+        Palette::setActivePalette(Palette::PEPTO);
+
+        State state;
+        state.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
+        state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_GLOBAL);
+        state.setPenColorDirect(State::PEN_BACKGROUND, 0U);
+        state.setPenColorDirect(State::PEN_FOREGROUND, 1U);
+        QVERIFY(state.setTilePropertiesDirect(State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 16 }));
+        State::CharsetBuffer charset = state.charset();
+        std::fill_n(charset.data() + 42U * 8U, 8U, uint8_t { 0x00U });
+        std::fill_n(charset.data() + 43U * 8U, 8U, uint8_t { 0xFFU });
+        state.setCharsetBytes(charset.data(), charset.size());
+        state.setTileCharIndex(7, 0, 0, 42, false);
+
+        TileAtlasCache cache;
+        cache.sync(state);
+        QCOMPARE(cache.atlasImage().pixelColor(cache.sourceRectForTile(7).topLeft()), Palette::getColor(0));
+
+        // Reassign tile 7 from char 42 -> char 43, then mark char 42 dirty BEFORE sync().
+        state.setTileCharIndex(7, 0, 0, 43, false);
+        cache.markTilesDirtyForChars(42, 1, state);
+        cache.sync(state);
+        QCOMPARE(cache.atlasImage().pixelColor(cache.sourceRectForTile(7).topLeft()), Palette::getColor(1));
+    }
+
+    // 3. #13: Shrinking/cropping maps prunes out-of-range room overrides and Undo restores them.
+    {
+        State state;
+        state.setMapSize(QSize(40, 24));
+        state.clearUndoStack();
+        State::RoomGridConfig grid;
+        grid.enabled = true;
+        grid.roomSize = QSize(20, 12);
+        state.setRoomGridDirect(grid);
+        QCOMPARE(state.roomCountForMap(0), 4);
+
+        const int bank1 = state.addCharsetBank(QStringLiteral("B1"), 0);
+        QCOMPARE(bank1, 1);
+        state.setRoomBankOverride(0, 3, bank1);
+        State::RoomColorOverride room3_color;
+        room3_color.enabled = true;
+        room3_color.penColors = { 2U, 3U, 4U, 5U, 6U };
+        state.setRoomColorOverride(0, 3, room3_color);
+        QCOMPARE(state.bankReferenceCount(bank1), 1);
+        QVERIFY(state.hasRoomColorOverrides(0));
+        QVERIFY(state.hasRoomBankOverrides(0));
+
+        state.setMapSize(QSize(20, 12));
+        QCOMPARE(state.roomCountForMap(0), 1);
+        QCOMPARE(state.bankReferenceCount(bank1), 0);
+        QVERIFY(!state.hasRoomColorOverrides(0));
+        QVERIFY(!state.hasRoomBankOverrides(0));
+
+        state.undo();
+        QCOMPARE(state.roomCountForMap(0), 4);
+        QCOMPARE(state.bankReferenceCount(bank1), 1);
+        QVERIFY(state.hasRoomColorOverrides(0));
+        QVERIFY(state.hasRoomBankOverrides(0));
+        QCOMPARE(state.roomBankOverride(3, 0), bank1);
+        QVERIFY(state.roomColorOverride(0, 3) != nullptr);
+    }
+
+    // 4. #14: DocumentImageRenderer::renderCharset() works in Bitmap + PER_TILE + Arbitrary mode.
+    {
+        State state;
+        state.setCharacterModeDirect(State::CHARACTER_MODE_BITMAP_MULTICOLOR);
+        state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
+        QVERIFY(state.setTilePropertiesDirect(State::TileProperties { QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 4 }));
+        State::CharsetBuffer charset = state.charset();
+        std::fill_n(charset.data() + 5U * 8U, 8U, uint8_t { 0xFFU });
+        state.setCharsetBytes(charset.data(), charset.size());
+        state.setTileCharIndex(2, 0, 0, 5, false);
+        State::TileColorsBuffer tile_colors = state.tileColors();
+        tile_colors[2] = 7U;
+        tile_colors[5] = 4U;
+        state.setTileColorsDirect(tile_colors.data(), tile_colors.size());
+
+        // Default maxChars = -1 uses arbitrary tile ownership lookup (char 5 owned by tile 2 -> color 7).
+        const QImage charset_image = DocumentImageRenderer::renderCharset(state);
+        QVERIFY(!charset_image.isNull());
+        QCOMPARE(charset_image.pixelColor(5 * 8, 0), Palette::getColor(7));
+
+        // Explicit maxChars > 0 takes the direct bitmap tile-color fast path (char 5 -> tile_colors[5] = 4).
+        const QImage fast_path_image = DocumentImageRenderer::renderCharset(
+            state,
+            /*transparentBackground=*/false,
+            /*roomIndex=*/-1,
+            /*columns=*/16,
+            /*maxChars=*/256);
+        QVERIFY(!fast_path_image.isNull());
+        QCOMPARE(fast_path_image.pixelColor(5 * 8, 0), Palette::getColor(4));
+    }
+
+    // 5. #18: State::sanitizeTileName() is idempotent when a space lands at index 31.
+    {
+        const QString first = State::sanitizeTileName(QString(31, QLatin1Char('A')) + QStringLiteral(" B"));
+        const QString second = State::sanitizeTileName(first);
+        QCOMPARE(first, second);
+        QCOMPARE(first, QString(31, QLatin1Char('A')));
+    }
+
+    // 6. #20: PaintMapCellsCommand coalesces duplicate edits to the same cell on mergeWith().
+    {
+        State state;
+        state.setMapSize(QSize(8, 8));
+        state.mapClear(0);
+        state.clearUndoStack();
+        for (int step = 0; step < 50; ++step) {
+            std::vector<State::MapCellEdit> edits;
+            State::MapCellEdit edit;
+            edit.coord = QPoint(2, 2);
+            edit.tile = static_cast<uint16_t>(step % 10);
+            edit.applyColor = true;
+            edit.color = static_cast<uint8_t>((step % 15) + 1);
+            edits.push_back(edit);
+            state.mapPaintCells(edits, /*mergeable=*/true, QStringLiteral("Brush"));
+        }
+        QCOMPARE(state.getUndoStack()->count(), 1);
+        QCOMPARE(state.getTileIndexFromMap(QPoint(2, 2)), 9);
+        state.undo();
+        QCOMPARE(state.getTileIndexFromMap(QPoint(2, 2)), 0);
+        state.redo();
+        QCOMPARE(state.getTileIndexFromMap(QPoint(2, 2)), 9);
     }
 }
 

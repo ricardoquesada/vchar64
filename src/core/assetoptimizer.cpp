@@ -65,6 +65,7 @@ struct WorkingState {
     vchar64::AnimationSet animation_set;
     std::vector<vchar64::TerrainSet> terrain_sets;
     int tile_count = 0;
+    int max_other_bank_tile_count = 0;
     int tile_width = 1;
     int tile_height = 1;
     int tile_area = 1;
@@ -80,8 +81,8 @@ struct WorkingState {
 };
 
 // Remaps active-bank tile kerning entries via `bank_new_to_old` while keeping
-// kerning glyphs and pairs at indices `>= old_bank_tile_count` belonging to
-// larger inactive banks in multi-bank projects.
+// kerning glyphs and pairs at indices `>= new_bank_tile_count` belonging to
+// inactive banks in multi-bank projects.
 void RemapFontKerningForBank(
     WorkingState& work,
     const std::vector<int>& bank_new_to_old,
@@ -92,21 +93,25 @@ void RemapFontKerningForBank(
         return;
     }
     const int existing_glyph_count = static_cast<int>(work.font_kerning.glyphs.size());
-    if (!work.multi_bank || existing_glyph_count <= old_bank_tile_count) {
+    const int inactive_tail = work.multi_bank
+        ? std::max(
+              work.max_other_bank_tile_count,
+              (existing_glyph_count > old_bank_tile_count) ? existing_glyph_count : 0)
+        : 0;
+    const int preserved_count = std::max(new_bank_tile_count, inactive_tail);
+    if (!work.multi_bank || preserved_count <= new_bank_tile_count) {
         work.font_kerning.remapTilesFromSurvivors(bank_new_to_old, new_bank_tile_count, work.tile_width * 8);
         return;
     }
 
-    const int preserved_count = std::max(new_bank_tile_count, existing_glyph_count);
     std::vector<int> full_new_to_old(static_cast<size_t>(preserved_count), -1);
     const int bank_limit = std::min(new_bank_tile_count, static_cast<int>(bank_new_to_old.size()));
     for (int i = 0; i < bank_limit; ++i) {
         full_new_to_old[static_cast<size_t>(i)] = bank_new_to_old[static_cast<size_t>(i)];
     }
-    for (int i = old_bank_tile_count; i < existing_glyph_count; ++i) {
-        if (i >= new_bank_tile_count) {
-            full_new_to_old[static_cast<size_t>(i)] = i;
-        }
+    const int tail_end = std::min(preserved_count, existing_glyph_count);
+    for (int i = new_bank_tile_count; i < tail_end; ++i) {
+        full_new_to_old[static_cast<size_t>(i)] = i;
     }
     work.font_kerning.remapTilesFromSurvivors(full_new_to_old, preserved_count, work.tile_width * 8);
 }
@@ -1844,6 +1849,18 @@ struct SingleBankPlanResult {
     work.tile_table = source_bank.tileTable;
     work.font_kerning = state.fontKerning();
     work.tile_count = tiles_before;
+    int max_other_bank_tiles = 0;
+    if (multi_bank) {
+        const int total_banks = state.bankCount();
+        for (int other_bank_index = 0; other_bank_index < total_banks; ++other_bank_index) {
+            if (other_bank_index != bank_index) {
+                max_other_bank_tiles = std::max(
+                    max_other_bank_tiles,
+                    state.maxTilesForBank(other_bank_index));
+            }
+        }
+    }
+    work.max_other_bank_tile_count = max_other_bank_tiles;
     work.tile_width = std::max(1, original_properties.size.width());
     work.tile_height = std::max(1, original_properties.size.height());
     work.tile_area = work.tile_width * work.tile_height;
@@ -2240,6 +2257,15 @@ AssetOptimizationPlan planAssetOptimization(
         plan.afterSnapshot.optimizeAllBanks = true;
         plan.afterSnapshot.targetBankIndex = active_bank;
         plan.afterSnapshot.activeBankIndex = active_bank;
+        if (single.after_kerning.enabled) {
+            int max_after_tiles = single.after_tile_properties.tileCount;
+            for (const State::CharsetBank& bank : all_banks) {
+                max_after_tiles = std::max(max_after_tiles, bank.tileCount);
+            }
+            single.after_kerning.normalize(
+                max_after_tiles,
+                std::max(1, single.after_tile_properties.size.width()) * 8);
+        }
         plan.afterSnapshot.banks = std::move(all_banks);
         plan.afterSnapshot.tileProperties = single.after_tile_properties;
         plan.afterSnapshot.tileProperties.tileCount = plan.afterSnapshot.banks[static_cast<size_t>(active_bank)].tileCount;

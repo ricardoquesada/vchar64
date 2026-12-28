@@ -151,6 +151,17 @@ struct AnimationSet {
     return (standard == VideoStandard::kNtsc60Hz) ? 17 : 20;
 }
 
+// Computes total VIC-II frames in one complete loop of `animation` (including
+// inner reverse steps when `pingPong` is enabled on 3+ frames), returning 0
+// when `animation.frames` is empty.
+[[nodiscard]] uint64_t ComputeTileAnimationLoopFrames(const TileAnimation& animation) noexcept;
+
+// Returns the 0-based index into `animation.frames` that is active at
+// `frameTick`, or `-1` when `animation.frames` is empty.
+[[nodiscard]] int ResolveTileAnimationFrameIndex(
+    const TileAnimation& animation,
+    uint64_t frameTick) noexcept;
+
 // Resolves the active tile index for a single `animation` at `frameTick`,
 // returning `animation.sourceTile` if `animation.frames` is empty.
 [[nodiscard]] uint16_t ResolveTileAnimation(

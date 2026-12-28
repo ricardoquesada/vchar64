@@ -33,6 +33,8 @@ limitations under the License.
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -55,6 +57,33 @@ limitations under the License.
 #include "state.h"
 
 namespace {
+
+// Coalesces `edit` into `edits` keyed by packed 64-bit `(x, y)` coordinates in
+// `edit_index_by_coord`, keeping the latest tile index and merging any explicit
+// Color RAM or Screen RAM color flags without duplicating coordinates.
+void CoalesceMapCellEdit(
+    const State::MapCellEdit& edit,
+    std::vector<State::MapCellEdit>& edits,
+    std::unordered_map<uint64_t, size_t>& edit_index_by_coord)
+{
+    const uint64_t coord_key = (static_cast<uint64_t>(static_cast<uint32_t>(edit.coord.x())) << 32)
+        | static_cast<uint64_t>(static_cast<uint32_t>(edit.coord.y()));
+    const auto [it, inserted] = edit_index_by_coord.emplace(coord_key, edits.size());
+    if (inserted) {
+        edits.push_back(edit);
+        return;
+    }
+    State::MapCellEdit& target = edits[it->second];
+    target.tile = edit.tile;
+    if (edit.applyColor) {
+        target.applyColor = true;
+        target.color = edit.color;
+    }
+    if (edit.applyScreenColor) {
+        target.applyScreenColor = true;
+        target.screenColor = edit.screenColor;
+    }
+}
 
 // Intersects a destination [block_width x row_count] map paste/cut region at
 // `linear_offset` with `map_size`, clamping horizontal and vertical extents to
@@ -257,6 +286,8 @@ void PaintTileCommand::redo()
         CaptureTileBuffer(*_state, _tileIndex, _buffer);
         _state->_applyTilePoints(_tileIndex, _points, _pen);
         CaptureTileBuffer(*_state, _tileIndex, _afterBuffer);
+        _points.clear();
+        _points.squeeze();
         _captured = true;
         return;
     }
@@ -282,7 +313,6 @@ bool PaintTileCommand::mergeWith(const QUndoCommand* other)
         return false;
     }
 
-    _points.append(other_command->_points);
     if (!other_command->_afterBuffer.empty()) {
         _afterBuffer = other_command->_afterBuffer;
     }
@@ -1466,25 +1496,29 @@ SetMapSizeCommand::SetMapSizeCommand(State* state, const QSize& map_size, QUndoC
 void SetMapSizeCommand::undo()
 {
     if (_captured) {
-        // Atomically restore all map buffers, color-map buffers, screen-color buffers, per-map dimensions, and entities.
+        // Atomically restore all map buffers, color-map buffers, screen-color buffers, per-map dimensions, entities, and room overrides.
         _state->_restoreMapsVariable(
             _oldMaps,
             _oldColorMaps,
             _oldMapSizes,
             _oldScreenColorMaps.empty() ? nullptr : &_oldScreenColorMaps,
-            _oldEntityLayers);
+            _oldEntityLayers,
+            &_oldRoomColorOverrides,
+            &_oldRoomBankOverrides);
     }
 }
 
 void SetMapSizeCommand::redo()
 {
     if (!_captured) {
-        // Lazily snapshot every map, color-map, screen-color buffer, per-map size, and entity layer before resizing.
+        // Lazily snapshot every map, color-map, screen-color buffer, per-map size, entity layer, and room overrides before resizing.
         _oldMapSizes = _state->mapSizes();
         _oldMaps = _state->maps();
         _oldColorMaps = _state->colorMaps();
         _oldScreenColorMaps = _state->screenColorMaps();
         _oldEntityLayers = _state->entityLayers();
+        _oldRoomColorOverrides = _state->roomColorOverrides();
+        _oldRoomBankOverrides = _state->roomBankOverrides();
         _captured = true;
     }
     _state->_setMapSize(_new);
@@ -1836,7 +1870,12 @@ void ModifyMapRowColCommand::undo()
 
     switch (_operation) {
     case Operation::InsertRow:
-        _state->_deleteMapRow(_resolvedIndex, _singleMapOnly, &_oldEntityLayers);
+        _state->_deleteMapRow(
+            _resolvedIndex,
+            _singleMapOnly,
+            &_oldEntityLayers,
+            &_oldRoomColorOverrides,
+            &_oldRoomBankOverrides);
         break;
     case Operation::DeleteRow:
         _state->_restoreMapRow(
@@ -1845,10 +1884,17 @@ void ModifyMapRowColCommand::undo()
             _deletedColorMaps,
             _deletedScreenColorMaps,
             _singleMapOnly,
-            &_oldEntityLayers);
+            &_oldEntityLayers,
+            &_oldRoomColorOverrides,
+            &_oldRoomBankOverrides);
         break;
     case Operation::InsertColumn:
-        _state->_deleteMapColumn(_resolvedIndex, _singleMapOnly, &_oldEntityLayers);
+        _state->_deleteMapColumn(
+            _resolvedIndex,
+            _singleMapOnly,
+            &_oldEntityLayers,
+            &_oldRoomColorOverrides,
+            &_oldRoomBankOverrides);
         break;
     case Operation::DeleteColumn:
         _state->_restoreMapColumn(
@@ -1857,7 +1903,9 @@ void ModifyMapRowColCommand::undo()
             _deletedColorMaps,
             _deletedScreenColorMaps,
             _singleMapOnly,
-            &_oldEntityLayers);
+            &_oldEntityLayers,
+            &_oldRoomColorOverrides,
+            &_oldRoomBankOverrides);
         break;
     }
 }
@@ -2008,8 +2056,12 @@ void ModifyMapRowColCommand::redo()
         if (_applied) {
             if (_singleMapOnly) {
                 _oldEntityLayers = { _state->entityLayer(_mapIndex) };
+                _oldRoomColorOverrides = { _state->roomColorOverridesForMap(_mapIndex) };
+                _oldRoomBankOverrides = { _state->roomBankOverridesForMap(_mapIndex) };
             } else {
                 _oldEntityLayers = _state->entityLayers();
+                _oldRoomColorOverrides = _state->roomColorOverrides();
+                _oldRoomBankOverrides = _state->roomBankOverrides();
             }
         }
     }
@@ -2725,6 +2777,9 @@ void PaintMapCellsCommand::redo()
     }
     if (!_captured) {
         _beforeCells.reserve(_edits.size());
+        _editIndexByCoord.reserve(_edits.size());
+        std::vector<State::MapCellEdit> coalesced;
+        coalesced.reserve(_edits.size());
         for (const State::MapCellEdit& edit : _edits) {
             if (!_state->isValidMapCoord(edit.coord)) {
                 continue;
@@ -2733,7 +2788,9 @@ void PaintMapCellsCommand::redo()
             if (_capturedIndices.insert(cell.linearIndex).second) {
                 _beforeCells.push_back(cell);
             }
+            CoalesceMapCellEdit(edit, coalesced, _editIndexByCoord);
         }
+        _edits = std::move(coalesced);
         _captured = true;
     }
     _state->_applyMapCellEdits(_edits);
@@ -2757,7 +2814,9 @@ bool PaintMapCellsCommand::mergeWith(const QUndoCommand* other)
             _beforeCells.push_back(cell);
         }
     }
-    _edits.insert(_edits.end(), other_command->_edits.begin(), other_command->_edits.end());
+    for (const State::MapCellEdit& edit : other_command->_edits) {
+        CoalesceMapCellEdit(edit, _edits, _editIndexByCoord);
+    }
     return true;
 }
 
@@ -2839,7 +2898,9 @@ void CropMapCommand::undo()
             _oldColorMaps,
             _oldMapSizes,
             _oldScreenColorMaps.empty() ? nullptr : &_oldScreenColorMaps,
-            _oldEntityLayers);
+            _oldEntityLayers,
+            &_oldRoomColorOverrides,
+            &_oldRoomBankOverrides);
     }
 }
 
@@ -2854,6 +2915,8 @@ void CropMapCommand::redo()
         _oldColorMaps = _state->colorMaps();
         _oldScreenColorMaps = _state->screenColorMaps();
         _oldEntityLayers = _state->entityLayers();
+        _oldRoomColorOverrides = _state->roomColorOverrides();
+        _oldRoomBankOverrides = _state->roomBankOverrides();
         _captured = true;
     }
     _state->_cropMaps(_region);
@@ -2943,7 +3006,9 @@ void SetActiveMapSizeCommand::undo()
         _oldMap,
         _oldColorMap,
         _hasOldScreenColorMap ? &_oldScreenColorMap : nullptr,
-        _oldEntityLayer);
+        _oldEntityLayer,
+        &_oldRoomColorOverrides,
+        &_oldRoomBankOverrides);
 }
 
 void SetActiveMapSizeCommand::redo()
@@ -2961,6 +3026,8 @@ void SetActiveMapSizeCommand::redo()
             _hasOldScreenColorMap = true;
         }
         _oldEntityLayer = _state->entityLayer(_mapIndex);
+        _oldRoomColorOverrides = _state->roomColorOverridesForMap(_mapIndex);
+        _oldRoomBankOverrides = _state->roomBankOverridesForMap(_mapIndex);
         _captured = true;
     }
     _state->_setActiveMapSize(_newSize);

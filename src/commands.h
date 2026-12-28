@@ -29,6 +29,7 @@ limitations under the License.
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -600,6 +601,8 @@ private:
     std::vector<State::ColorMapBuffer> _oldColorMaps;
     std::vector<State::ScreenColorMapBuffer> _oldScreenColorMaps;
     std::vector<vchar64::MapEntityLayer> _oldEntityLayers;
+    std::vector<State::RoomColorMap> _oldRoomColorOverrides;
+    std::vector<State::RoomBankMap> _oldRoomBankOverrides;
     bool _captured = false;
 };
 
@@ -793,6 +796,8 @@ private:
     std::vector<State::ColorMapBuffer> _deletedColorMaps;
     std::vector<State::ScreenColorMapBuffer> _deletedScreenColorMaps;
     std::vector<vchar64::MapEntityLayer> _oldEntityLayers;
+    std::vector<State::RoomColorMap> _oldRoomColorOverrides;
+    std::vector<State::RoomBankMap> _oldRoomBankOverrides;
     bool _captured = false;
     bool _applied = false;
 };
@@ -1181,6 +1186,7 @@ private:
     std::vector<State::MapCellEdit> _edits;
     std::vector<State::SparseMapCell> _beforeCells;
     std::unordered_set<uint32_t> _capturedIndices;
+    std::unordered_map<uint64_t, size_t> _editIndexByCoord;
     bool _mergeable = false;
     bool _restoreScreenColors = false;
     bool _captured = false;
@@ -1225,6 +1231,8 @@ private:
     std::vector<State::ColorMapBuffer> _oldColorMaps;
     std::vector<State::ScreenColorMapBuffer> _oldScreenColorMaps;
     std::vector<vchar64::MapEntityLayer> _oldEntityLayers;
+    std::vector<State::RoomColorMap> _oldRoomColorOverrides;
+    std::vector<State::RoomBankMap> _oldRoomBankOverrides;
     bool _captured = false;
 };
 
@@ -1280,6 +1288,8 @@ private:
     State::ScreenColorMapBuffer _oldScreenColorMap;
     bool _hasOldScreenColorMap = false;
     vchar64::MapEntityLayer _oldEntityLayer;
+    State::RoomColorMap _oldRoomColorOverrides;
+    State::RoomBankMap _oldRoomBankOverrides;
     bool _captured = false;
 };
 

@@ -31,6 +31,7 @@ limitations under the License.
 #include <QColor>
 #include <QImage>
 #include <QObject>
+#include <QPoint>
 #include <QSignalSpy>
 #include <QSize>
 #include <QString>
@@ -41,6 +42,7 @@ limitations under the License.
 #include "core/animation.h"
 #include "core/assetoptimizer.h"
 #include "core/documentimagerenderer.h"
+#include "core/fontkerning.h"
 #include "core/result.h"
 #include "core/terrainset.h"
 #include "palette.h"
@@ -153,6 +155,7 @@ private slots:
     void testWave1MultiBankFormulaicToArbitraryAndAllBanksUnchanged();
     void testMultiBankOptimizationPreservesUpperBankFontKerning();
     void testAuditWave6MultiBankFastPathMixedRoomOverridesAndNonOverrides();
+    void testPonytailAuditMultiBankEqualSizePreservesInactiveBankKerning();
 
 private:
     int _savedPalette = Palette::PEPTO;
@@ -3133,6 +3136,56 @@ void TestAssetOptimizer::testAuditWave6MultiBankFastPathMixedRoomOverridesAndNon
         QCOMPARE(state.maxTilesForBank(2), 4);
         QCOMPARE(SnapshotMaps(state).opaque, before.opaque);
     }
+}
+
+void TestAssetOptimizer::testPonytailAuditMultiBankEqualSizePreservesInactiveBankKerning()
+{
+    // #5: Two equal-sized 64-tile Arbitrary banks; shrinking Bank 0 to 10 tiles
+    // must preserve Bank 1's kerning metrics and pairs on tiles >= 10.
+    State state;
+    state.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
+    QVERIFY(state.setTilePropertiesDirect(State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 64 }));
+    state.setMapSize(QSize(16, 4));
+    state.mapClear(0);
+    state.clearUndoStack();
+    for (int tile_index = 0; tile_index < 10; ++tile_index) {
+        state.setTileCharIndex(tile_index, 0, 0, tile_index, false);
+        state.mapPaint(QPoint(tile_index, 0), tile_index, false);
+    }
+    const int bank1 = state.addCharsetBank(QStringLiteral("Bank1"), 0);
+    QCOMPARE(bank1, 1);
+    QCOMPARE(state.maxTilesForBank(0), 64);
+    QCOMPARE(state.maxTilesForBank(1), 64);
+    state.setActiveBankIndex(0);
+
+    vchar64::FontKerningTable kerning;
+    kerning.enabled = true;
+    kerning.normalize(64, 8);
+    kerning.glyphs[20].codePoint = U'A';
+    kerning.glyphs[20].advanceWidth = 6U;
+    kerning.glyphs[21].codePoint = U'V';
+    kerning.glyphs[21].advanceWidth = 7U;
+    kerning.pairs.push_back(vchar64::KerningPair { 20U, 21U, -2 });
+    state.setFontKerningDirect(kerning);
+
+    vchar64::AssetOptimizationOptions options;
+    options.removeUnusedTiles = true;
+    options.removeDuplicateTiles = false;
+    options.removeUnusedChars = false;
+    options.removeDuplicateChars = false;
+    options.optimizeAllBanks = false;
+
+    const vchar64::AssetOptimizationPlan plan = vchar64::planAssetOptimization(state, options);
+    QVERIFY(plan.stats.changed);
+    QCOMPARE(plan.stats.tilesAfter, 10);
+    QVERIFY(plan.afterSnapshot.fontKerning.enabled);
+    QCOMPARE(plan.afterSnapshot.fontKerning.glyphs.size(), size_t { 64U });
+    QCOMPARE(plan.afterSnapshot.fontKerning.glyphs[20].codePoint, char32_t { U'A' });
+    QCOMPARE(plan.afterSnapshot.fontKerning.glyphs[20].advanceWidth, uint16_t { 6U });
+    QCOMPARE(plan.afterSnapshot.fontKerning.pairs.size(), size_t { 1U });
+    QCOMPARE(plan.afterSnapshot.fontKerning.pairs[0].leftTile, uint16_t { 20U });
+    QCOMPARE(plan.afterSnapshot.fontKerning.pairs[0].rightTile, uint16_t { 21U });
+    QCOMPARE(plan.afterSnapshot.fontKerning.pairs[0].deltaPx, int16_t { -2 });
 }
 
 QTEST_GUILESS_MAIN(TestAssetOptimizer)

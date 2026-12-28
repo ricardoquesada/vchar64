@@ -51,6 +51,7 @@ limitations under the License.
 #include <QtGlobal>
 #include <QtTest>
 
+#include "core/animation.h"
 #include "core/documentimagerenderer.h"
 #include "core/entitylayer.h"
 #include "core/result.h"
@@ -700,6 +701,7 @@ private slots:
     void testVChar64V6CharsetBanksRoundTripAndMultiBankRendering();
     void testWave1MultiBankTerrainAndFontKerningRoundTrip();
     void testWave3V6BankChunksAdversarialRejection();
+    void testPonytailAuditV6AnimClampingAndLargeBnksBudget();
 };
 
 void StateImportTest::initTestCase()
@@ -6482,6 +6484,75 @@ void StateImportTest::testWave3V6BankChunksAdversarialRejection()
         trailing_rbnk[9] = '\x01';
         trailing_rbnk[10] = '\xEE';
         load_expect_error(replace_chunk("RBNK", trailing_rbnk));
+    }
+}
+
+void StateImportTest::testPonytailAuditV6AnimClampingAndLargeBnksBudget()
+{
+    // 1. #4: kMaxBanksMetadataChunkBytes accommodates large legal multi-bank 32x32 Arbitrary projects (> 16 MiB).
+    QVERIFY(StateImport::kMaxBanksMetadataChunkBytes >= 64U * 1024U * 1024U);
+    {
+        State big_banks;
+        big_banks.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
+        QVERIFY(big_banks.setTilePropertiesDirect(
+            State::TileProperties { QSize(32, 32), 1, State::TILE_LAYOUT_ARBITRARY, State::kMaxArbitraryTiles }));
+        for (int bank_index = 1; bank_index < 18; ++bank_index) {
+            QCOMPARE(big_banks.addCharsetBank(QStringLiteral("Bank%1").arg(bank_index), 0), bank_index);
+        }
+        QTemporaryDir temp_dir;
+        QVERIFY(temp_dir.isValid());
+        const QString path = temp_dir.filePath(QStringLiteral("large_banks.vchar64proj"));
+        const vchar64::Result<void> saved = big_banks.saveProject(path);
+        QVERIFY2(saved.isOk(), qPrintable(saved.isOk() ? QString() : saved.error().detail));
+
+        State reloaded;
+        const vchar64::Result<vchar64::ImportReport> loaded = reloaded.openFile(path);
+        QVERIFY2(loaded.isOk(), qPrintable(loaded.isOk() ? QString() : loaded.error().detail));
+        QCOMPARE(reloaded.bankCount(), 18);
+        QCOMPARE(reloaded.maxTilesForBank(17), State::kMaxArbitraryTiles);
+    }
+
+    // 2. #6: Crafted v6 ANIM chunk with out-of-range bankIndex and frame.tileIndex is clamped on load.
+    {
+        State baseline;
+        QVERIFY(baseline.setTilePropertiesDirect(State::TileProperties { QSize(4, 4), 1, State::TILE_LAYOUT_FORMULA, 0 }));
+        QCOMPARE(baseline.maxTiles(), 16);
+
+        QTemporaryDir temp_dir;
+        QVERIFY(temp_dir.isValid());
+        const QString base_path = temp_dir.filePath(QStringLiteral("anim_clamp.vchar64proj"));
+        QVERIFY(baseline.saveProject(base_path).isOk());
+
+        QFile file(base_path);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QByteArray raw = file.readAll();
+        file.close();
+
+        vchar64::AnimationSet crafted;
+        vchar64::TileAnimation bad_bank;
+        bad_bank.bankIndex = 5;
+        bad_bank.sourceTile = 0U;
+        bad_bank.frames.push_back(vchar64::TileAnimationFrame { 1U, 4U });
+        crafted.tileAnimations.push_back(bad_bank);
+
+        vchar64::TileAnimation bad_tile;
+        bad_tile.bankIndex = 0;
+        bad_tile.sourceTile = 0U;
+        bad_tile.frames.push_back(vchar64::TileAnimationFrame { 999U, 8U });
+        crafted.tileAnimations.push_back(bad_tile);
+
+        const QByteArray anim_payload = vchar64::SerializeAnimationChunk(crafted);
+        raw.append("ANIM", 4);
+        std::array<char, 4> length_bytes { };
+        qToLittleEndian<quint32>(static_cast<quint32>(anim_payload.size()), length_bytes.data());
+        raw.append(length_bytes.data(), 4);
+        raw.append(anim_payload);
+
+        QBuffer buffer(&raw);
+        State loaded_state;
+        const vchar64::Result<vchar64::ImportReport> result = StateImport::loadVChar64(loaded_state, buffer);
+        QVERIFY2(result.isOk(), qPrintable(result.isOk() ? QString() : result.error().detail));
+        QVERIFY(loaded_state.animationSet().tileAnimations.empty());
     }
 }
 

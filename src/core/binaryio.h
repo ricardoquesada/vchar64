@@ -17,8 +17,9 @@ limitations under the License.
 #ifndef VCHAR64_CORE_BINARYIO_H_
 #define VCHAR64_CORE_BINARYIO_H_
 
-// Shared little-endian binary serialization helpers and printable-ASCII name
-// sanitizers used by v6 project metadata chunks.
+// Shared little-endian binary serialization helpers, QIODevice exact-read
+// wrappers, printable-ASCII name and macro-identifier sanitizers, and flat
+// map/tile-table indexing primitives (`vchar64_core`).
 
 #include <algorithm>
 #include <array>
@@ -28,6 +29,8 @@ limitations under the License.
 
 #include <QByteArray>
 #include <QChar>
+#include <QIODevice>
+#include <QLatin1Char>
 #include <QString>
 #include <QtTypes>
 
@@ -122,6 +125,77 @@ inline void AppendUint16Le(QByteArray& out_buffer, uint16_t value)
     const int capped_length = static_cast<int>(
         std::min<size_t>(max_bytes, static_cast<size_t>(std::numeric_limits<int>::max())));
     return SanitizePrintableAsciiName(raw_name, capped_length).toLatin1();
+}
+
+// Converts a printable-ASCII `sanitized_name` into an uppercase `UPPER_SNAKE`
+// identifier body (alphanumeric runs separated by single `_` characters).
+// Returns an empty string when `sanitized_name` contains no ASCII letters or digits.
+[[nodiscard]] inline QString FormatMacroIdentifierSuffix(const QString& sanitized_name)
+{
+    QString suffix;
+    suffix.reserve(sanitized_name.size());
+    bool last_was_underscore = false;
+    for (const QChar character : sanitized_name) {
+        const unsigned int code = static_cast<unsigned int>(character.unicode());
+        const bool is_alpha = (code >= 'A' && code <= 'Z') || (code >= 'a' && code <= 'z');
+        const bool is_digit = (code >= '0' && code <= '9');
+        if (is_alpha || is_digit) {
+            suffix.append(character.toUpper());
+            last_was_underscore = false;
+        } else if (!last_was_underscore && !suffix.isEmpty()) {
+            suffix.append(QLatin1Char('_'));
+            last_was_underscore = true;
+        }
+    }
+    while (suffix.endsWith(QLatin1Char('_'))) {
+        suffix.chop(1);
+    }
+    return suffix;
+}
+
+// Ensures `device` is open for reading without reopening already-open streams.
+// Returns true when `device` is open and readable.
+[[nodiscard]] inline bool EnsureOpenReadOnly(QIODevice& device)
+{
+    if (device.isOpen()) {
+        return device.isReadable();
+    }
+    return device.open(QIODevice::ReadOnly);
+}
+
+// Reads exactly `byte_count` bytes into `destination`, returning false on
+// negative counts, EOF, or short reads.
+[[nodiscard]] inline bool ReadExactBytes(QIODevice& device, void* destination, qint64 byte_count)
+{
+    if (byte_count < 0) {
+        return false;
+    }
+    if (byte_count == 0) {
+        return true;
+    }
+    return device.read(static_cast<char*>(destination), byte_count) == byte_count;
+}
+
+// Returns the row-major flat buffer index for `(x, y)` in a map of width
+// `map_width`.
+[[nodiscard]] constexpr size_t MapLinearIndex(int x, int y, int map_width) noexcept
+{
+    return static_cast<size_t>(y) * static_cast<size_t>(map_width) + static_cast<size_t>(x);
+}
+
+// Returns the row-major flat element index inside a tile table for
+// `(tile_index, sub_x, sub_y)`.
+[[nodiscard]] constexpr size_t TileTableOffset(
+    int tile_index,
+    int sub_x,
+    int sub_y,
+    int tile_width,
+    int tile_height) noexcept
+{
+    return (static_cast<size_t>(tile_index) * static_cast<size_t>(tile_height)
+               + static_cast<size_t>(sub_y))
+        * static_cast<size_t>(tile_width)
+        + static_cast<size_t>(sub_x);
 }
 
 } // namespace vchar64

@@ -23,9 +23,7 @@ limitations under the License.
 #include <utility>
 
 #include <QByteArray>
-#include <QChar>
 #include <QColor>
-#include <QLatin1Char>
 #include <QLatin1StringView>
 #include <QString>
 #include <QtTypes>
@@ -90,30 +88,7 @@ QString MaterialPalette::sanitizeName(const QString& raw_name)
 
 QString MaterialPalette::macroIdentifier(int id) const
 {
-    const QString cleaned = sanitizeName(nameForId(id));
-    if (cleaned.isEmpty()) {
-        return QString();
-    }
-
-    QString suffix;
-    suffix.reserve(cleaned.size());
-    bool last_was_underscore = false;
-    for (const QChar character : cleaned) {
-        const ushort unicode_code = character.unicode();
-        const bool is_alpha = (unicode_code >= 'A' && unicode_code <= 'Z')
-            || (unicode_code >= 'a' && unicode_code <= 'z');
-        const bool is_digit = (unicode_code >= '0' && unicode_code <= '9');
-        if (is_alpha || is_digit) {
-            suffix.append(character.toUpper());
-            last_was_underscore = false;
-        } else if (!last_was_underscore && !suffix.isEmpty()) {
-            suffix.append(QLatin1Char('_'));
-            last_was_underscore = true;
-        }
-    }
-    while (suffix.endsWith(QLatin1Char('_'))) {
-        suffix.chop(1);
-    }
+    const QString suffix = FormatMacroIdentifierSuffix(sanitizeName(nameForId(id)));
     if (suffix.isEmpty()) {
         return QString();
     }

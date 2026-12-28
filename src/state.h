@@ -1154,6 +1154,8 @@ public:
     [[nodiscard]] int roomBankOverride(int roomIndex, int mapIndex = -1) const noexcept;
     // Returns the sparse room bank override map for `mapIndex`.
     [[nodiscard]] const RoomBankMap& roomBankOverridesForMap(int mapIndex = -1) const noexcept;
+    // Returns all per-map room bank override tables parallel to `maps()`.
+    [[nodiscard]] const std::vector<RoomBankMap>& roomBankOverrides() const noexcept { return _roomBankOverrides; }
     // Resolves the effective bank index for `roomIndex` on `mapIndex`
     // (`Room override -> Map bank -> Bank 0`).
     [[nodiscard]] int effectiveBankForRoom(int roomIndex, int mapIndex = -1) const noexcept;
@@ -2139,13 +2141,21 @@ protected:
         const MapBuffer& mapCells,
         const ColorMapBuffer& colorCells,
         const ScreenColorMapBuffer* screenColorCells,
-        const vchar64::MapEntityLayer& entityLayer);
+        const vchar64::MapEntityLayer& entityLayer,
+        const RoomColorMap* roomColorOverrides = nullptr,
+        const RoomBankMap* roomBankOverrides = nullptr);
     void _restoreMapsVariable(
         const std::vector<MapBuffer>& maps,
         const std::vector<ColorMapBuffer>& colorMaps,
         const std::vector<QSize>& mapSizes,
         const std::vector<ScreenColorMapBuffer>* screenColorMaps,
-        const std::vector<vchar64::MapEntityLayer>& entityLayers);
+        const std::vector<vchar64::MapEntityLayer>& entityLayers,
+        const std::vector<RoomColorMap>* roomColorOverrides = nullptr,
+        const std::vector<RoomBankMap>* roomBankOverrides = nullptr);
+    // Removes room color and bank overrides whose room indices fall outside the
+    // current room count for every map in `[firstMap, endMap)`. No-op when the
+    // Room Grid is disabled.
+    void _pruneOutOfRangeRoomOverrides(size_t firstMap, size_t endMap);
     void _setMapColorOverride(int mapIndex, const MapColorOverride& overrideConfig);
     void _setRoomColorOverride(int mapIndex, int roomIndex, const RoomColorOverride& overrideConfig);
     void _setRoomGrid(const RoomGridConfig& config);
@@ -2276,26 +2286,34 @@ protected:
     void _deleteMapRow(
         int row,
         bool singleMapOnly = false,
-        const std::vector<vchar64::MapEntityLayer>* restoreEntityLayers = nullptr);
+        const std::vector<vchar64::MapEntityLayer>* restoreEntityLayers = nullptr,
+        const std::vector<RoomColorMap>* restoreRoomColorOverrides = nullptr,
+        const std::vector<RoomBankMap>* restoreRoomBankOverrides = nullptr);
     void _restoreMapRow(
         int row,
         const std::vector<MapBuffer>& rows,
         const std::vector<ColorMapBuffer>& colorRows,
         const std::vector<ScreenColorMapBuffer>& screenRows,
         bool singleMapOnly = false,
-        const std::vector<vchar64::MapEntityLayer>* restoreEntityLayers = nullptr);
+        const std::vector<vchar64::MapEntityLayer>* restoreEntityLayers = nullptr,
+        const std::vector<RoomColorMap>* restoreRoomColorOverrides = nullptr,
+        const std::vector<RoomBankMap>* restoreRoomBankOverrides = nullptr);
     void _insertMapColumn(int col, bool singleMapOnly = false);
     void _deleteMapColumn(
         int col,
         bool singleMapOnly = false,
-        const std::vector<vchar64::MapEntityLayer>* restoreEntityLayers = nullptr);
+        const std::vector<vchar64::MapEntityLayer>* restoreEntityLayers = nullptr,
+        const std::vector<RoomColorMap>* restoreRoomColorOverrides = nullptr,
+        const std::vector<RoomBankMap>* restoreRoomBankOverrides = nullptr);
     void _restoreMapColumn(
         int col,
         const std::vector<MapBuffer>& cols,
         const std::vector<ColorMapBuffer>& colorCols,
         const std::vector<ScreenColorMapBuffer>& screenCols,
         bool singleMapOnly = false,
-        const std::vector<vchar64::MapEntityLayer>* restoreEntityLayers = nullptr);
+        const std::vector<vchar64::MapEntityLayer>* restoreEntityLayers = nullptr,
+        const std::vector<RoomColorMap>* restoreRoomColorOverrides = nullptr,
+        const std::vector<RoomBankMap>* restoreRoomBankOverrides = nullptr);
     void _editMapAxis(
         bool isRow,
         int index,
@@ -2304,7 +2322,9 @@ protected:
         const std::vector<MapBuffer>* restoreMaps,
         const std::vector<ColorMapBuffer>* restoreColorMaps,
         const std::vector<ScreenColorMapBuffer>* restoreScreenMaps,
-        const std::vector<vchar64::MapEntityLayer>* restoreEntityLayers);
+        const std::vector<vchar64::MapEntityLayer>* restoreEntityLayers,
+        const std::vector<RoomColorMap>* restoreRoomColorOverrides = nullptr,
+        const std::vector<RoomBankMap>* restoreRoomBankOverrides = nullptr);
 
     CharsetBuffer _charset;
     TileColorsBuffer _tileColors;

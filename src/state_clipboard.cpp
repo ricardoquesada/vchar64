@@ -29,31 +29,13 @@ limitations under the License.
 #include <QUndoStack>
 
 #include "commands.h"
+#include "core/binaryio.h"
 #include "core/clipboardcodec.h"
 
 namespace {
 
-// Returns the row-major flat buffer index for `(x, y)` in a map of width
-// `map_width`.
-[[nodiscard]] size_t MapLinearIndex(int x, int y, int map_width) noexcept
-{
-    return static_cast<size_t>(y) * static_cast<size_t>(map_width) + static_cast<size_t>(x);
-}
-
-// Returns the flat element index inside `_tileTable` for
-// `(tile_index, sub_x, sub_y)`.
-[[nodiscard]] size_t TileTableOffset(
-    int tile_index,
-    int sub_x,
-    int sub_y,
-    int tile_width,
-    int tile_height) noexcept
-{
-    return (static_cast<size_t>(tile_index) * static_cast<size_t>(tile_height)
-               + static_cast<size_t>(sub_y))
-        * static_cast<size_t>(tile_width)
-        + static_cast<size_t>(sub_x);
-}
+using vchar64::MapLinearIndex;
+using vchar64::TileTableOffset;
 
 } // namespace
 

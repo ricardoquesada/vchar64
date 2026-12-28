@@ -199,6 +199,10 @@ private:
     std::bitset<kMaxTiles> _dirtyTiles { };
     std::bitset<kMaxTiles> _tilesToExpandChars { };
     std::vector<std::vector<uint16_t>> _charToTiles;
+    // Per-tile 64-bit FNV-1a sub-char layout hashes used to dirty only modified
+    // tiles when `tileTableRevision()` advances without a full rebuild.
+    std::array<uint64_t, kMaxTiles> _tileSignatures { };
+    bool _hasTileSignatures = false;
     bool _allDirty = true;
 
     AtlasContext _cachedContext { };

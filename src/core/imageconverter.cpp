@@ -1056,11 +1056,7 @@ void QuantizeKoalaCell(
                             continue;
                         }
 
-                        std::vector<std::pair<int, int>> neighbor_counts;
-                        neighbor_counts.reserve(kColorCount);
-                        for (int color = 0; color < kColorCount; ++color) {
-                            neighbor_counts.emplace_back(0, color);
-                        }
+                        std::array<int, kColorCount> neighbor_counts { };
                         for (size_t dir = 0U; dir < kNeighborOffsets.size(); ++dir) {
                             if ((mask & static_cast<uint8_t>(1U << dir)) == 0U) {
                                 continue;
@@ -1072,12 +1068,18 @@ void QuantizeKoalaCell(
                             }
                             const int neighbor_color = working[static_cast<size_t>((neighbor_y * 4) + neighbor_x)];
                             if (neighbor_color >= 0 && neighbor_color < kColorCount) {
-                                neighbor_counts[static_cast<size_t>(neighbor_color)].first++;
+                                neighbor_counts[static_cast<size_t>(neighbor_color)]++;
                             }
                         }
-                        std::sort(neighbor_counts.begin(), neighbor_counts.end());
-                        const int best_neighbor = neighbor_counts.back().second;
-                        if (neighbor_counts.back().first > 0 && is_legal(best_neighbor)) {
+                        int best_count = 0;
+                        int best_neighbor = kColorCount - 1;
+                        for (int color = 0; color < kColorCount; ++color) {
+                            if (neighbor_counts[static_cast<size_t>(color)] >= best_count) {
+                                best_count = neighbor_counts[static_cast<size_t>(color)];
+                                best_neighbor = color;
+                            }
+                        }
+                        if (best_count > 0 && is_legal(best_neighbor)) {
                             working[pos] = best_neighbor;
                             changed = true;
                         }

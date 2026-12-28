@@ -498,13 +498,13 @@ QImage DocumentImageRenderer::renderCharset(
     image.fill(ResolveBackgroundRgb(state, transparent_background, -1, room_index));
 
     const bool is_bitmap = state.isBitmapMode();
+    const bool use_bitmap_tile_colors = is_bitmap && (max_chars > 0);
     const bool is_per_tile = (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_TILE);
-    const bool needs_arbitrary_lookup = !is_bitmap && is_per_tile && state.isArbitraryTileLayout();
+    const bool needs_arbitrary_lookup = !use_bitmap_tile_colors && is_per_tile && state.isArbitraryTileLayout();
     const std::vector<int> first_tile_for_char = needs_arbitrary_lookup
         ? BuildFirstTileForEffectiveChar(state)
         : std::vector<int> { };
     const State::TileColorsBuffer& tile_colors = state.tileColors();
-    const bool use_bitmap_tile_colors = is_bitmap && (max_chars > 0);
 
     for (int char_index = 0; char_index < active_chars; ++char_index) {
         const int col = char_index % resolved_columns;

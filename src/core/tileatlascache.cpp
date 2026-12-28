@@ -17,6 +17,7 @@ limitations under the License.
 #include "core/tileatlascache.h"
 
 #include <algorithm>
+#include <array>
 #include <bitset>
 #include <cstddef>
 #include <cstdint>
@@ -29,6 +30,15 @@ limitations under the License.
 #include "core/documentimagerenderer.h"
 #include "palette.h"
 #include "state.h"
+
+namespace {
+
+// 64-bit FNV-1a parameters used to hash each tile's sub-char indices when
+// diffing tile-table revisions in `rebuildReverseIndex()`.
+constexpr uint64_t kFnv1aOffsetBasis64 = 14695981039346656037ULL;
+constexpr uint64_t kFnv1aPrime64 = 1099511628211ULL;
+
+} // namespace
 
 // Checks the contiguous tile-sheet pixel count in 64-bit division form to prevent
 // integer overflow while enforcing the 64 MiB base-atlas and 16 MiB color-layer caps.
@@ -135,6 +145,7 @@ void TileAtlasCache::clear() noexcept
     _atlas = QImage { };
     clearColorLayers();
     std::vector<std::vector<uint16_t>>().swap(_charToTiles);
+    _hasTileSignatures = false;
     _cachedContext = AtlasContext { };
     _hasExplicitBank = false;
     _cachedTileTableRevision = 0ULL;
@@ -175,6 +186,7 @@ void TileAtlasCache::sync(const State& state, int room_index, int bank_index)
         _atlas = QImage { };
         clearColorLayers();
         _charToTiles.clear();
+        _hasTileSignatures = false;
         _cachedContext = current;
         _hasExplicitBank = (bank_index >= 0);
         _cachedTileTableRevision = state.tileTableRevision();
@@ -197,6 +209,7 @@ void TileAtlasCache::sync(const State& state, int room_index, int bank_index)
             // successful sync() rebuilds `_charToTiles` and restores sibling-tile updates.
             clearColorLayers();
             _charToTiles.clear();
+            _hasTileSignatures = false;
             _cachedContext = AtlasContext { };
             _hasExplicitBank = false;
             _cachedTileTableRevision = 0ULL;
@@ -211,8 +224,11 @@ void TileAtlasCache::sync(const State& state, int room_index, int bank_index)
     }
 
     const bool tile_table_changed = (_cachedTileTableRevision != state.tileTableRevision());
-    if (_cachedContext.state != &state
-        || shared_context_changed
+    const bool context_or_state_changed = (_cachedContext.state != &state) || shared_context_changed;
+    if (context_or_state_changed) {
+        _hasTileSignatures = false;
+    }
+    if (context_or_state_changed
         || tile_table_changed
         || _charToTiles.empty()) {
         rebuildReverseIndex(state, resolved_bank);
@@ -509,11 +525,20 @@ void TileAtlasCache::rebuildReverseIndex(const State& state, int bank_index)
     const int tile_height = std::clamp(tile_properties.size.height(), 1, State::MAX_TILE_HEIGHT);
     const int max_tiles = std::clamp(state.maxTilesForBank(resolved_bank), 1, kMaxTiles);
 
+    const bool diff_existing_signatures = _hasTileSignatures
+        && (_cachedContext.state == &state)
+        && (_cachedContext.bankIndex == resolved_bank)
+        && (_cachedContext.tileCount == max_tiles)
+        && (_cachedContext.tileSize == QSize(tile_width, tile_height));
+
     for (int tile_index = 0; tile_index < max_tiles; ++tile_index) {
         const uint16_t tile_id = static_cast<uint16_t>(tile_index);
+        uint64_t signature = kFnv1aOffsetBasis64;
         for (int sub_y = 0; sub_y < tile_height; ++sub_y) {
             for (int sub_x = 0; sub_x < tile_width; ++sub_x) {
                 const int raw_char = state.getTileCharIndexForBank(resolved_bank, tile_index, sub_x, sub_y);
+                signature ^= static_cast<uint64_t>(static_cast<uint32_t>(raw_char) + 1U);
+                signature *= kFnv1aPrime64;
                 if (raw_char < 0 || raw_char >= active_chars) {
                     continue;
                 }
@@ -527,8 +552,13 @@ void TileAtlasCache::rebuildReverseIndex(const State& state, int bank_index)
                 }
             }
         }
+        if (diff_existing_signatures && _tileSignatures[static_cast<size_t>(tile_index)] != signature) {
+            _dirtyTiles.set(static_cast<size_t>(tile_index));
+        }
+        _tileSignatures[static_cast<size_t>(tile_index)] = signature;
     }
 
+    _hasTileSignatures = true;
     _cachedTileTableRevision = state.tileTableRevision();
 }
 

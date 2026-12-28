@@ -70,6 +70,7 @@ set(VCHAR64_CORE_SOURCES
     state.cpp
     state.h
     state_clipboard.cpp
+    state_io.cpp
     state_transforms.cpp
     stateexport.cpp
     stateexport.h

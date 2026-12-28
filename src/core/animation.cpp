@@ -60,47 +60,72 @@ constexpr int kMaxNameLength = 32;
 
 namespace vchar64 {
 
-uint16_t ResolveTileAnimation(
+uint64_t ComputeTileAnimationLoopFrames(const TileAnimation& animation) noexcept
+{
+    const size_t frame_count = animation.frames.size();
+    if (frame_count == 0U) {
+        return 0ULL;
+    }
+    if (frame_count == 1U) {
+        return std::max<uint16_t>(1U, animation.frames[0].durationFrames);
+    }
+
+    const size_t sequence_length = (animation.pingPong && frame_count > 2U)
+        ? (2U * frame_count - 2U)
+        : frame_count;
+    uint64_t total_duration = 0ULL;
+    for (size_t sequence_index = 0U; sequence_index < sequence_length; ++sequence_index) {
+        const size_t frame_index = (sequence_index < frame_count)
+            ? sequence_index
+            : (sequence_length - sequence_index);
+        total_duration += std::max<uint16_t>(1U, animation.frames[frame_index].durationFrames);
+    }
+    return total_duration;
+}
+
+int ResolveTileAnimationFrameIndex(
     const TileAnimation& animation,
     uint64_t frame_tick) noexcept
 {
     const size_t frame_count = animation.frames.size();
     if (frame_count == 0U) {
-        return animation.sourceTile;
+        return -1;
     }
     if (frame_count == 1U) {
-        return animation.frames[0].tileIndex;
+        return 0;
     }
 
-    // Build effective sequence length (forward + inner reverse for ping-pong).
     const size_t sequence_length = (animation.pingPong && frame_count > 2U)
         ? (2U * frame_count - 2U)
         : frame_count;
-    const auto frame_at_sequence = [&](size_t sequence_index) -> const TileAnimationFrame& {
-        if (sequence_index < frame_count) {
-            return animation.frames[sequence_index];
-        }
-        return animation.frames[sequence_length - sequence_index];
-    };
-
-    uint64_t total_duration = 0U;
-    for (size_t sequence_index = 0U; sequence_index < sequence_length; ++sequence_index) {
-        total_duration += std::max<uint16_t>(1U, frame_at_sequence(sequence_index).durationFrames);
-    }
-    if (total_duration == 0U) {
-        return animation.frames[0].tileIndex;
+    const uint64_t total_duration = ComputeTileAnimationLoopFrames(animation);
+    if (total_duration == 0ULL) {
+        return 0;
     }
 
     uint64_t phase = frame_tick % total_duration;
     for (size_t sequence_index = 0U; sequence_index < sequence_length; ++sequence_index) {
-        const TileAnimationFrame& frame = frame_at_sequence(sequence_index);
-        const uint64_t frame_duration = std::max<uint16_t>(1U, frame.durationFrames);
+        const size_t frame_index = (sequence_index < frame_count)
+            ? sequence_index
+            : (sequence_length - sequence_index);
+        const uint64_t frame_duration = std::max<uint16_t>(1U, animation.frames[frame_index].durationFrames);
         if (phase < frame_duration) {
-            return frame.tileIndex;
+            return static_cast<int>(frame_index);
         }
         phase -= frame_duration;
     }
-    return animation.frames[0].tileIndex;
+    return 0;
+}
+
+uint16_t ResolveTileAnimation(
+    const TileAnimation& animation,
+    uint64_t frame_tick) noexcept
+{
+    const int frame_index = ResolveTileAnimationFrameIndex(animation, frame_tick);
+    if (frame_index < 0) {
+        return animation.sourceTile;
+    }
+    return animation.frames[static_cast<size_t>(frame_index)].tileIndex;
 }
 
 uint16_t ResolveAnimatedTile(

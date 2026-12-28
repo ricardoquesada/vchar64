@@ -587,29 +587,15 @@ template <typename ElementT>
     return vchar64::Result<qint64>::ok(static_cast<qint64>(total_bytes));
 }
 
-// Sanitizes a tile name for single-line 6502 ASM or ISO C block comments.
-// Enforces printable ASCII (0x20..0x7E) and strips C comment delimiters
-// ("/*" and "*/") when is_c_comment is true so comments can never break out.
-[[nodiscard]] QString SanitizeTileNameForComment(const QString& raw_name, bool is_c_comment)
+// Sanitizes a name for single-line 6502 ASM or ISO C block comments. Enforces
+// printable ASCII (`0x20..0x7E`), caps length to `max_length`, and strips C
+// comment delimiters (`/*` and `*/`) when `is_c_comment` is true.
+[[nodiscard]] QString SanitizeNameForComment(
+    const QString& raw_name,
+    int max_length,
+    bool is_c_comment)
 {
-    QString clean = State::sanitizeTileName(raw_name);
-    if (!is_c_comment || clean.isEmpty()) {
-        return clean;
-    }
-    while (clean.contains(QStringLiteral("*/")) || clean.contains(QStringLiteral("/*"))) {
-        clean.replace(QStringLiteral("*/"), QStringLiteral("_"));
-        clean.replace(QStringLiteral("/*"), QStringLiteral("_"));
-    }
-    return clean;
-}
-
-// Sanitizes a charset bank name for single-line 6502 ASM or ISO C block
-// comments. Strips non-printable ASCII (including newlines) and neutralizes
-// C comment delimiters ("/*" and "*/") so bank names can never break out of
-// generated comments.
-[[nodiscard]] QString SanitizeBankNameForComment(const QString& raw_name, bool is_c_comment)
-{
-    QString clean = vchar64::SanitizePrintableAsciiName(raw_name, State::kMaxBankNameLength);
+    QString clean = vchar64::SanitizePrintableAsciiName(raw_name, max_length);
     if (!is_c_comment || clean.isEmpty()) {
         return clean;
     }
@@ -759,7 +745,10 @@ template <typename ElementT>
     for (size_t block_start = 0U; block_start < element_count; block_start += block_step, ++tile_index) {
         const size_t block_end = std::min(block_start + block_step, element_count);
         if (tile_names != nullptr && tile_index < tile_names->size()) {
-            const QString safe_name = SanitizeTileNameForComment((*tile_names)[tile_index], false);
+            const QString safe_name = SanitizeNameForComment(
+                (*tile_names)[tile_index],
+                State::kMaxTileNameLength,
+                false);
             if (!safe_name.isEmpty()) {
                 out << spec.commentPrefix << "Tile " << tile_index << ": " << safe_name << "\n";
             }
@@ -853,7 +842,10 @@ template <typename ElementT>
     for (size_t block_start = 0U; block_start < element_count; block_start += block_step, ++tile_index) {
         const size_t block_end = std::min(block_start + block_step, element_count);
         if (tile_names != nullptr && tile_index < tile_names->size()) {
-            const QString safe_name = SanitizeTileNameForComment((*tile_names)[tile_index], true);
+            const QString safe_name = SanitizeNameForComment(
+                (*tile_names)[tile_index],
+                State::kMaxTileNameLength,
+                true);
             if (!safe_name.isEmpty()) {
                 out << "    /* Tile " << tile_index << ": " << safe_name << " */\n";
             }
@@ -960,10 +952,13 @@ template <typename ElementT>
 [[nodiscard]] QByteArray BuildRoomColorOverridesChunkPayload(const State& state)
 {
     const std::vector<State::RoomColorMap>& per_map_overrides = state.roomColorOverrides();
+    const bool room_grid_enabled = state.roomGrid().enabled;
     uint32_t record_count = 0U;
-    for (const State::RoomColorMap& room_map : per_map_overrides) {
-        for (const auto& [room_id, entry] : room_map) {
-            if (room_id >= 0 && room_id <= 0xFFFF && entry.enabled) {
+    for (size_t map_index = 0U; map_index < per_map_overrides.size(); ++map_index) {
+        const int room_limit = room_grid_enabled ? state.roomCountForMap(static_cast<int>(map_index)) : -1;
+        for (const auto& [room_id, entry] : per_map_overrides[map_index]) {
+            if (room_id >= 0 && room_id <= 0xFFFF && entry.enabled
+                && (room_limit < 0 || room_id < room_limit)) {
                 ++record_count;
             }
         }
@@ -977,8 +972,10 @@ template <typename ElementT>
     payload.append(reinterpret_cast<const char*>(count_bytes.data()), 4);
 
     for (size_t map_index = 0U; map_index < per_map_overrides.size(); ++map_index) {
+        const int room_limit = room_grid_enabled ? state.roomCountForMap(static_cast<int>(map_index)) : -1;
         for (const auto& [room_id, entry] : per_map_overrides[map_index]) {
-            if (room_id < 0 || room_id > 0xFFFF || !entry.enabled) {
+            if (room_id < 0 || room_id > 0xFFFF || !entry.enabled
+                || (room_limit >= 0 && room_id >= room_limit)) {
                 continue;
             }
             std::array<uint8_t, 4> index_bytes { };
@@ -1204,11 +1201,13 @@ template <typename ElementT>
 [[nodiscard]] QByteArray BuildRoomBanksChunkPayload(const State& state)
 {
     const int map_count = state.getMapCount();
+    const bool room_grid_enabled = state.roomGrid().enabled;
     uint32_t record_count = 0U;
     for (int map_index = 0; map_index < map_count; ++map_index) {
+        const int room_limit = room_grid_enabled ? state.roomCountForMap(map_index) : -1;
         for (const auto& [room_id, bank_id] : state.roomBankOverridesForMap(map_index)) {
             Q_UNUSED(bank_id)
-            if (room_id >= 0 && room_id <= 0xFFFF) {
+            if (room_id >= 0 && room_id <= 0xFFFF && (room_limit < 0 || room_id < room_limit)) {
                 ++record_count;
             }
         }
@@ -1220,8 +1219,9 @@ template <typename ElementT>
     qToLittleEndian<quint32>(record_count, count_bytes.data());
     payload.append(reinterpret_cast<const char*>(count_bytes.data()), 4);
     for (int map_index = 0; map_index < map_count; ++map_index) {
+        const int room_limit = room_grid_enabled ? state.roomCountForMap(map_index) : -1;
         for (const auto& [room_id, bank_id] : state.roomBankOverridesForMap(map_index)) {
-            if (room_id < 0 || room_id > 0xFFFF) {
+            if (room_id < 0 || room_id > 0xFFFF || (room_limit >= 0 && room_id >= room_limit)) {
                 continue;
             }
             std::array<uint8_t, 4> index_bytes { };
@@ -1263,7 +1263,10 @@ template <typename ElementT>
         out << vchar64::FormatAsmLabel(dialect, table_label) << "\n";
         for (int room_index = 0; room_index < room_count; ++room_index) {
             const int bank = state.effectiveBankForRoom(room_index, map_index);
-            const QString safe_bank_name = SanitizeBankNameForComment(state.bankName(bank), false);
+            const QString safe_bank_name = SanitizeNameForComment(
+                state.bankName(bank),
+                State::kMaxBankNameLength,
+                false);
             out << "    " << spec.byteDirective << "$"
                 << QStringLiteral("%1").arg(bank, 2, 16, QLatin1Char('0'))
                 << " " << spec.commentPrefix << "R" << room_index << " (" << safe_bank_name << ")\n";
@@ -1273,7 +1276,10 @@ template <typename ElementT>
         out << "const unsigned char " << table_label << "[" << room_count << "] = {\n";
         for (int room_index = 0; room_index < room_count; ++room_index) {
             const int bank = state.effectiveBankForRoom(room_index, map_index);
-            const QString safe_bank_name = SanitizeBankNameForComment(state.bankName(bank), true);
+            const QString safe_bank_name = SanitizeNameForComment(
+                state.bankName(bank),
+                State::kMaxBankNameLength,
+                true);
             out << "    0x" << QStringLiteral("%1").arg(bank, 2, 16, QLatin1Char('0'))
                 << ((room_index + 1 < room_count) ? "," : "")
                 << " /* R" << room_index << " (" << safe_bank_name << ") */\n";
@@ -1572,7 +1578,8 @@ template <typename ElementT>
                     << ", $" << QString::number(zone.tag, 16).rightJustified(2, QLatin1Char('0'));
             }
             if (!zone.name.isEmpty()) {
-                out << "\t" << spec.commentPrefix << SanitizeTileNameForComment(zone.name, false);
+                out << "\t" << spec.commentPrefix
+                    << SanitizeNameForComment(zone.name, State::kMaxTileNameLength, false);
             }
             out << "\n";
         }

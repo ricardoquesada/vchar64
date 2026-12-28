@@ -54,6 +54,7 @@ limitations under the License.
 
 #include "core/animation.h"
 #include "core/asmdialect.h"
+#include "core/binaryio.h"
 #include "core/entitylayer.h"
 #include "core/fontkerning.h"
 #include "core/hardwareprofile.h"
@@ -64,6 +65,9 @@ limitations under the License.
 #include "state.h"
 
 namespace {
+
+using ::vchar64::EnsureOpenReadOnly;
+using ::vchar64::ReadExactBytes;
 
 // CharPad CTM v6-v9 block markers use the 2-byte sequence $DA, ($B0 | block_index).
 constexpr uint8_t kCtmBlockMagic = 0xDAU;
@@ -503,29 +507,6 @@ vchar64::Result<ResultT> OpenAndParseFile(const QString& filename, ParserFn&& pa
             QStringLiteral("Failed to open '%1': %2").arg(filename, file.errorString()));
     }
     return std::forward<ParserFn>(parser)(file);
-}
-
-// Ensures `device` is open for reading without reopening already-open QBuffer
-// streams. Returns true if `device` is open and readable.
-[[nodiscard]] bool EnsureOpenReadOnly(QIODevice& device)
-{
-    if (device.isOpen()) {
-        return device.isReadable();
-    }
-    return device.open(QIODevice::ReadOnly);
-}
-
-// Reads exactly `byte_count` bytes into `destination`, returning false on EOF
-// or short reads.
-[[nodiscard]] bool ReadExactBytes(QIODevice& device, void* destination, qint64 byte_count)
-{
-    if (byte_count < 0) {
-        return false;
-    }
-    if (byte_count == 0) {
-        return true;
-    }
-    return device.read(static_cast<char*>(destination), byte_count) == byte_count;
 }
 
 // Advances `device` by `byte_count` bytes with overflow and EOF bounds

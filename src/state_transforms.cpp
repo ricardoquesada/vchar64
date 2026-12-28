@@ -33,27 +33,15 @@ limitations under the License.
 #include <QUndoStack>
 
 #include "commands.h"
+#include "core/binaryio.h"
 
 namespace {
+
+using vchar64::TileTableOffset;
 
 constexpr std::array<uint8_t, 8> kMulticolorMasks = {
     192U, 192U, 48U, 48U, 12U, 12U, 3U, 3U
 };
-
-// Returns the flat element index inside `_tileTable` for
-// `(tile_index, sub_x, sub_y)`.
-[[nodiscard]] size_t TileTableOffset(
-    int tile_index,
-    int sub_x,
-    int sub_y,
-    int tile_width,
-    int tile_height) noexcept
-{
-    return (static_cast<size_t>(tile_index) * static_cast<size_t>(tile_height)
-               + static_cast<size_t>(sub_y))
-        * static_cast<size_t>(tile_width)
-        + static_cast<size_t>(sub_x);
-}
 
 // Writes one pixel (1 bit in Hi-Res/ECM, 2-bit pair in Multicolor) for
 // `position` inside `tile_index`, resolving the sub-character via

@@ -24,7 +24,6 @@ limitations under the License.
 #include <vector>
 
 #include <QByteArray>
-#include <QChar>
 #include <QColor>
 #include <QLatin1Char>
 #include <QLatin1StringView>
@@ -115,28 +114,10 @@ QColor EntityType::defaultColor(uint8_t id) noexcept
 
 QString EntityType::macroIdentifier() const
 {
-    const QString clean = sanitizeName(name);
-    if (clean.isEmpty()) {
+    const QString body = FormatMacroIdentifierSuffix(sanitizeName(name));
+    if (body.isEmpty()) {
         return QStringLiteral("ENT_%1").arg(
             QString::number(static_cast<int>(typeId), 16).rightJustified(2, QLatin1Char('0')).toUpper());
-    }
-    QString body;
-    body.reserve(clean.size());
-    bool previous_was_underscore = false;
-    for (const QChar character : clean) {
-        if (character.isLetterOrNumber()) {
-            body.append(character.toUpper());
-            previous_was_underscore = false;
-        } else if (!previous_was_underscore && !body.isEmpty()) {
-            body.append(QLatin1Char('_'));
-            previous_was_underscore = true;
-        }
-    }
-    while (body.endsWith(QLatin1Char('_'))) {
-        body.chop(1);
-    }
-    if (body.isEmpty()) {
-        return QStringLiteral("ENT_%1").arg(static_cast<int>(typeId));
     }
     return QStringLiteral("ENT_") + body;
 }
