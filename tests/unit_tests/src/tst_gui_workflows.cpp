@@ -662,6 +662,62 @@ private:
 // Clicks `swatch`, verifies that a modal `SelectColorDialog` opens, clicks
 // swatch `pick_color_index` inside it, confirms `getSelectedColor()`, and
 // accepts. Returns true if the modal opened and matched `pick_color_index`.
+// Drives an expected modal widget of type `ModalT` using a bounded repeating
+// QTimer (polling every 5 ms up to `timeout_ms`) so GUI tests never rely on
+// fragile one-shot `QTimer::singleShot(0, ...)` timing and fail fast instead of
+// hanging if a modal fails to appear.
+template <typename ModalT>
+class ScopedModalDriver final {
+public:
+    template <typename Callback>
+    explicit ScopedModalDriver(Callback&& callback, int timeout_ms = 3000)
+    {
+        _timer.setInterval(5);
+        _elapsed.start();
+        QObject::connect(
+            &_timer,
+            &QTimer::timeout,
+            &_timer,
+            [this, cb = std::forward<Callback>(callback), timeout_ms]() mutable {
+                if (_handled) {
+                    _timer.stop();
+                    return;
+                }
+                if (auto* const modal = qobject_cast<ModalT*>(QApplication::activeModalWidget())) {
+                    _handled = true;
+                    _timer.stop();
+                    cb(modal);
+                    return;
+                }
+                if (_elapsed.elapsed() >= timeout_ms) {
+                    _timedOut = true;
+                    _timer.stop();
+                    if (QWidget* const active_modal = QApplication::activeModalWidget()) {
+                        active_modal->close();
+                    }
+                }
+            });
+        _timer.start();
+    }
+
+    ~ScopedModalDriver()
+    {
+        _timer.stop();
+    }
+
+    ScopedModalDriver(const ScopedModalDriver&) = delete;
+    ScopedModalDriver& operator=(const ScopedModalDriver&) = delete;
+
+    [[nodiscard]] bool handled() const noexcept { return _handled; }
+    [[nodiscard]] bool timedOut() const noexcept { return _timedOut; }
+
+private:
+    QTimer _timer;
+    QElapsedTimer _elapsed;
+    bool _handled = false;
+    bool _timedOut = false;
+};
+
 [[nodiscard]] bool VerifySwatchOpensSelectColorDialog(QWidget* swatch, int pick_color_index)
 {
     if (swatch == nullptr) {
@@ -670,11 +726,7 @@ private:
 
     bool opened = false;
     bool color_matched = false;
-    QTimer::singleShot(0, [pick_color_index, &opened, &color_matched]() {
-        auto* const picker = qobject_cast<SelectColorDialog*>(QApplication::activeModalWidget());
-        if (picker == nullptr) {
-            return;
-        }
+    ScopedModalDriver<SelectColorDialog> driver([pick_color_index, &opened, &color_matched](SelectColorDialog* picker) {
         opened = true;
         const QString target_name = (pick_color_index == 0)
             ? QStringLiteral("widget")
@@ -688,7 +740,7 @@ private:
 
     QTest::mouseClick(swatch, Qt::LeftButton);
     QApplication::processEvents();
-    return opened && color_matched;
+    return opened && color_matched && !driver.timedOut();
 }
 
 // Rebuilds `ImportVICEDialog`'s `Recipes ▾` menu via `aboutToShow` and triggers
@@ -2086,6 +2138,7 @@ private slots:
     void testWave1DenseRoomGridUiCapAndModalLifetimeGuards();
     void testWave2AnimationBankSafetyDoubleClickExportPngMapResizeAndReverseDrag();
     void testWave3WidgetsSecurityDialogsAndBankSafety();
+    void testWave4UiHardeningAndCacheRetention();
     void testCaptureDocumentationScreenshots();
 
 private:
@@ -2816,15 +2869,13 @@ void TestGuiWorkflows::testViceDialogModesColorPreservationPresetsAndCreateNew()
         QVERIFY(tile_radio->isChecked());
 
         // Save preset via Recipes menu and verify all 11 legacy keys.
-        QTimer::singleShot(0, [&saved_name]() {
-            auto* const input_dialog = qobject_cast<QInputDialog*>(QApplication::activeModalWidget());
-            if (input_dialog != nullptr) {
-                input_dialog->setTextValue(saved_name);
-                input_dialog->accept();
-            }
+        ScopedModalDriver<QInputDialog> preset_driver([&saved_name](QInputDialog* input_dialog) {
+            input_dialog->setTextValue(saved_name);
+            input_dialog->accept();
         });
         QVERIFY(TriggerRecipesMenuAction(vice_dialog, QStringLiteral("Save Current as Preset...")));
         QApplication::processEvents();
+        QVERIFY(preset_driver.handled() && !preset_driver.timedOut());
 
         const QByteArray saved_bytes = Preferences::getInstance().getViceRipPreset(saved_name);
         QVERIFY(!saved_bytes.isEmpty());
@@ -3081,11 +3132,7 @@ void TestGuiWorkflows::testMainWindowViceIncrementalMergeUndoRedo()
 
     bool dialog_driven = false;
     bool opened_empty = false;
-    QTimer::singleShot(0, [&dialog_driven, &opened_empty, &vsf_path]() {
-        auto* const vice_dialog = qobject_cast<ImportVICEDialog*>(QApplication::activeModalWidget());
-        if (vice_dialog == nullptr) {
-            return;
-        }
+    ScopedModalDriver<ImportVICEDialog> vice_driver([&dialog_driven, &opened_empty, &vsf_path](ImportVICEDialog* vice_dialog) {
         opened_empty = vice_dialog->getFilepath().isEmpty() && (vice_dialog->previewState() == nullptr);
         vice_dialog->setFilepath(vsf_path);
         QRadioButton* const current_radio = vice_dialog->findChild<QRadioButton*>(QStringLiteral("targetCurrentProjectRadio"));
@@ -3109,6 +3156,7 @@ void TestGuiWorkflows::testMainWindowViceIncrementalMergeUndoRedo()
     QVERIFY(vice_action != nullptr);
     vice_action->trigger();
     QApplication::processEvents();
+    QVERIFY(vice_driver.handled() && !vice_driver.timedOut());
 
     QVERIFY(opened_empty);
     QVERIFY(dialog_driven);
@@ -8295,12 +8343,13 @@ void TestGuiWorkflows::testModalReentrancyDeferredFileOpenAndOptimizeTargetIsola
         bool opened_during_modal = true;
         int tabs_during_modal = -1;
 
-        QTimer::singleShot(0, &modal_dialog, [&]() {
+        ScopedModalDriver<QDialog> modal_driver([&](QDialog* active_modal) {
             opened_during_modal = main_window->openExternalPaths({ deferred_path });
             tabs_during_modal = doc_tab_bar->count();
-            modal_dialog.accept();
+            active_modal->accept();
         });
         QCOMPARE(modal_dialog.exec(), static_cast<int>(QDialog::Accepted));
+        QVERIFY(modal_driver.handled() && !modal_driver.timedOut());
         QVERIFY(!opened_during_modal);
         QCOMPARE(tabs_during_modal, tabs_before);
 
@@ -8348,17 +8397,15 @@ void TestGuiWorkflows::testModalReentrancyDeferredFileOpenAndOptimizeTargetIsola
         QAction* const optimize_action = main_window->findChild<QAction*>(QStringLiteral("actionOptimize_Compress"));
         QVERIFY(optimize_action != nullptr);
 
-        QTimer::singleShot(0, main_window, [&]() {
-            auto* const opt_dialog = qobject_cast<OptimizeDialog*>(QApplication::activeModalWidget());
-            if (opt_dialog != nullptr) {
-                // Switch active tab to Document B while OptimizeDialog is running for Document A.
-                doc_tab_bar->setCurrentIndex(index_b);
-                QApplication::processEvents();
-                opt_dialog->accept();
-            }
+        ScopedModalDriver<OptimizeDialog> opt_switch_driver([&](OptimizeDialog* opt_dialog) {
+            // Switch active tab to Document B while OptimizeDialog is running for Document A.
+            doc_tab_bar->setCurrentIndex(index_b);
+            QApplication::processEvents();
+            opt_dialog->accept();
         });
         optimize_action->trigger();
         QApplication::processEvents();
+        QVERIFY(opt_switch_driver.handled() && !opt_switch_driver.timedOut());
 
         // Document B must be 100% untouched; Document A was the pinned target.
         QCOMPARE(state_b->getMapSize(), QSize(3, 3));
@@ -8374,16 +8421,14 @@ void TestGuiWorkflows::testModalReentrancyDeferredFileOpenAndOptimizeTargetIsola
         QApplication::processEvents();
         const QPointer<State> guard_a(state_a);
 
-        QTimer::singleShot(0, main_window, [&]() {
-            auto* const opt_dialog = qobject_cast<OptimizeDialog*>(QApplication::activeModalWidget());
-            if (opt_dialog != nullptr) {
-                const int cur_a = doc_tab_bar->currentIndex();
-                main_window->closeDocument(cur_a);
-                opt_dialog->accept();
-            }
+        ScopedModalDriver<OptimizeDialog> opt_close_driver([&](OptimizeDialog* opt_dialog) {
+            const int cur_a = doc_tab_bar->currentIndex();
+            main_window->closeDocument(cur_a);
+            opt_dialog->accept();
         });
         optimize_action->trigger();
         QApplication::processEvents();
+        QVERIFY(opt_close_driver.handled() && !opt_close_driver.timedOut());
 
         QVERIFY(guard_a.isNull());
         QCOMPARE(state_b->getTileIndexFromMap(QPoint(0, 0)), 7);
@@ -8523,21 +8568,19 @@ void TestGuiWorkflows::testImportKoalaDialogTakeImportedStateAndAdoption()
     {
         const int tabs_before = doc_tab_bar->count();
         bool clicked_import = false;
-        QTimer::singleShot(0, main_window, [&]() {
-            auto* const koala_dialog = qobject_cast<ImportKoalaDialog*>(QApplication::activeModalWidget());
-            if (koala_dialog != nullptr) {
-                QPushButton* const import_button = koala_dialog->findChild<QPushButton*>(QStringLiteral("pushButtonImport"));
-                if (import_button != nullptr && import_button->isEnabled()) {
-                    clicked_import = true;
-                    import_button->click();
-                } else {
-                    koala_dialog->reject();
-                }
+        ScopedModalDriver<ImportKoalaDialog> koala_driver([&](ImportKoalaDialog* koala_dialog) {
+            QPushButton* const import_button = koala_dialog->findChild<QPushButton*>(QStringLiteral("pushButtonImport"));
+            if (import_button != nullptr && import_button->isEnabled()) {
+                clicked_import = true;
+                import_button->click();
+            } else {
+                koala_dialog->reject();
             }
         });
 
         QVERIFY(main_window->openExternalPaths({ koa_path }));
         QApplication::processEvents();
+        QVERIFY(koala_driver.handled() && !koala_driver.timedOut());
 
         QVERIFY(clicked_import);
         QCOMPARE(doc_tab_bar->count(), tabs_before + 1);
@@ -9233,23 +9276,22 @@ void TestGuiWorkflows::testWave3MainWindowPaletteLayoutsAboutTerrainAndKerning()
         QVERIFY(hw_profile_action != nullptr);
 
         // Apply Atari 8-bit preview palette -> ALL actionPalette_0..5 must become UNCHECKED.
-        QTimer::singleShot(0, this, []() {
-            auto* const dialog = qobject_cast<HardwareProfileDialog*>(QApplication::activeModalWidget());
-            if (dialog == nullptr) {
-                return;
-            }
-            if (QComboBox* const combo = dialog->findChild<QComboBox*>()) {
-                const int atari_idx = combo->findData(static_cast<int>(vchar64::HardwarePlatform::kAtari8BitAntic));
-                if (atari_idx >= 0) {
-                    combo->setCurrentIndex(atari_idx);
+        {
+            ScopedModalDriver<HardwareProfileDialog> hw_driver([](HardwareProfileDialog* dialog) {
+                if (QComboBox* const combo = dialog->findChild<QComboBox*>()) {
+                    const int atari_idx = combo->findData(static_cast<int>(vchar64::HardwarePlatform::kAtari8BitAntic));
+                    if (atari_idx >= 0) {
+                        combo->setCurrentIndex(atari_idx);
+                    }
                 }
-            }
-            if (QCheckBox* const check = dialog->findChild<QCheckBox*>()) {
-                check->setChecked(true);
-            }
-            dialog->accept();
-        });
-        hw_profile_action->trigger();
+                if (QCheckBox* const check = dialog->findChild<QCheckBox*>()) {
+                    check->setChecked(true);
+                }
+                dialog->accept();
+            });
+            hw_profile_action->trigger();
+            QVERIFY(hw_driver.handled() && !hw_driver.timedOut());
+        }
         QVERIFY(Palette::hasCustomPalette());
         for (int i = 0; i < Palette::kPaletteCount; ++i) {
             QAction* const act = main_window->findChild<QAction*>(QStringLiteral("actionPalette_%1").arg(i));
@@ -9259,23 +9301,22 @@ void TestGuiWorkflows::testWave3MainWindowPaletteLayoutsAboutTerrainAndKerning()
 
         // Reverting to C64 VIC-II with applyPalette clears customVplPath and re-checks active preset.
         preferences.setCustomVplPath(QStringLiteral("/nonexistent/stale_custom.vpl"));
-        QTimer::singleShot(0, this, []() {
-            auto* const dialog = qobject_cast<HardwareProfileDialog*>(QApplication::activeModalWidget());
-            if (dialog == nullptr) {
-                return;
-            }
-            if (QComboBox* const combo = dialog->findChild<QComboBox*>()) {
-                const int c64_idx = combo->findData(static_cast<int>(vchar64::HardwarePlatform::kC64VicII));
-                if (c64_idx >= 0) {
-                    combo->setCurrentIndex(c64_idx);
+        {
+            ScopedModalDriver<HardwareProfileDialog> hw_revert_driver([](HardwareProfileDialog* dialog) {
+                if (QComboBox* const combo = dialog->findChild<QComboBox*>()) {
+                    const int c64_idx = combo->findData(static_cast<int>(vchar64::HardwarePlatform::kC64VicII));
+                    if (c64_idx >= 0) {
+                        combo->setCurrentIndex(c64_idx);
+                    }
                 }
-            }
-            if (QCheckBox* const check = dialog->findChild<QCheckBox*>()) {
-                check->setChecked(true);
-            }
-            dialog->accept();
-        });
-        hw_profile_action->trigger();
+                if (QCheckBox* const check = dialog->findChild<QCheckBox*>()) {
+                    check->setChecked(true);
+                }
+                dialog->accept();
+            });
+            hw_profile_action->trigger();
+            QVERIFY(hw_revert_driver.handled() && !hw_revert_driver.timedOut());
+        }
         QVERIFY(!Palette::hasCustomPalette());
         QVERIFY(preferences.getCustomVplPath().isEmpty());
         for (int i = 0; i < Palette::kPaletteCount; ++i) {
@@ -9384,14 +9425,14 @@ void TestGuiWorkflows::testWave3MainWindowPaletteLayoutsAboutTerrainAndKerning()
         QVERIFY(save_layout_action != nullptr);
         const QPointer<QAction> watched_save_action(save_layout_action);
 
-        QTimer::singleShot(0, this, [&test_layout_name]() {
-            auto* const input_dialog = qobject_cast<QInputDialog*>(QApplication::activeModalWidget());
-            if (input_dialog != nullptr) {
+        {
+            ScopedModalDriver<QInputDialog> save_layout_driver([&test_layout_name](QInputDialog* input_dialog) {
                 input_dialog->setTextValue(test_layout_name);
                 input_dialog->accept();
-            }
-        });
-        save_layout_action->trigger();
+            });
+            save_layout_action->trigger();
+            QVERIFY(save_layout_driver.handled() && !save_layout_driver.timedOut());
+        }
         // Queued rebuild means the sender QAction is STILL alive immediately upon return!
         QVERIFY2(!watched_save_action.isNull(), "Save Layout QAction was synchronously deleted inside its own slot!");
         QCoreApplication::processEvents();
@@ -9402,14 +9443,14 @@ void TestGuiWorkflows::testWave3MainWindowPaletteLayoutsAboutTerrainAndKerning()
         QVERIFY(delete_layout_action->isEnabled());
         const QPointer<QAction> watched_delete_action(delete_layout_action);
 
-        QTimer::singleShot(0, this, [&test_layout_name]() {
-            auto* const input_dialog = qobject_cast<QInputDialog*>(QApplication::activeModalWidget());
-            if (input_dialog != nullptr) {
+        {
+            ScopedModalDriver<QInputDialog> delete_layout_driver([&test_layout_name](QInputDialog* input_dialog) {
                 input_dialog->setTextValue(test_layout_name);
                 input_dialog->accept();
-            }
-        });
-        delete_layout_action->trigger();
+            });
+            delete_layout_action->trigger();
+            QVERIFY(delete_layout_driver.handled() && !delete_layout_driver.timedOut());
+        }
         QVERIFY2(!watched_delete_action.isNull(), "Delete Layout QAction was synchronously deleted inside its own slot!");
         QCoreApplication::processEvents();
         QVERIFY(!Preferences::getInstance().getSavedLayoutNames().contains(test_layout_name));
@@ -9552,7 +9593,8 @@ void TestGuiWorkflows::testWave3ViceStudioBitmapSliderHoverInspectAndBankSwitch(
     // 3. Item 18: kLiveScreenBlocks restores Pass-A map discoveries, and C128 RAM bank switch
     //    clears extracted tile overrides & defers Pass-B map scan until Pass-A finishes.
     const QString race128_path = QStringLiteral(SOURCE_DIR "/tests/the_race_128_vice3.vsf");
-    if (QFileInfo::exists(race128_path)) {
+    QVERIFY2(QFileInfo::exists(race128_path), qPrintable(race128_path));
+    {
         ImportVICEDialog dialog(nullptr, nullptr, QString(), race128_path);
         dialog.resize(1200, 800);
         dialog.show();
@@ -10191,14 +10233,15 @@ void TestGuiWorkflows::testPonytailAuditWave4SecurityUiAndDialogCoverage()
             edits[0]->setText(temp_dir.filePath(QStringLiteral("does_not_exist.bin")));
             edits[1]->setText(raw_map);
             bool saw_error_box = false;
-            QTimer::singleShot(0, [&saw_error_box]() {
-                if (auto* const msg = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+            {
+                ScopedModalDriver<QMessageBox> error_box_driver([&saw_error_box](QMessageBox* msg) {
                     saw_error_box = true;
                     msg->accept();
-                }
-            });
-            QTest::mouseClick(import_btn, Qt::LeftButton);
-            QApplication::processEvents();
+                });
+                QTest::mouseClick(import_btn, Qt::LeftButton);
+                QApplication::processEvents();
+                QVERIFY(error_box_driver.handled() && !error_box_driver.timedOut());
+            }
             QVERIFY(saw_error_box);
             QCOMPARE(bin_dlg.result(), 0);
 
@@ -10247,15 +10290,18 @@ void TestGuiWorkflows::testPonytailAuditWave4SecurityUiAndDialogCoverage()
             QVERIFY(state_b->isModified());
 
             // Cancel on first dirty prompt aborts closeAllDocuments() leaving both tabs intact.
-            QTimer::singleShot(0, []() {
-                if (auto* const msg = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+            {
+                ScopedModalDriver<QMessageBox> cancel_driver([](QMessageBox* msg) {
                     if (QAbstractButton* const btn = msg->button(QMessageBox::Cancel)) {
                         btn->click();
+                    } else {
+                        msg->reject();
                     }
-                }
-            });
-            QVERIFY(!main_window->closeAllDocuments());
-            QTabBar* const doc_tab_bar = main_window->findChild<QTabBar*>();
+                });
+                QVERIFY(!main_window->closeAllDocuments());
+                QVERIFY(cancel_driver.handled() && !cancel_driver.timedOut());
+            }
+            QTabBar* const doc_tab_bar = main_window->findChild<QTabBar*>(QStringLiteral("documentTabBar"));
             QVERIFY(doc_tab_bar != nullptr);
             QVERIFY(doc_tab_bar->count() >= 2);
 
@@ -11265,16 +11311,16 @@ void TestGuiWorkflows::testWave1DenseRoomGridUiCapAndModalLifetimeGuards()
         QAction* const goto_room_action = main_window->findChild<QAction*>(QStringLiteral("actionGoToRoom"));
         QVERIFY(goto_room_action != nullptr);
         bool saw_int_input = false;
-        QTimer::singleShot(0, main_window, [&]() {
-            auto* const input_dialog = qobject_cast<QInputDialog*>(QApplication::activeModalWidget());
-            if (input_dialog != nullptr) {
+        {
+            ScopedModalDriver<QInputDialog> goto_driver([&saw_int_input](QInputDialog* input_dialog) {
                 saw_int_input = (input_dialog->inputMode() == QInputDialog::IntInput);
                 input_dialog->setIntValue(4321);
                 input_dialog->accept();
-            }
-        });
-        goto_room_action->trigger();
-        QApplication::processEvents();
+            });
+            goto_room_action->trigger();
+            QApplication::processEvents();
+            QVERIFY(goto_driver.handled() && !goto_driver.timedOut());
+        }
         QVERIFY(saw_int_input);
         QCOMPARE(state->activeRoomIndex(), 4321);
 
@@ -11285,16 +11331,16 @@ void TestGuiWorkflows::testWave1DenseRoomGridUiCapAndModalLifetimeGuards()
         QAction* const bitmap_hires_action = main_window->findChild<QAction*>(QStringLiteral("actionMode_BitmapHiRes"));
         QVERIFY(bitmap_hires_action != nullptr);
         bool saw_question_box = false;
-        QTimer::singleShot(0, main_window, [&]() {
-            auto* const msg_box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
-            if (msg_box != nullptr) {
+        {
+            ScopedModalDriver<QMessageBox> mode_driver([&](QMessageBox* msg_box) {
                 saw_question_box = true;
                 main_window->closeDocument(doc_tab_bar->currentIndex());
                 msg_box->done(QMessageBox::Cancel);
-            }
-        });
-        bitmap_hires_action->trigger();
-        QApplication::processEvents();
+            });
+            bitmap_hires_action->trigger();
+            QApplication::processEvents();
+            QVERIFY(mode_driver.handled() && !mode_driver.timedOut());
+        }
         QVERIFY(saw_question_box);
         QVERIFY(guarded_doc.isNull());
     }
@@ -11314,17 +11360,17 @@ void TestGuiWorkflows::testWave1DenseRoomGridUiCapAndModalLifetimeGuards()
         bank_list->setCurrentRow(1);
 
         bool saw_rename_dialog = false;
-        QTimer::singleShot(0, &dialog, [&]() {
-            auto* const input_dialog = qobject_cast<QInputDialog*>(QApplication::activeModalWidget());
-            if (input_dialog != nullptr) {
+        {
+            ScopedModalDriver<QInputDialog> rename_driver([&](QInputDialog* input_dialog) {
                 saw_rename_dialog = true;
                 owned_state.reset();
                 input_dialog->setTextValue(QStringLiteral("AfterDestroy"));
                 input_dialog->accept();
-            }
-        });
-        btn_rename->click();
-        QApplication::processEvents();
+            });
+            btn_rename->click();
+            QApplication::processEvents();
+            QVERIFY(rename_driver.handled() && !rename_driver.timedOut());
+        }
         QVERIFY(saw_rename_dialog);
         QVERIFY(owned_state == nullptr);
     }
@@ -11342,16 +11388,16 @@ void TestGuiWorkflows::testWave1DenseRoomGridUiCapAndModalLifetimeGuards()
         bank_list->setCurrentRow(1);
 
         bool saw_delete_box = false;
-        QTimer::singleShot(0, &dialog, [&]() {
-            auto* const msg_box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
-            if (msg_box != nullptr) {
+        {
+            ScopedModalDriver<QMessageBox> delete_driver([&](QMessageBox* msg_box) {
                 saw_delete_box = true;
                 owned_state.reset();
                 msg_box->done(QMessageBox::Yes);
-            }
-        });
-        btn_delete->click();
-        QApplication::processEvents();
+            });
+            btn_delete->click();
+            QApplication::processEvents();
+            QVERIFY(delete_driver.handled() && !delete_driver.timedOut());
+        }
         QVERIFY(saw_delete_box);
         QVERIFY(owned_state == nullptr);
     }
@@ -11504,20 +11550,20 @@ void TestGuiWorkflows::testWave2AnimationBankSafetyDoubleClickExportPngMapResize
 
         bool saw_overwrite_prompt = false;
         QString prompt_text;
-        QTimer::singleShot(0, &dlg, [&]() {
-            auto* const msg_box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
-            if (msg_box != nullptr) {
+        {
+            ScopedModalDriver<QMessageBox> overwrite_driver([&](QMessageBox* msg_box) {
                 saw_overwrite_prompt = true;
                 prompt_text = msg_box->text();
                 msg_box->done(QMessageBox::No);
-            }
-        });
-        auto* const button_box = dlg.findChild<QDialogButtonBox*>();
-        QVERIFY(button_box != nullptr);
-        QPushButton* const save_button = button_box->button(QDialogButtonBox::Save);
-        QVERIFY(save_button != nullptr);
-        save_button->click();
-        QApplication::processEvents();
+            });
+            auto* const button_box = dlg.findChild<QDialogButtonBox*>();
+            QVERIFY(button_box != nullptr);
+            QPushButton* const save_button = button_box->button(QDialogButtonBox::Save);
+            QVERIFY(save_button != nullptr);
+            save_button->click();
+            QApplication::processEvents();
+            QVERIFY(overwrite_driver.handled() && !overwrite_driver.timedOut());
+        }
 
         QVERIFY(saw_overwrite_prompt);
         QVERIFY2(prompt_text.contains(QStringLiteral("scene-charset_b1.png")), qPrintable(prompt_text));
@@ -11985,6 +12031,209 @@ void TestGuiWorkflows::testWave3WidgetsSecurityDialogsAndBankSafety()
         QTest::mouseRelease(&bar, Qt::LeftButton, Qt::NoModifier, far_right);
         QVERIFY(drag_spy.count() >= 1);
         QCOMPARE(drag_spy.last().at(1).value<uint16_t>(), uint16_t { 0xE000U });
+    }
+}
+
+void TestGuiWorkflows::testWave4UiHardeningAndCacheRetention()
+{
+    MainWindow* const main_window = MainWindow::getInstance();
+    main_window->resize(1280, 800);
+    main_window->show();
+    QApplication::processEvents();
+
+    // 1. [109] & [110] Preferences invalid update-check date fallback & trimmed blob keys.
+    {
+        Preferences& prefs = Preferences::getInstance();
+        const QDateTime saved_date = prefs.getLastUpdateCheckDate();
+        const auto restore_prefs = qScopeGuard([&]() {
+            prefs.setLastUpdateCheckDate(saved_date);
+            prefs.deleteNamedLayout(QStringLiteral("Wave4TrimLayout"));
+            prefs.deleteViceRipPreset(QStringLiteral("Wave4TrimPreset"));
+        });
+
+        prefs.setLastUpdateCheckDate(QDateTime());
+        QVERIFY(!prefs.hasCheckedForUpdates());
+        QCOMPARE(prefs.getLastUpdateCheckDate(), QDateTime(QDate(2015, 1, 1), QTime(0, 0)));
+
+        // Corrupt non-date QSettings value also falls back cleanly and reports unchecked.
+        {
+            QSettings raw_settings(QStringLiteral("RetroMoe"), QStringLiteral("VChar64"));
+            raw_settings.setValue(QStringLiteral("Install/LastUpdateCheckDate"), QStringLiteral("corrupted-not-a-date"));
+            raw_settings.sync();
+        }
+        QVERIFY(!prefs.hasCheckedForUpdates());
+        QCOMPARE(prefs.getLastUpdateCheckDate(), QDateTime(QDate(2015, 1, 1), QTime(0, 0)));
+
+        const QDateTime valid_date(QDate(2026, 6, 15), QTime(12, 0));
+        prefs.setLastUpdateCheckDate(valid_date);
+        QVERIFY(prefs.hasCheckedForUpdates());
+        QCOMPARE(prefs.getLastUpdateCheckDate(), valid_date);
+
+        const QByteArray layout_blob = QByteArrayLiteral("LAYOUT_PAYLOAD");
+        prefs.saveNamedLayout(QStringLiteral("  Wave4TrimLayout  "), layout_blob);
+        QCOMPARE(prefs.getNamedLayout(QStringLiteral("  Wave4TrimLayout  ")), layout_blob);
+        QCOMPARE(prefs.getNamedLayout(QStringLiteral("Wave4TrimLayout")), layout_blob);
+        prefs.deleteNamedLayout(QStringLiteral("  Wave4TrimLayout  "));
+        QVERIFY(prefs.getNamedLayout(QStringLiteral("Wave4TrimLayout")).isEmpty());
+
+        const QByteArray preset_blob = QByteArrayLiteral("{\"charsetAddr\":4096}");
+        prefs.saveViceRipPreset(QStringLiteral("  Wave4TrimPreset  "), preset_blob);
+        QCOMPARE(prefs.getViceRipPreset(QStringLiteral("  Wave4TrimPreset  ")), preset_blob);
+        prefs.deleteViceRipPreset(QStringLiteral("  Wave4TrimPreset  "));
+        QVERIFY(prefs.getViceRipPreset(QStringLiteral("Wave4TrimPreset")).isEmpty());
+    }
+
+    // 2. [090] TilePropertiesDialog(nullptr) constructs safely and disables OK.
+    {
+        TilePropertiesDialog null_dialog(nullptr, main_window);
+        QDialogButtonBox* const button_box = null_dialog.findChild<QDialogButtonBox*>();
+        QVERIFY(button_box != nullptr);
+        QPushButton* const ok_button = button_box->button(QDialogButtonBox::Ok);
+        QVERIFY(ok_button != nullptr);
+        QVERIFY(!ok_button->isEnabled());
+    }
+
+    // 3. [122] MaterialPaletteDialog hover status uppercases only hex digits, not "Char".
+    {
+        State state;
+        MaterialPaletteDialog mat_dialog(&state, main_window);
+        mat_dialog.show();
+        QApplication::processEvents();
+
+        QWidget* const painter = mat_dialog.findChild<QWidget*>(QStringLiteral("materialCharsetPainter"));
+        QVERIFY(painter != nullptr);
+        // Char #10 ($0A) sits at col=10, row=0 in the 16-column charset grid.
+        const int cell_w = std::max(1, painter->width() / 16);
+        const int cell_h = std::max(1, painter->height() / 16);
+        const QPoint char10_pos(10 * cell_w + cell_w / 2, cell_h / 2);
+        QMouseEvent hover_event(
+            QEvent::MouseMove,
+            QPointF(char10_pos),
+            QPointF(painter->mapToGlobal(char10_pos)),
+            Qt::NoButton,
+            Qt::NoButton,
+            Qt::NoModifier);
+        QApplication::sendEvent(painter, &hover_event);
+        QApplication::processEvents();
+
+        QString hover_text;
+        for (QLabel* const label : mat_dialog.findChildren<QLabel*>()) {
+            if (label->text().contains(QStringLiteral("($0A)"))) {
+                hover_text = label->text();
+                break;
+            }
+        }
+        QVERIFY2(!hover_text.isEmpty(), "Expected hover status label containing '($0A)'");
+        QVERIFY2(hover_text.startsWith(QStringLiteral("Char #10 ($0A)")), qPrintable(hover_text));
+        QVERIFY(!hover_text.startsWith(QStringLiteral("CHAR #10")));
+    }
+
+    // 4. [121] AnimationEditorDialog Ping-Pong loop duration refreshes when frames move.
+    {
+        State state;
+        vchar64::AnimationSet anim_set;
+        anim_set.videoStandard = vchar64::VideoStandard::kPal50Hz;
+        vchar64::TileAnimation ping_pong;
+        ping_pong.name = QStringLiteral("Wave4PingPong");
+        ping_pong.sourceTile = 0U;
+        ping_pong.pingPong = true;
+        // With Ping-Pong on [f0=10, f1=2, f2=2], loop = 10 + 2 + 2 + 2 = 16 frames.
+        // Moving frame 0 right -> [f0=2, f1=10, f2=2], loop = 2 + 10 + 2 + 10 = 24 frames!
+        ping_pong.frames = { { 1U, 10U }, { 2U, 2U }, { 3U, 2U } };
+        anim_set.tileAnimations.push_back(ping_pong);
+        state.setAnimationSetDirect(anim_set);
+
+        AnimationEditorDialog anim_dlg(&state, main_window);
+        anim_dlg.show();
+        QApplication::processEvents();
+
+        QTabWidget* const tabs = anim_dlg.findChild<QTabWidget*>();
+        QVERIFY(tabs != nullptr);
+        QListWidget* const filmstrip = tabs->widget(0)->findChild<QListWidget*>(QStringLiteral("animationFilmstripList"));
+        QVERIFY(filmstrip != nullptr);
+
+        QListWidget* tile_anim_list = nullptr;
+        for (QListWidget* const lw : tabs->widget(0)->findChildren<QListWidget*>()) {
+            if (lw != filmstrip) {
+                tile_anim_list = lw;
+                break;
+            }
+        }
+        QVERIFY(tile_anim_list != nullptr);
+        QVERIFY(tile_anim_list->count() == 1);
+        const QString before_item_text = tile_anim_list->item(0)->text();
+        QVERIFY2(before_item_text.contains(QStringLiteral("16f")), qPrintable(before_item_text));
+
+        filmstrip->setCurrentRow(0);
+        QPushButton* move_right_btn = nullptr;
+        for (QPushButton* const btn : tabs->widget(0)->findChildren<QPushButton*>()) {
+            if (btn->text() == QStringLiteral("▶")) {
+                move_right_btn = btn;
+                break;
+            }
+        }
+        QVERIFY(move_right_btn != nullptr);
+        move_right_btn->click();
+        QApplication::processEvents();
+
+        const QString after_item_text = tile_anim_list->item(0)->text();
+        QVERIFY2(after_item_text.contains(QStringLiteral("24f")), qPrintable(after_item_text));
+
+        bool found_updated_loop_label = false;
+        for (QLabel* const lbl : tabs->widget(0)->findChildren<QLabel*>()) {
+            if (lbl->text().contains(QStringLiteral("24f"))) {
+                found_updated_loop_label = true;
+                break;
+            }
+        }
+        QVERIFY(found_updated_loop_label);
+    }
+
+    // 5. [118] MapWidget in FOREGROUND_COLOR_PER_TILE does not invalidate TileAtlasCache
+    //    when switching selected tile, and only re-rasterizes 1 tile on actual color edit.
+    {
+        auto doc = std::make_unique<State>();
+        State* const state = doc.get();
+        state->setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
+        state->setTileColorDirect(0, 1U);
+        state->setTileColorDirect(1, 2U);
+        state->setTileIndex(0);
+        state->clearUndoStack();
+
+        QTabBar* const doc_tab_bar = main_window->findChild<QTabBar*>(QStringLiteral("documentTabBar"));
+        QVERIFY(doc_tab_bar != nullptr);
+        main_window->adoptDocument(std::move(doc));
+        QApplication::processEvents();
+        const int adopted_tab = doc_tab_bar->currentIndex();
+        const auto cleanup_doc = qScopeGuard([main_window, state, adopted_tab]() {
+            if (state != nullptr) {
+                state->clearUndoStack();
+            }
+            main_window->closeDocument(adopted_tab);
+            QApplication::processEvents();
+        });
+
+        MapWidget* const map_widget = main_window->findChild<MapWidget*>();
+        QVERIFY(map_widget != nullptr);
+        // Prime the atlas via an explicit full invalidation + synchronous grab.
+        map_widget->onCharsetUpdated();
+        static_cast<void>(map_widget->grab());
+        QVERIFY(map_widget->atlasCache().lastSyncedTileCount() > 0);
+
+        // Selecting tile 1 (different per-tile color) emits colorPropertiesUpdated(PEN_FOREGROUND)
+        // for the Color Dock, but must NOT dirty any atlas tiles!
+        state->setTileIndex(1);
+        QVERIFY(!map_widget->atlasCache().isTileDirty(0));
+        QVERIFY(!map_widget->atlasCache().isTileDirty(1));
+        static_cast<void>(map_widget->grab());
+        QCOMPARE(map_widget->atlasCache().lastSyncedTileCount(), 0);
+
+        // Mutating tile 1's color emits tileColorUpdated(1), re-rasterizing ONLY 1 tile!
+        state->setColorForPen(State::PEN_FOREGROUND, 5, 1);
+        QVERIFY(!map_widget->atlasCache().isTileDirty(0));
+        QVERIFY(map_widget->atlasCache().isTileDirty(1));
+        static_cast<void>(map_widget->grab());
+        QCOMPARE(map_widget->atlasCache().lastSyncedTileCount(), 1);
     }
 }
 

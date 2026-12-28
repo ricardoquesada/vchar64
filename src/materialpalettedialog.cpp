@@ -685,12 +685,13 @@ void MaterialPaletteDialog::buildUi()
                         ? tr(" · Tile #%1").arg(owning_tile)
                         : tr(" · Tile #%1 (%2)").arg(owning_tile).arg(tname);
                 }
+                const QString hex_code = QStringLiteral("%1")
+                                             .arg(char_idx, 2, 16, QLatin1Char('0'))
+                                             .toUpper();
                 _hoverStatusLabel->setText(
                     tr("Char #%1 ($%2)%3 · %4")
                         .arg(char_idx)
-                        .arg(char_idx, 2, 16, QLatin1Char('0'))
-                        .toUpper()
-                        .arg(tile_info, mat_desc));
+                        .arg(hex_code, tile_info, mat_desc));
             });
         painter_scroll->setWidget(_charsetPainter);
         painter_vbox->addWidget(painter_scroll, 1);

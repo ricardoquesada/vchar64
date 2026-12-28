@@ -76,6 +76,7 @@ public slots:
     void onCharacterModeChanged(State::CharacterMode mode);
     void onMulticolorModeToggled(bool state);
     void onColorPropertiesUpdated(int pen);
+    void onTileColorUpdated(int tileIndex);
     void onCharColorUpdated(int charIndex);
     void onCharMaterialUpdated(int charIndex);
     void onMaterialPaletteUpdated();

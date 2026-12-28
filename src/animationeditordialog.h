@@ -103,6 +103,7 @@ private:
     void updateCharPickerHighlights();
     void ensureActiveTileVisible();
     void ensureActiveCharVisible();
+    void updateTileAnimLoopSummary(int animRow);
     void updatePreviewPixmap();
     void handleTilePickerSingleClick(int tileIndex);
     void handleTilePickerDoubleClick(int tileIndex);

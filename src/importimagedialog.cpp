@@ -733,12 +733,17 @@ void ImportImageDialog::updateSwatchDisplay()
 
 void ImportImageDialog::updateStatsDisplay()
 {
-    const State::CharacterMode char_mode = CharacterModeForIndex(ui->comboCharacterMode->currentIndex());
-    const int fallback_limit = std::clamp(
-        ui->spinMaxChars->value(),
-        1,
-        MaxCharsForMode(char_mode));
-    const int max_tiles = State::maxAllowedTiles(char_mode);
+    const bool is_petscii = (_petsciiCheck != nullptr) && _petsciiCheck->isChecked();
+    const State::CharacterMode char_mode = is_petscii
+        ? State::CHARACTER_MODE_HIRES
+        : CharacterModeForIndex(ui->comboCharacterMode->currentIndex());
+    const int fallback_limit = is_petscii
+        ? 256
+        : std::clamp(
+              ui->spinMaxChars->value(),
+              1,
+              MaxCharsForMode(char_mode));
+    const int max_tiles = is_petscii ? 256 : State::maxAllowedTiles(char_mode);
 
     if (!_imageLoaded || _output.state == nullptr) {
         ui->labelCharStats->setText(tr("Chars: 0 / %1 (0 merged)").arg(fallback_limit));

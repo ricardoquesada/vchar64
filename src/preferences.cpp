@@ -90,32 +90,35 @@ void SaveNamedGroupBlob(
     settings.endGroup();
 }
 
-// Loads a stored QByteArray blob under `name` inside `group`, or empty if invalid/absent.
+// Loads a stored QByteArray blob under trimmed `name` inside `group`, or empty
+// if invalid/absent.
 [[nodiscard]] QByteArray GetNamedGroupBlob(
     QSettings& settings,
     QLatin1StringView group,
     const QString& name)
 {
-    if (!IsValidNamedGroupKey(name)) {
+    const QString trimmed_name = name.trimmed();
+    if (!IsValidNamedGroupKey(trimmed_name)) {
         return { };
     }
     settings.beginGroup(group);
-    const QByteArray payload = settings.value(name).toByteArray();
+    const QByteArray payload = settings.value(trimmed_name).toByteArray();
     settings.endGroup();
     return payload;
 }
 
-// Removes `name` from `group` when the key is valid.
+// Removes trimmed `name` from `group` when the key is valid.
 void DeleteNamedGroupBlob(
     QSettings& settings,
     QLatin1StringView group,
     const QString& name)
 {
-    if (!IsValidNamedGroupKey(name)) {
+    const QString trimmed_name = name.trimmed();
+    if (!IsValidNamedGroupKey(trimmed_name)) {
         return;
     }
     settings.beginGroup(group);
-    settings.remove(name);
+    settings.remove(trimmed_name);
     settings.endGroup();
 }
 
@@ -229,15 +232,22 @@ bool Preferences::getCheckUpdates() const
 
 void Preferences::setLastUpdateCheckDate(const QDateTime& date)
 {
-    _settings.setValue(QLatin1String("Install/LastUpdateCheckDate"), date);
+    const QLatin1String key("Install/LastUpdateCheckDate");
+    if (!date.isValid()) {
+        _settings.remove(key);
+        return;
+    }
+    _settings.setValue(key, date);
 }
 
 QDateTime Preferences::getLastUpdateCheckDate() const
 {
-    return _settings.value(
-                        QLatin1String("Install/LastUpdateCheckDate"),
-                        QDateTime(QDate(2015, 1, 1), QTime(0, 0)))
-        .toDateTime();
+    const QDateTime fallback(QDate(2015, 1, 1), QTime(0, 0));
+    const QDateTime stored = _settings.value(
+                                          QLatin1String("Install/LastUpdateCheckDate"),
+                                          fallback)
+                                 .toDateTime();
+    return stored.isValid() ? stored : fallback;
 }
 
 int Preferences::getLastTimeUpdateCheck() const
@@ -250,7 +260,8 @@ int Preferences::getLastTimeUpdateCheck() const
 
 bool Preferences::hasCheckedForUpdates() const
 {
-    return _settings.contains(QLatin1String("Install/LastUpdateCheckDate"));
+    const QLatin1String key("Install/LastUpdateCheckDate");
+    return _settings.contains(key) && _settings.value(key).toDateTime().isValid();
 }
 
 void Preferences::setMainWindowGeometry(const QByteArray& geometry)

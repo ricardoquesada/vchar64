@@ -51,12 +51,14 @@ protected:
     void closeEvent(QCloseEvent* event) override;
 
 private:
+    void startProcess();
     void appendOutput(const QString& chunk);
     [[nodiscard]] bool isProcessTreeAlive() const;
     void terminateProcessTree(bool forceKill);
-    void stopRunningProcess();
+    [[nodiscard]] bool stopRunningProcess();
 
     QString _commandLabel;
+    QString _expandedCommand;
     QProcess* _process = nullptr;
     QLabel* _statusLabel = nullptr;
     QPlainTextEdit* _outputView = nullptr;
@@ -65,6 +67,7 @@ private:
     qint64 _processGroupId = 0;
     bool _terminatedByUser = false;
     bool _hasReceivedOutput = false;
+    bool _closing = false;
 };
 
 #endif // VCHAR64_EXTERNALCOMMANDDIALOG_H_

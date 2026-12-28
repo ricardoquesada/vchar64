@@ -457,7 +457,7 @@ void CharsetWidget::mouseMoveEvent(QMouseEvent* event)
             auto* drag = new QDrag(this);
             drag->setMimeData(mime_data);
 
-            const QImage& sheet = _imageCache.sync(*_activeState);
+            const QImage& sheet = _imageCache.sync(*_activeState, _activeState->activeRoomIndex());
             const QImage glyph = sheet.copy((drag_char % kColumns) * 8, (drag_char / kColumns) * 8, 8, 8);
             const QPixmap preview = QPixmap::fromImage(glyph.scaled(16, 16, Qt::KeepAspectRatio, Qt::FastTransformation));
             drag->setPixmap(preview);

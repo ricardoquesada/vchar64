@@ -2002,6 +2002,10 @@ TerrainEditorDialog::TerrainEditorDialog(const State& state, QWidget* parent)
             const int bank_max_tiles = maxTilesForSet(set);
             set->emptyTile = static_cast<uint16_t>(std::clamp(empty_tile_index, 0, bank_max_tiles - 1));
             updateEmptyTilePreview();
+            if (_patternMatrix != nullptr) {
+                _patternMatrix->update();
+            }
+            updateCoverageLabel();
             _canvas->update();
         }
     });

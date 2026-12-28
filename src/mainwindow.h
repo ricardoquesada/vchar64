@@ -176,6 +176,7 @@ protected:
     void setupStatusBar();
     void setupCharsetDock();
     void setupTilesetDock();
+    void rebuildCharsetMaterialPaletteCombo(const State* state);
     void syncCharsetMetadataControls(const State* state);
     void syncTilesetMetadataControls(const State* state);
     void syncTerrainSelector(const State* state);
@@ -242,6 +243,9 @@ protected:
     // Enables or disables map add, duplicate, delete, and navigation actions
     // for the active document.
     void updateMapActions();
+    // Resolves the current room index for `state`, preferring `state->activeRoomIndex()`
+    // when active and falling back to the Map view's cursor room.
+    [[nodiscard]] int resolveCurrentRoomIndex(const State* state) const;
     // Synchronizes the `Map -> Room` submenu labels, checked toggles, and
     // enabled states with the active document and map cursor room.
     void updateRoomActions();
@@ -553,7 +557,10 @@ private:
     QComboBox* _comboBoxTilesetBank = nullptr;
     QToolButton* _btnAddTilesetBank = nullptr;
     QToolButton* _btnManageTilesetBanks = nullptr;
+    QPointer<const State> _lastCopiedMapSourceState;
     int _lastCopiedMapBank = -1;
+    QString _lastCopiedMapBankName;
+    QByteArray _lastCopiedMapPayload;
     QAction* _actionToggleRoomGrid = nullptr;
     QAction* _actionToggleRoomIndices = nullptr;
     QAction* _actionEditRoomColors = nullptr;

@@ -130,6 +130,11 @@ public:
     // `roomIndex` is valid.
     bool selectRoom(int roomIndex, bool centerViewport = false);
 
+    [[nodiscard]] const TileAtlasCache& atlasCache() const noexcept
+    {
+        return _atlasCache;
+    }
+
 public slots:
     // Switches the observed State document (or nullptr) and invalidates
     // _atlasCache.
@@ -144,6 +149,7 @@ public slots:
     void onCharacterModeChanged(State::CharacterMode mode);
     void onMulticolorModeToggled(bool enabled);
     void onColorPropertiesUpdated(int pen);
+    void onTileColorUpdated(int tileIndex);
     void onCharColorUpdated(int charIndex);
     void onCharMaterialUpdated(int charIndex);
     void onMaterialPaletteUpdated();
@@ -242,6 +248,9 @@ private:
         std::optional<uint8_t> stampScreenColor = std::nullopt) const;
     // Paints _activeStamp at origin, or a Bresenham line when Shift is held.
     void paintStampAt(State& state, const QPoint& origin, bool mergeable);
+    // Flood-fills the contiguous region at `cell` using the active tile or
+    // multi-tile stamp.
+    void floodFillAt(State& state, const QPoint& cell);
     // Applies a Terrain Brush edit (or erases when erase is true) at cell.
     // Returns true only when an undoable map edit was actually pushed.
     [[nodiscard]] bool paintTerrainAt(State& state, const QPoint& cell, bool erase, bool mergeable);

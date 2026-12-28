@@ -871,12 +871,25 @@ void MainWindow::onActiveStateChanged(State* state)
         updateTileCompositionActions(nullptr);
         updateToolsActions(nullptr);
         syncEditModeAction(nullptr);
-        syncCharsetMetadataControls(nullptr);
+        rebuildCharsetMaterialPaletteCombo(nullptr);
         syncTilesetMetadataControls(nullptr);
         syncTerrainSelector(nullptr);
         syncEntityTypeSelector(nullptr);
         syncCharsetBankControls();
         updateCharsetBankActions();
+        if (_labelSelection != nullptr) {
+            _labelSelection->clear();
+            _labelSelection->setVisible(false);
+        }
+        if (_labelCharIdx != nullptr) {
+            _labelCharIdx->clear();
+        }
+        if (_labelTileIdx != nullptr) {
+            _labelTileIdx->clear();
+        }
+        if (_labelSelectedColor != nullptr) {
+            _labelSelectedColor->clear();
+        }
         setWindowFilePath(QString());
         updateMenus();
         updateWindowModifiedFlag();
@@ -1266,6 +1279,19 @@ void MainWindow::onSpinBoxValueChanged(int tile_index)
 
 void MainWindow::onClipboardDataChanged()
 {
+    if (_lastCopiedMapBank >= 0) {
+        const QClipboard* const clipboard = QApplication::clipboard();
+        const QMimeData* const mime_data = (clipboard != nullptr) ? clipboard->mimeData() : nullptr;
+        const bool matches_own_copy = (mime_data != nullptr)
+            && mime_data->hasFormat(QString::fromLatin1(ClipboardCodec::kMimeType))
+            && (mime_data->data(QString::fromLatin1(ClipboardCodec::kMimeType)) == _lastCopiedMapPayload);
+        if (!matches_own_copy) {
+            _lastCopiedMapSourceState.clear();
+            _lastCopiedMapBank = -1;
+            _lastCopiedMapBankName.clear();
+            _lastCopiedMapPayload.clear();
+        }
+    }
     updatePasteActions();
 }
 
@@ -1284,7 +1310,7 @@ void MainWindow::refresh()
 
     onTilePropertiesUpdated();
     onCharacterModeChanged(state->characterMode());
-    syncCharsetMetadataControls(state);
+    rebuildCharsetMaterialPaletteCombo(state);
     syncTilesetMetadataControls(state);
     syncTerrainSelector(state);
     syncEntityTypeSelector(state);
@@ -2283,7 +2309,7 @@ void MainWindow::wireActiveDocumentRelay()
         relay,
         &ActiveDocumentRelay::materialPaletteUpdated,
         this,
-        [this]() { syncCharsetMetadataControls(getState()); });
+        [this]() { rebuildCharsetMaterialPaletteCombo(getState()); });
     connect(
         relay,
         &ActiveDocumentRelay::terrainSetsUpdated,
@@ -2445,6 +2471,17 @@ void MainWindow::wireActiveDocumentRelay()
         _ui->mapWidget,
         &MapWidget::onColorPropertiesUpdated);
     connect(relay, &ActiveDocumentRelay::colorPropertiesUpdated, this, &MainWindow::repaintColorDock);
+
+    connect(
+        relay,
+        &ActiveDocumentRelay::tileColorUpdated,
+        _ui->tilesetWidget,
+        &TilesetWidget::onTileColorUpdated);
+    connect(
+        relay,
+        &ActiveDocumentRelay::tileColorUpdated,
+        _ui->mapWidget,
+        &MapWidget::onTileColorUpdated);
 
     connect(relay, &ActiveDocumentRelay::charColorUpdated, this, &MainWindow::onCharColorUpdated);
     connect(
@@ -2743,7 +2780,7 @@ void MainWindow::setupTilesetDock()
     connect(_spinBoxTileTag, &QSpinBox::valueChanged, this, &MainWindow::onTileTagSpinBoxChanged);
 }
 
-void MainWindow::syncCharsetMetadataControls(const State* state)
+void MainWindow::rebuildCharsetMaterialPaletteCombo(const State* state)
 {
     if (_comboBoxCharMaterial == nullptr) {
         return;
@@ -2778,6 +2815,27 @@ void MainWindow::syncCharsetMetadataControls(const State* state)
     }
 
     _comboBoxCharMaterial->setEnabled(true);
+    syncCharsetMetadataControls(state);
+}
+
+void MainWindow::syncCharsetMetadataControls(const State* state)
+{
+    if (_comboBoxCharMaterial == nullptr) {
+        return;
+    }
+
+    if (state == nullptr) {
+        rebuildCharsetMaterialPaletteCombo(nullptr);
+        return;
+    }
+    if (_comboBoxCharMaterial->count() != vchar64::MaterialPalette::kMaterialCount) {
+        rebuildCharsetMaterialPaletteCombo(state);
+        return;
+    }
+
+    const QSignalBlocker blocker(_comboBoxCharMaterial);
+    _comboBoxCharMaterial->setEnabled(true);
+    const vchar64::MaterialPalette& material_palette = state->materialPalette();
     const uint8_t material_id = state->getCharMaterial(state->getCharIndex());
     _comboBoxCharMaterial->setCurrentIndex(static_cast<int>(material_id & 0x0FU));
     const QString material_name = material_palette.nameForId(material_id);
@@ -3593,6 +3651,7 @@ void MainWindow::setupMapWorkspace()
     workspace_layout->setSpacing(0);
 
     _documentTabBar = new QTabBar(_mapWorkspaceWidget);
+    _documentTabBar->setObjectName(QStringLiteral("documentTabBar"));
     _documentTabBar->setDocumentMode(true);
     _documentTabBar->setTabsClosable(true);
     _documentTabBar->setMovable(true);
@@ -4342,6 +4401,15 @@ void MainWindow::updateMapActions()
     updateRoomActions();
 }
 
+int MainWindow::resolveCurrentRoomIndex(const State* state) const
+{
+    if (state == nullptr || !state->roomGrid().enabled) {
+        return -1;
+    }
+    const int active_room = state->activeRoomIndex();
+    return (active_room >= 0) ? active_room : _ui->mapWidget->currentRoomIndex();
+}
+
 void MainWindow::updateRoomActions()
 {
     if (_menuRoom == nullptr) {
@@ -4351,10 +4419,7 @@ void MainWindow::updateRoomActions()
     const bool has_state = (state != nullptr);
     const bool grid_enabled = has_state && state->roomGrid().enabled;
     const int room_count = grid_enabled ? state->roomCountForMap() : 0;
-    const int active_room = grid_enabled ? state->activeRoomIndex() : -1;
-    const int current_room = (active_room >= 0)
-        ? active_room
-        : (grid_enabled ? _ui->mapWidget->currentRoomIndex() : -1);
+    const int current_room = resolveCurrentRoomIndex(state);
     const bool has_current_room = (current_room >= 0);
     const bool has_multiple_rooms = (room_count > 1);
     const bool current_room_has_override = has_current_room
@@ -4761,7 +4826,7 @@ void MainWindow::editRoomColors(int room_index)
     }
     int resolved_room = room_index;
     if (resolved_room < 0) {
-        resolved_room = _ui->mapWidget->currentRoomIndex();
+        resolved_room = resolveCurrentRoomIndex(target_state.data());
     }
     MapPropertiesDialog dialog(target_state.data(), this, resolved_room);
     dialog.exec();
@@ -4774,7 +4839,7 @@ void MainWindow::selectCurrentRoom()
     if (state == nullptr || !state->roomGrid().enabled) {
         return;
     }
-    const int room_index = _ui->mapWidget->currentRoomIndex();
+    const int room_index = resolveCurrentRoomIndex(state);
     if (room_index < 0) {
         return;
     }
@@ -4798,7 +4863,7 @@ void MainWindow::promptGoToRoom()
     if (room_count <= 0) {
         return;
     }
-    const int current_room = std::clamp(_ui->mapWidget->currentRoomIndex(), 0, room_count - 1);
+    const int current_room = std::clamp(resolveCurrentRoomIndex(target_state.data()), 0, room_count - 1);
     int chosen_index = -1;
     if (room_count > kMaxEnumeratedRoomComboItems) {
         bool accepted = false;
@@ -4874,9 +4939,7 @@ void MainWindow::copyCurrentRoomColors()
     if (state == nullptr || !state->roomGrid().enabled) {
         return;
     }
-    const int room_index = (state->activeRoomIndex() >= 0)
-        ? state->activeRoomIndex()
-        : _ui->mapWidget->currentRoomIndex();
+    const int room_index = resolveCurrentRoomIndex(state);
     if (room_index < 0) {
         return;
     }
@@ -4896,9 +4959,7 @@ void MainWindow::pasteCurrentRoomColors()
     if (state == nullptr || !state->roomGrid().enabled || !_copiedRoomColors.has_value()) {
         return;
     }
-    const int room_index = (state->activeRoomIndex() >= 0)
-        ? state->activeRoomIndex()
-        : _ui->mapWidget->currentRoomIndex();
+    const int room_index = resolveCurrentRoomIndex(state);
     if (room_index < 0) {
         return;
     }
@@ -4913,9 +4974,7 @@ void MainWindow::resetCurrentRoomColors()
     if (state == nullptr || !state->roomGrid().enabled) {
         return;
     }
-    const int room_index = (state->activeRoomIndex() >= 0)
-        ? state->activeRoomIndex()
-        : _ui->mapWidget->currentRoomIndex();
+    const int room_index = resolveCurrentRoomIndex(state);
     if (room_index < 0 || state->roomColorOverride(-1, room_index) == nullptr) {
         return;
     }
@@ -5192,6 +5251,12 @@ void MainWindow::updateTileTransformActions(const State* state)
         SetActionTips(_ui->actionShiftRight, tr("Shift one bit to the right"));
         SetActionTips(_ui->actionShiftUp, tr("Shift Character Up"));
         SetActionTips(_ui->actionShiftDown, tr("Shift Character Down"));
+        if (_actionReflectH != nullptr) {
+            SetActionTips(_actionReflectH, tr("Reflect tile horizontally across vertical axis"));
+        }
+        if (_actionReflectV != nullptr) {
+            SetActionTips(_actionReflectV, tr("Reflect tile vertically across horizontal axis"));
+        }
     } else {
         for (QAction* action : spatial_actions) {
             if (action != nullptr) {
@@ -6010,18 +6075,25 @@ State::CopyRange MainWindow::copySelectionToClipboard(const State* state)
     const ClipboardPayload payload = ClipboardCodec::fromStateSelection(*state, copy_range);
     const QByteArray encoded = ClipboardCodec::serialize(payload);
 
+    if (copy_range.type == State::CopyRange::MAP) {
+        const int source_bank = state->effectiveBankForCell(_ui->mapWidget->getCursorCoord());
+        _lastCopiedMapSourceState = state;
+        _lastCopiedMapBank = source_bank;
+        _lastCopiedMapBankName = state->bankName(source_bank);
+        _lastCopiedMapPayload = encoded;
+    } else {
+        _lastCopiedMapSourceState.clear();
+        _lastCopiedMapBank = -1;
+        _lastCopiedMapBankName.clear();
+        _lastCopiedMapPayload.clear();
+    }
+
     auto* mime_data = new QMimeData();
     mime_data->setData(QString::fromLatin1(ClipboardCodec::kMimeType), encoded);
     if (QClipboard* const clipboard = QApplication::clipboard()) {
         clipboard->setMimeData(mime_data);
     } else {
         delete mime_data;
-    }
-
-    if (copy_range.type == State::CopyRange::MAP) {
-        _lastCopiedMapBank = state->effectiveBankForCell(_ui->mapWidget->getCursorCoord());
-    } else {
-        _lastCopiedMapBank = -1;
     }
 
     onClipboardDataChanged();
@@ -6126,10 +6198,16 @@ void MainWindow::pasteFromClipboard(bool tile_refs_only)
         }
         const int target_bank = state->effectiveBankForCell(_ui->mapWidget->getCursorCoord());
         state->paste(_ui->mapWidget->getCursorPos(), payload);
-        if (state->bankCount() > 1 && _lastCopiedMapBank >= 0 && target_bank != _lastCopiedMapBank) {
+        if (state->bankCount() > 1
+            && _lastCopiedMapSourceState == state
+            && _lastCopiedMapBank >= 0
+            && target_bank != _lastCopiedMapBank) {
+            const QString source_bank_name = (_lastCopiedMapBank < state->bankCount())
+                ? state->bankName(_lastCopiedMapBank)
+                : _lastCopiedMapBankName;
             showMessageOnStatusBar(
                 tr("Pasted raw tile indices from %1 into %2")
-                    .arg(state->bankName(_lastCopiedMapBank), state->bankName(target_bank)));
+                    .arg(source_bank_name, state->bankName(target_bank)));
         }
         return;
     }

@@ -425,10 +425,12 @@ void TilesetWidget::onMulticolorModeToggled(bool state)
 void TilesetWidget::onColorPropertiesUpdated(int pen)
 {
     const State* const state = _activeState.data();
-    // In `One Per Char (Def)` mode, per-char pen edits already emit `charColorUpdated()`
-    // for targeted `markTilesDirtyForChars()` invalidation; skip full atlas thrashing.
+    // In `One Per Tile` and `One Per Char (Def)` modes, actual color edits emit
+    // targeted `tileColorUpdated()` / `charColorUpdated()` signals; skip full
+    // atlas thrashing when tile/char selection refreshes the Color Dock.
     if (state != nullptr
-        && state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF
+        && (state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_TILE
+            || state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF)
         && (pen == State::PEN_FOREGROUND
             || (state->isBitmapMode()
                 && (pen == State::PEN_MULTICOLOR1 || pen == State::PEN_MULTICOLOR2)))) {
@@ -437,6 +439,16 @@ void TilesetWidget::onColorPropertiesUpdated(int pen)
     }
 
     _atlasCache.markAllDirty();
+    update();
+}
+
+void TilesetWidget::onTileColorUpdated(int tile_index)
+{
+    if (tile_index < 0) {
+        _atlasCache.markAllDirty();
+    } else {
+        _atlasCache.markTileDirty(tile_index);
+    }
     update();
 }
 

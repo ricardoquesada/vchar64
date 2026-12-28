@@ -1475,6 +1475,7 @@ void AnimationEditorDialog::onMoveFrameLeft()
     }
     std::swap(animation.frames[static_cast<size_t>(frame_row - 1)], animation.frames[static_cast<size_t>(frame_row)]);
     refreshFramesList(frame_row - 1);
+    updateTileAnimLoopSummary(anim_row);
     updatePreviewPixmap();
 }
 
@@ -1492,6 +1493,7 @@ void AnimationEditorDialog::onMoveFrameRight()
     }
     std::swap(animation.frames[static_cast<size_t>(frame_row)], animation.frames[static_cast<size_t>(frame_row + 1)]);
     refreshFramesList(frame_row + 1);
+    updateTileAnimLoopSummary(anim_row);
     updatePreviewPixmap();
 }
 
@@ -2009,6 +2011,23 @@ void AnimationEditorDialog::ensureActiveCharVisible()
     }
     const QPoint center = _charPicker->cellCenter(static_cast<int>(_animSet.charCycles[static_cast<size_t>(row)].charIndex));
     _charPickerScroll->ensureVisible(center.x(), center.y(), 24, 48);
+}
+
+void AnimationEditorDialog::updateTileAnimLoopSummary(int anim_row)
+{
+    if (anim_row < 0 || static_cast<size_t>(anim_row) >= _animSet.tileAnimations.size()) {
+        return;
+    }
+    const vchar64::TileAnimation& animation = _animSet.tileAnimations[static_cast<size_t>(anim_row)];
+    const uint64_t loop_frames = ComputeTileAnimLoopFrames(animation);
+    const QString duration_text = FormatFramesDuration(loop_frames, _animSet.videoStandard);
+    _tileAnimLoopLabel->setText(loop_frames > 0ULL ? duration_text : tr("Empty"));
+    if (QListWidgetItem* const item = _tileAnimList->item(anim_row)) {
+        const QString display_name = animation.name.trimmed();
+        item->setText(tr("#%1 %2 (%3)")
+                .arg(animation.sourceTile)
+                .arg(display_name.isEmpty() ? tr("<unnamed>") : display_name, duration_text));
+    }
 }
 
 void AnimationEditorDialog::updatePreviewPixmap()

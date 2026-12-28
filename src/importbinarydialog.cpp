@@ -67,6 +67,10 @@ constexpr qint64 kMaxBinaryMapBytes = static_cast<qint64>(40) * static_cast<qint
         return false;
     }
     out_data = file.read(max_bytes);
+    if (file.error() != QFileDevice::NoError) {
+        out_data.clear();
+        return false;
+    }
     return true;
 }
 
@@ -191,10 +195,18 @@ void ImportBinaryDialog::onImport()
         QMessageBox::critical(this, tr("Error"), tr("Could not open charset file."));
         return;
     }
+    if (charset_data.isEmpty()) {
+        QMessageBox::critical(this, tr("Error"), tr("Charset file is empty."));
+        return;
+    }
 
     QByteArray map_data;
     if (!ReadBoundedBinaryFile(map_path, kMaxBinaryMapBytes, map_data)) {
         QMessageBox::critical(this, tr("Error"), tr("Could not open map file."));
+        return;
+    }
+    if (map_data.isEmpty()) {
+        QMessageBox::critical(this, tr("Error"), tr("Map file is empty."));
         return;
     }
 

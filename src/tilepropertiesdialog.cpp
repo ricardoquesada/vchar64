@@ -22,8 +22,10 @@ limitations under the License.
 
 #include <QComboBox>
 #include <QDialog>
+#include <QDialogButtonBox>
 #include <QLabel>
 #include <QLatin1Char>
+#include <QPushButton>
 #include <QSignalBlocker>
 #include <QSize>
 #include <QSpinBox>
@@ -96,7 +98,9 @@ TilePropertiesDialog::TilePropertiesDialog(State* state, QWidget* parent)
     ui->spinBoxSizeX->setMaximum(State::MAX_TILE_WIDTH);
     ui->spinBoxSizeY->setMaximum(State::MAX_TILE_HEIGHT);
 
-    const State::TileProperties properties = _state->getTileProperties();
+    const State::TileProperties properties = (_state != nullptr)
+        ? _state->getTileProperties()
+        : State::TileProperties { };
     _lastLayoutMode = properties.layoutMode;
     const int mode_index = ui->comboBoxLayoutMode->findData(QVariant(static_cast<int>(properties.layoutMode)));
     if (mode_index >= 0) {
@@ -108,9 +112,13 @@ TilePropertiesDialog::TilePropertiesDialog(State* state, QWidget* parent)
     ui->spinBoxInterleaved->setValue(properties.interleaved);
 
     const int max_allowed_tiles = (_state != nullptr) ? _state->maxAllowedTiles() : State::kMaxArbitraryTiles;
+    const int initial_tile_count = (_state != nullptr) ? _state->maxTiles() : 1;
     ui->spinBoxTileCount->setMinimum(1);
     ui->spinBoxTileCount->setMaximum(max_allowed_tiles);
-    ui->spinBoxTileCount->setValue(std::clamp(_state->maxTiles(), 1, max_allowed_tiles));
+    ui->spinBoxTileCount->setValue(std::clamp(initial_tile_count, 1, max_allowed_tiles));
+    if (QPushButton* const ok_button = ui->buttonBox->button(QDialogButtonBox::Ok)) {
+        ok_button->setEnabled(!_state.isNull());
+    }
 
     updateModeControls();
 

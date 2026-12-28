@@ -761,10 +761,12 @@ void MapWidget::onColorPropertiesUpdated(int pen)
         update();
         return;
     }
-    // In `One Per Char (Def)` mode, per-char pen edits already emit `charColorUpdated()`
-    // for targeted `markTilesDirtyForChars()` invalidation; skip full atlas thrashing.
+    // In `One Per Tile` and `One Per Char (Def)` modes, actual color edits emit
+    // targeted `tileColorUpdated()` / `charColorUpdated()` signals; skip full
+    // atlas thrashing when tile/char selection refreshes the Color Dock.
     if (state != nullptr
-        && state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF
+        && (state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_TILE
+            || state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF)
         && (pen == State::PEN_FOREGROUND
             || (state->isBitmapMode()
                 && (pen == State::PEN_MULTICOLOR1 || pen == State::PEN_MULTICOLOR2)))) {
@@ -773,6 +775,17 @@ void MapWidget::onColorPropertiesUpdated(int pen)
     }
 
     _atlasCache.markAllDirty();
+    _minimapDirty = true;
+    update();
+}
+
+void MapWidget::onTileColorUpdated(int tile_index)
+{
+    if (tile_index < 0) {
+        _atlasCache.markAllDirty();
+    } else {
+        _atlasCache.markTileDirty(tile_index);
+    }
     _minimapDirty = true;
     update();
 }
@@ -1038,6 +1051,11 @@ void MapWidget::paintEvent(QPaintEvent* event)
         background_color.rgba(),
     };
 
+    const bool has_char_cycles = _animationPlaying
+        && !state->animationSet().charCycles.empty()
+        && !use_zoomed_out_sampler;
+    bool composited_char_cycles_in_crt = false;
+
     if (use_crt_path
         && vchar64::ui::EnsureCanvasScratchBuffer(
             _crtScratchBuffer,
@@ -1045,6 +1063,24 @@ void MapWidget::paintEvent(QPaintEvent* event)
             crt_region_height,
             QImage::Format_ARGB32)) {
         vchar64::ui::RenderTileGridToBuffer(grid_params, _crtScratchBuffer);
+        if (has_char_cycles) {
+            QPainter crt_painter(&_crtScratchBuffer);
+            crt_painter.translate(
+                -static_cast<qreal>(start_col * tile_pixel_width),
+                -static_cast<qreal>(start_row * tile_pixel_height));
+            paintCycledCharsetOverlay(
+                crt_painter,
+                *state,
+                start_col,
+                end_col,
+                start_row,
+                end_row,
+                tile_width,
+                tile_height,
+                animated_tile_luts_by_bank);
+            crt_painter.end();
+            composited_char_cycles_in_crt = true;
+        }
         vchar64::ApplyCrtPalEffectInPlace(_crtScratchBuffer);
         const qreal dest_left = static_cast<qreal>(start_col * tile_pixel_width);
         const qreal dest_top = static_cast<qreal>(start_row * tile_pixel_height);
@@ -1069,7 +1105,7 @@ void MapWidget::paintEvent(QPaintEvent* event)
         vchar64::ui::PaintTileGridNonCrt(painter, grid_params, scratch_buffers);
     }
 
-    if (_animationPlaying && !state->animationSet().charCycles.empty() && !use_zoomed_out_sampler) {
+    if (has_char_cycles && !composited_char_cycles_in_crt) {
         paintCycledCharsetOverlay(
             painter,
             *state,
@@ -1621,26 +1657,7 @@ void MapWidget::mousePressEvent(QMouseEvent* event)
         _commandMergeable = paintTerrainAt(*state, cell, /*erase=*/false, /*mergeable=*/false);
     } else if (event->button() == Qt::LeftButton && _mode == FILL_MODE) {
         _cursorPos = cell;
-        if (_activeStamp.isMultiTile()) {
-            const uint16_t target_tile = static_cast<uint16_t>(state->getTileIndexFromMap(cell));
-            const uint16_t sentinel = static_cast<uint16_t>((target_tile == 0U) ? 1U : 0U);
-            const State::FloodFillPlan plan = state->collectFloodFillRegion(cell, target_tile, sentinel);
-            if (!plan.coords.empty()) {
-                std::vector<State::MapCellEdit> edits;
-                edits.reserve(plan.coords.size());
-                for (const QPoint& fill_cell : plan.coords) {
-                    edits.push_back(makeStampCellEdit(
-                        *state,
-                        fill_cell,
-                        fill_cell.x() - cell.x(),
-                        fill_cell.y() - cell.y(),
-                        _randomStampMode));
-                }
-                state->mapPaintCells(edits, false, tr("Stamp Flood Fill"));
-            }
-        } else {
-            state->mapFill(cell, state->getTileIndex());
-        }
+        floodFillAt(*state, cell);
     }
 }
 
@@ -2072,7 +2089,7 @@ void MapWidget::keyPressEvent(QKeyEvent* event)
             paintStampAt(*state, _cursorPos, false);
         }
     } else if (_mode == FILL_MODE && space_pressed) {
-        state->mapFill(_cursorPos, state->getTileIndex());
+        floodFillAt(*state, _cursorPos);
     }
 }
 
@@ -2091,7 +2108,9 @@ void MapWidget::keyReleaseEvent(QKeyEvent* event)
             _cursorPos = QPoint(
                 std::clamp(_cursorPos.x(), 0, std::max(0, _mapSize.width() - 1)),
                 std::clamp(_cursorPos.y(), 0, std::max(0, _mapSize.height() - 1)));
+            syncActiveRoomFromCursor();
             ensureContentVisible(cellContentRect(_cursorPos));
+            update();
         }
         _altValue = -1;
     }
@@ -2499,6 +2518,31 @@ void MapWidget::paintStampAt(State& state, const QPoint& origin, bool mergeable)
         mergeable,
         _randomStampMode ? tr("Paint Random Tile") : tr("Paint Tile Stamp"));
     _lastPaintAnchor = origin;
+}
+
+void MapWidget::floodFillAt(State& state, const QPoint& cell)
+{
+    if (_activeStamp.isMultiTile()) {
+        const uint16_t target_tile = static_cast<uint16_t>(state.getTileIndexFromMap(cell));
+        const uint16_t sentinel = static_cast<uint16_t>((target_tile == 0U) ? 1U : 0U);
+        const State::FloodFillPlan plan = state.collectFloodFillRegion(cell, target_tile, sentinel);
+        if (!plan.coords.empty()) {
+            std::vector<State::MapCellEdit> edits;
+            edits.reserve(plan.coords.size());
+            for (const QPoint& fill_cell : plan.coords) {
+                edits.push_back(makeStampCellEdit(
+                    state,
+                    fill_cell,
+                    fill_cell.x() - cell.x(),
+                    fill_cell.y() - cell.y(),
+                    _randomStampMode));
+            }
+            state.mapPaintCells(edits, false, tr("Stamp Flood Fill"));
+        }
+        return;
+    }
+
+    state.mapFill(cell, state.getTileIndex());
 }
 
 bool MapWidget::paintTerrainAt(State& state, const QPoint& cell, bool erase, bool mergeable)

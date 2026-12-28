@@ -56,6 +56,7 @@ ExternalCommandOutputDialog::ExternalCommandOutputDialog(
     QWidget* parent)
     : QDialog(parent)
     , _commandLabel(command_label)
+    , _expandedCommand(expanded_command)
 {
     setAttribute(Qt::WA_DeleteOnClose, true);
     setWindowTitle(QCoreApplication::translate("MainWindow", "%1 (Running...)").arg(_commandLabel));
@@ -156,27 +157,15 @@ ExternalCommandOutputDialog::ExternalCommandOutputDialog(
     });
     connect(_closeButton, &QPushButton::clicked, this, &QWidget::close);
 
-#ifdef Q_OS_WIN
-    _process->setProgram(QStringLiteral("cmd.exe"));
-    _process->setNativeArguments(ExternalCommand::buildWindowsCmdNativeArguments(expanded_command));
-    _process->start();
-#else
-    // Place the shell in its own process group so Terminate / close stops
-    // the entire child tree (e.g., `make` and `x64sc`), not just `/bin/sh`.
-    _process->setChildProcessModifier([]() {
-        static_cast<void>(::setpgid(0, 0));
-    });
-    _process->start(QStringLiteral("/bin/sh"), { QStringLiteral("-c"), expanded_command });
-#endif
-    const qint64 started_pid = _process->processId();
-    if (started_pid > 0) {
-        _processGroupId = started_pid;
-    }
+    // Defer process launch to the next event-loop tick so callers can connect
+    // `statusSummaryChanged` before immediate `FailedToStart` errors fire.
+    QTimer::singleShot(0, this, &ExternalCommandOutputDialog::startProcess);
 }
 
 ExternalCommandOutputDialog::~ExternalCommandOutputDialog()
 {
-    stopRunningProcess();
+    _closing = true;
+    static_cast<void>(stopRunningProcess());
 }
 
 void ExternalCommandOutputDialog::reject()
@@ -186,8 +175,36 @@ void ExternalCommandOutputDialog::reject()
 
 void ExternalCommandOutputDialog::closeEvent(QCloseEvent* event)
 {
-    stopRunningProcess();
+    _closing = true;
+    if (stopRunningProcess()) {
+        emit statusSummaryChanged(
+            QCoreApplication::translate("MainWindow", "%1 terminated").arg(_commandLabel));
+    }
     QDialog::closeEvent(event);
+}
+
+void ExternalCommandOutputDialog::startProcess()
+{
+    if (_closing || _process == nullptr || _process->state() != QProcess::NotRunning) {
+        return;
+    }
+
+#ifdef Q_OS_WIN
+    _process->setProgram(QStringLiteral("cmd.exe"));
+    _process->setNativeArguments(ExternalCommand::buildWindowsCmdNativeArguments(_expandedCommand));
+    _process->start();
+#else
+    // Place the shell in its own process group so Terminate / close stops
+    // the entire child tree (e.g., `make` and `x64sc`), not just `/bin/sh`.
+    _process->setChildProcessModifier([]() {
+        static_cast<void>(::setpgid(0, 0));
+    });
+    _process->start(QStringLiteral("/bin/sh"), { QStringLiteral("-c"), _expandedCommand });
+#endif
+    const qint64 started_pid = _process->processId();
+    if (started_pid > 0) {
+        _processGroupId = started_pid;
+    }
 }
 
 void ExternalCommandOutputDialog::appendOutput(const QString& chunk)
@@ -253,11 +270,11 @@ void ExternalCommandOutputDialog::terminateProcessTree(bool force_kill)
 #endif
 }
 
-void ExternalCommandOutputDialog::stopRunningProcess()
+bool ExternalCommandOutputDialog::stopRunningProcess()
 {
     if (!isProcessTreeAlive()) {
         _processGroupId = 0;
-        return;
+        return false;
     }
     _terminatedByUser = true;
     // Disconnect before synchronous shutdown so waitForFinished() cannot
@@ -288,4 +305,5 @@ void ExternalCommandOutputDialog::stopRunningProcess()
     }
 #endif
     _processGroupId = 0;
+    return true;
 }
