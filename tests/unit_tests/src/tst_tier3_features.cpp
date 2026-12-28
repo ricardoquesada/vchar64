@@ -213,6 +213,12 @@ void TestTier3Features::testHardwareProfilesAndPalettes()
     vchar64::HardwarePlatform decoded = vchar64::HardwarePlatform::kC64VicII;
     QVERIFY(vchar64::DeserializeHardwareProfileChunk(chunk, &decoded));
     QCOMPARE(decoded, vchar64::HardwarePlatform::kC16Plus4Ted);
+
+    // [106] Reject truncated (< 2 bytes) and trailing-byte (> 2 bytes) payloads.
+    QByteArray with_trailing = chunk;
+    with_trailing.append('\x00');
+    QVERIFY(!vchar64::DeserializeHardwareProfileChunk(with_trailing, &decoded));
+    QVERIFY(!vchar64::DeserializeHardwareProfileChunk(chunk.left(1), &decoded));
 }
 
 void TestTier3Features::testExpandedKeyMapsAndKmpFormat()

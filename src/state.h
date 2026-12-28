@@ -421,16 +421,16 @@ public:
         EXPORT_FEATURE_ENTITIES = 1 << 11,
 
         EXPORT_FEATURE_ALL = (EXPORT_FEATURE_CHARSET | EXPORT_FEATURE_MAP | EXPORT_FEATURE_COLORS),
-        // User-selectable export sections (0x07E7).
-        EXPORT_FEATURE_SELECTABLE_MASK = (EXPORT_FEATURE_ALL | EXPORT_FEATURE_CHAR_COLORS | EXPORT_FEATURE_TILES | EXPORT_FEATURE_SCREEN_COLORS | EXPORT_FEATURE_KERNING | EXPORT_FEATURE_CHAR_MATERIALS | EXPORT_FEATURE_TILE_TAGS),
+        // User-selectable export sections (0x0FE7).
+        EXPORT_FEATURE_SELECTABLE_MASK = (EXPORT_FEATURE_ALL | EXPORT_FEATURE_CHAR_COLORS | EXPORT_FEATURE_TILES | EXPORT_FEATURE_SCREEN_COLORS | EXPORT_FEATURE_KERNING | EXPORT_FEATURE_CHAR_MATERIALS | EXPORT_FEATURE_TILE_TAGS | EXPORT_FEATURE_ENTITIES),
         // Legacy v4 export-feature mask.
         EXPORT_FEATURE_V4_VALID_MASK = (EXPORT_FEATURE_ALL | EXPORT_FEATURE_ECM_FULL_CHARSET),
         // v5 export-feature mask (0x7F).
         EXPORT_FEATURE_V5_VALID_MASK = (EXPORT_FEATURE_V4_VALID_MASK | EXPORT_FEATURE_CURRENT_MAP_ONLY | EXPORT_FEATURE_CHAR_COLORS | EXPORT_FEATURE_TILES),
         // 8-bit v6 header export-feature mask (0xFF).
         EXPORT_FEATURE_V6_VALID_MASK = (EXPORT_FEATURE_V5_VALID_MASK | EXPORT_FEATURE_SCREEN_COLORS),
-        // Alias for latest valid export-feature mask (0x07FF).
-        EXPORT_FEATURE_VALID_MASK = (EXPORT_FEATURE_V6_VALID_MASK | EXPORT_FEATURE_KERNING | EXPORT_FEATURE_CHAR_MATERIALS | EXPORT_FEATURE_TILE_TAGS)
+        // Alias for latest valid export-feature mask (0x0FFF).
+        EXPORT_FEATURE_VALID_MASK = (EXPORT_FEATURE_V6_VALID_MASK | EXPORT_FEATURE_KERNING | EXPORT_FEATURE_CHAR_MATERIALS | EXPORT_FEATURE_TILE_TAGS | EXPORT_FEATURE_ENTITIES)
     };
 
     // Target file encoding for binary and source-code asset exports.
@@ -1936,6 +1936,9 @@ signals:
     // Emitted when _fontKerning changes via command, tile edit, optimization,
     // or undo/redo.
     void fontKerningUpdated();
+    // Emitted when a tile's per-tile $D800 or Screen RAM color changes
+    // (tileIndex >= 0 for one tile, -1 for bulk).
+    void tileColorUpdated(int tileIndex);
     // Emitted when a character's per-char $D800 or Screen RAM color changes
     // (charIndex >= 0 for one char, -1 for bulk).
     void charColorUpdated(int charIndex);
@@ -2189,6 +2192,18 @@ protected:
     void _setCharMaterial(int charIndex, uint8_t material);
     void _setTileTag(int tileIndex, uint8_t tag);
     void _setTileName(int tileIndex, const QString& name);
+    void _precomputeInactiveBankTileTables(
+        const TileProperties& properties,
+        bool wasArbitrary,
+        std::vector<std::vector<uint16_t>>& outTables,
+        std::vector<int>& outCounts);
+    void _applyInactiveBankTileTables(
+        std::vector<std::vector<uint16_t>>& tables,
+        const std::vector<int>& counts);
+    void _clampBankScopedTileMetadata(
+        bool geometryOrLayoutChanged,
+        bool* outTerrainSetsChanged = nullptr,
+        bool* outAnimationsChanged = nullptr);
     void _setTileProperties(const TileProperties& properties);
     void _setExportProperties(const ExportProperties& properties);
     void _setFontKerning(const vchar64::FontKerningTable& kerning);

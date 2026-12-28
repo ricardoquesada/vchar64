@@ -752,6 +752,172 @@ void TestTier2Features::testHeadlessCliEndToEnd()
         QVERIFY(process.waitForFinished(10000));
         QCOMPARE(process.exitCode(), 2);
     }
+
+    // 7. [092] Plain-text `info`, multi-bank JSON `info`, `--format c`, `--map-width 16`,
+    //    `--current-map`, directory `--out`, non-`.vchar64proj` input, and invalid/missing exits.
+    {
+        State multi_state;
+        multi_state.setMapSize(QSize(8, 4));
+        multi_state.mapPaint(QPoint(0, 0), 3, false);
+        multi_state.addImportedMap(
+            QSize(6, 5),
+            State::MapBuffer(30U, uint16_t { 7U }),
+            { },
+            { },
+            QStringLiteral("Dungeon"));
+        multi_state.addCharsetBank(QStringLiteral("DungeonBank"), -1, nullptr, 0, -1);
+        multi_state.setMapBankIndex(1, 1);
+        const QString multi_path = temp_dir.filePath(QStringLiteral("multibank.vchar64proj"));
+        QVERIFY(multi_state.saveProject(multi_path).isOk());
+
+        // Plain-text info.
+        {
+            QProcess process;
+            process.start(cli_path, { QStringLiteral("info"), multi_path });
+            QVERIFY(process.waitForFinished(10000));
+            QCOMPARE(process.exitCode(), 0);
+            const QString stdout_text = QString::fromUtf8(process.readAllStandardOutput());
+            QVERIFY(stdout_text.contains(QStringLiteral("Project:")));
+            QVERIFY(stdout_text.contains(QStringLiteral("Banks:   2")));
+            QVERIFY(stdout_text.contains(QStringLiteral("DungeonBank")));
+            QVERIFY(stdout_text.contains(QStringLiteral("Dungeon")));
+        }
+
+        // Multi-bank JSON info.
+        {
+            QProcess process;
+            process.start(cli_path, { QStringLiteral("info"), multi_path, QStringLiteral("--json") });
+            QVERIFY(process.waitForFinished(10000));
+            QCOMPARE(process.exitCode(), 0);
+            const QJsonObject root = QJsonDocument::fromJson(process.readAllStandardOutput()).object();
+            QCOMPARE(root.value(QStringLiteral("mapCount")).toInt(), 2);
+            const QJsonArray banks = root.value(QStringLiteral("banks")).toArray();
+            QCOMPARE(banks.size(), 2);
+            QCOMPARE(banks[1].toObject().value(QStringLiteral("name")).toString(), QStringLiteral("DungeonBank"));
+            const QJsonArray maps = root.value(QStringLiteral("maps")).toArray();
+            QCOMPARE(maps.size(), 2);
+            QCOMPARE(maps[1].toObject().value(QStringLiteral("bank")).toInt(), 1);
+        }
+
+        // `--format c --bundle --sections charset,map`.
+        {
+            const QString c_out = temp_dir.filePath(QStringLiteral("bundle_out.c"));
+            QProcess process;
+            process.start(
+                cli_path,
+                {
+                    QStringLiteral("export"),
+                    multi_path,
+                    QStringLiteral("-o"),
+                    c_out,
+                    QStringLiteral("--format"),
+                    QStringLiteral("c"),
+                    QStringLiteral("--bundle"),
+                    QStringLiteral("--sections"),
+                    QStringLiteral("charset,map"),
+                });
+            QVERIFY(process.waitForFinished(10000));
+            QCOMPARE(process.exitCode(), 0);
+            const QString c_text = QString::fromUtf8(ReadWholeFile(c_out));
+            QVERIFY(c_text.contains(QStringLiteral("uint8_t")));
+            QVERIFY(c_text.contains(QStringLiteral("charset")));
+        }
+
+        // `--map-width 16 --current-map 1` exports only Map 1 (6x5 = 30 cells * 2 bytes = 60 bytes).
+        {
+            const QString w16_base = temp_dir.filePath(QStringLiteral("only_map1.bin"));
+            QProcess process;
+            process.start(
+                cli_path,
+                {
+                    QStringLiteral("export"),
+                    multi_path,
+                    QStringLiteral("-o"),
+                    w16_base,
+                    QStringLiteral("--format"),
+                    QStringLiteral("raw"),
+                    QStringLiteral("--map-width"),
+                    QStringLiteral("16"),
+                    QStringLiteral("--current-map"),
+                    QStringLiteral("1"),
+                    QStringLiteral("--sections"),
+                    QStringLiteral("map"),
+                });
+            QVERIFY(process.waitForFinished(10000));
+            QCOMPARE(process.exitCode(), 0);
+            const QByteArray map1_bytes = ReadWholeFile(temp_dir.filePath(QStringLiteral("only_map1-map.bin")));
+            QCOMPARE(map1_bytes.size(), 60);
+            QCOMPARE(static_cast<uint8_t>(map1_bytes[0]), uint8_t { 7U });
+            QCOMPARE(static_cast<uint8_t>(map1_bytes[1]), uint8_t { 0U });
+            QVERIFY(!QFile::exists(temp_dir.filePath(QStringLiteral("only_map1-map_0.bin"))));
+        }
+
+        // Directory `--out` path creates `<dir>/<project_basename>-charset_b{0,1}.bin` on multi-bank projects.
+        {
+            const QString dir_out = temp_dir.filePath(QStringLiteral("cli_out_dir/"));
+            QProcess process;
+            process.start(
+                cli_path,
+                {
+                    QStringLiteral("export"),
+                    multi_path,
+                    QStringLiteral("-o"),
+                    dir_out,
+                    QStringLiteral("--format"),
+                    QStringLiteral("raw"),
+                    QStringLiteral("--sections"),
+                    QStringLiteral("charset"),
+                });
+            QVERIFY(process.waitForFinished(10000));
+            QCOMPARE(process.exitCode(), 0);
+            const QByteArray b0_bytes = ReadWholeFile(dir_out + QStringLiteral("multibank-charset_b0.bin"));
+            const QByteArray b1_bytes = ReadWholeFile(dir_out + QStringLiteral("multibank-charset_b1.bin"));
+            QCOMPARE(b0_bytes.size(), State::CHAR_BUFFER_SIZE);
+            QCOMPARE(b1_bytes.size(), State::CHAR_BUFFER_SIZE);
+        }
+
+        // Non-`.vchar64proj` raw `.prg` charset input loads via `vchar64-cli info --json`.
+        {
+            const QString raw_prg = temp_dir.filePath(QStringLiteral("font_dump.prg"));
+            QFile prg_file(raw_prg);
+            QVERIFY(prg_file.open(QIODevice::WriteOnly));
+            QByteArray prg_payload(2 + State::CHAR_BUFFER_SIZE, '\x00');
+            prg_payload[0] = '\x00';
+            prg_payload[1] = '\x38';
+            prg_payload[2] = '\xAA';
+            QCOMPARE(prg_file.write(prg_payload), prg_payload.size());
+            prg_file.close();
+
+            QProcess process;
+            process.start(cli_path, { QStringLiteral("info"), raw_prg, QStringLiteral("--json") });
+            QVERIFY(process.waitForFinished(10000));
+            QCOMPARE(process.exitCode(), 0);
+            const QJsonObject root = QJsonDocument::fromJson(process.readAllStandardOutput()).object();
+            QCOMPARE(root.value(QStringLiteral("chars")).toInt(), 256);
+        }
+
+        // Missing file -> exit 1; invalid command/flags -> exit 2.
+        {
+            QProcess missing_proc;
+            missing_proc.start(cli_path, { QStringLiteral("info"), temp_dir.filePath(QStringLiteral("missing.vchar64proj")) });
+            QVERIFY(missing_proc.waitForFinished(10000));
+            QCOMPARE(missing_proc.exitCode(), 1);
+
+            const std::array<QStringList, 5> bad_invocations {
+                QStringList { QStringLiteral("bogus"), multi_path },
+                QStringList { QStringLiteral("export"), multi_path, QStringLiteral("-o"), temp_dir.filePath(QStringLiteral("x.bin")), QStringLiteral("--format"), QStringLiteral("bogus") },
+                QStringList { QStringLiteral("export"), multi_path, QStringLiteral("-o"), temp_dir.filePath(QStringLiteral("x.bin")), QStringLiteral("--map-width"), QStringLiteral("32") },
+                QStringList { QStringLiteral("export"), multi_path, QStringLiteral("-o"), temp_dir.filePath(QStringLiteral("x.bin")), QStringLiteral("--current-map"), QStringLiteral("99") },
+                QStringList { QStringLiteral("export"), multi_path, QStringLiteral("-o"), temp_dir.filePath(QStringLiteral("x.bin")), QStringLiteral("--format"), QStringLiteral("raw"), QStringLiteral("--bundle") },
+            };
+            for (const QStringList& args : bad_invocations) {
+                QProcess bad_proc;
+                bad_proc.start(cli_path, args);
+                QVERIFY(bad_proc.waitForFinished(10000));
+                QCOMPARE(bad_proc.exitCode(), 2);
+            }
+        }
+    }
 }
 
 void TestTier2Features::testHeadlessCliSectionsAllEcmFullAndBundleFailClosed()

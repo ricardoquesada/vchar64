@@ -274,7 +274,7 @@ QByteArray SerializeHardwareProfileChunk(HardwarePlatform platform)
 
 bool DeserializeHardwareProfileChunk(const QByteArray& payload, HardwarePlatform* out_platform) noexcept
 {
-    if (out_platform == nullptr || payload.size() < 2) {
+    if (out_platform == nullptr || payload.size() != 2) {
         return false;
     }
     const uint8_t version = static_cast<uint8_t>(static_cast<unsigned char>(payload[0]));

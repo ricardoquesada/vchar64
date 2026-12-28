@@ -1757,54 +1757,6 @@ void ApplySortTilesStage(
     }
 }
 
-} // namespace
-
-namespace vchar64 {
-
-std::vector<uint16_t> materializeArbitraryTileTable(
-    const State& state,
-    const State::TileProperties& new_properties)
-{
-    if (new_properties.layoutMode != State::TILE_LAYOUT_ARBITRARY) {
-        return { };
-    }
-
-    const int new_width = new_properties.size.width();
-    const int new_height = new_properties.size.height();
-    if (new_width < 1 || new_height < 1) {
-        return { };
-    }
-
-    const int new_count = std::clamp(new_properties.tileCount, 1, state.maxAllowedTiles());
-    const size_t new_table_size = static_cast<size_t>(new_count)
-        * static_cast<size_t>(new_width)
-        * static_cast<size_t>(new_height);
-    std::vector<uint16_t> new_table(new_table_size, uint16_t { 0U });
-
-    const State::TileProperties old_properties = state.tileProperties();
-    const int copy_tiles = std::min(state.maxTiles(), new_count);
-    const int copy_width = std::min(old_properties.size.width(), new_width);
-    const int copy_height = std::min(old_properties.size.height(), new_height);
-    const int char_limit = state.activeCharCount();
-
-    for (int tile_index = 0; tile_index < copy_tiles; ++tile_index) {
-        for (int sub_y = 0; sub_y < copy_height; ++sub_y) {
-            for (int sub_x = 0; sub_x < copy_width; ++sub_x) {
-                const int char_index = state.getTileCharIndex(tile_index, sub_x, sub_y);
-                if (char_index >= 0 && char_index < char_limit) {
-                    const size_t dest_offset = (static_cast<size_t>(tile_index) * static_cast<size_t>(new_height)
-                                                   + static_cast<size_t>(sub_y))
-                            * static_cast<size_t>(new_width)
-                        + static_cast<size_t>(sub_x);
-                    new_table[dest_offset] = static_cast<uint16_t>(char_index);
-                }
-            }
-        }
-    }
-
-    return new_table;
-}
-
 // Plans single-bank optimization for `bank_index` without mutating `state`.
 // Isolates only map cells, terrain sets, and animations belonging to
 // `bank_index` so cells and assets in other banks are never read or mutated.
@@ -1817,7 +1769,7 @@ struct SingleBankPlanResult {
     std::vector<vchar64::TerrainSet> after_terrain_sets;
     int after_char_index = 0;
     int after_tile_index = 0;
-    AssetOptimizationStats stats;
+    vchar64::AssetOptimizationStats stats;
 };
 
 [[nodiscard]] SingleBankPlanResult PlanSingleBankOptimization(
@@ -1826,7 +1778,7 @@ struct SingleBankPlanResult {
     const std::vector<State::MapBuffer>& current_maps,
     const vchar64::AnimationSet& current_animations,
     const std::vector<vchar64::TerrainSet>& current_terrains,
-    const AssetOptimizationOptions& options)
+    const vchar64::AssetOptimizationOptions& options)
 {
     SingleBankPlanResult out;
     const State::CharacterMode char_mode = state.characterMode();
@@ -1927,8 +1879,8 @@ struct SingleBankPlanResult {
         || options.removeDuplicateTiles
         || options.removeUnusedChars
         || options.removeDuplicateChars
-        || (options.tileSortMode != TileSortMode::kNone
-            && (options.tileSortMode == TileSortMode::kMapUsageDescending
+        || (options.tileSortMode != vchar64::TileSortMode::kNone
+            && (options.tileSortMode == vchar64::TileSortMode::kMapUsageDescending
                 || foreground_mode == State::FOREGROUND_COLOR_PER_TILE));
 
     bool preconverted_formulaic = false;
@@ -1966,7 +1918,7 @@ struct SingleBankPlanResult {
         if (options.removeDuplicateChars) {
             ApplyDuplicateCharsStage(work, is_ecm, foreground_mode, options.keepIndexZero, out.stats);
         }
-        if (options.tileSortMode != TileSortMode::kNone) {
+        if (options.tileSortMode != vchar64::TileSortMode::kNone) {
             ApplySortTilesStage(
                 work,
                 char_mode,
@@ -2063,6 +2015,55 @@ struct SingleBankPlanResult {
     return out;
 }
 
+} // namespace
+
+namespace vchar64 {
+
+std::vector<uint16_t> materializeArbitraryTileTable(
+    const State& state,
+    const State::TileProperties& new_properties)
+{
+    if (new_properties.layoutMode != State::TILE_LAYOUT_ARBITRARY) {
+        return { };
+    }
+
+    const int new_width = new_properties.size.width();
+    const int new_height = new_properties.size.height();
+    if (new_width < 1 || new_width > State::MAX_TILE_WIDTH
+        || new_height < 1 || new_height > State::MAX_TILE_HEIGHT) {
+        return { };
+    }
+
+    const int new_count = std::clamp(new_properties.tileCount, 1, state.maxAllowedTiles());
+    const size_t new_table_size = static_cast<size_t>(new_count)
+        * static_cast<size_t>(new_width)
+        * static_cast<size_t>(new_height);
+    std::vector<uint16_t> new_table(new_table_size, uint16_t { 0U });
+
+    const State::TileProperties old_properties = state.tileProperties();
+    const int copy_tiles = std::min(state.maxTiles(), new_count);
+    const int copy_width = std::min(old_properties.size.width(), new_width);
+    const int copy_height = std::min(old_properties.size.height(), new_height);
+    const int char_limit = state.activeCharCount();
+
+    for (int tile_index = 0; tile_index < copy_tiles; ++tile_index) {
+        for (int sub_y = 0; sub_y < copy_height; ++sub_y) {
+            for (int sub_x = 0; sub_x < copy_width; ++sub_x) {
+                const int char_index = state.getTileCharIndex(tile_index, sub_x, sub_y);
+                if (char_index >= 0 && char_index < char_limit) {
+                    const size_t dest_offset = (static_cast<size_t>(tile_index) * static_cast<size_t>(new_height)
+                                                   + static_cast<size_t>(sub_y))
+                            * static_cast<size_t>(new_width)
+                        + static_cast<size_t>(sub_x);
+                    new_table[dest_offset] = static_cast<uint16_t>(char_index);
+                }
+            }
+        }
+    }
+
+    return new_table;
+}
+
 AssetOptimizationPlan planAssetOptimization(
     const State& state,
     const AssetOptimizationOptions& options)
@@ -2128,6 +2129,8 @@ AssetOptimizationPlan planAssetOptimization(
                         all_banks[static_cast<size_t>(b)]);
                 }
             }
+        }
+        if (final_props.layoutMode == State::TILE_LAYOUT_ARBITRARY) {
             final_props.tileCount = all_banks[static_cast<size_t>(state.activeBankIndex())].tileCount;
         }
 

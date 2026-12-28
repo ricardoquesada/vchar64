@@ -86,6 +86,8 @@ void ActiveDocumentRelay::setActiveState(State* next_state)
     _activeConnections.push_back(
         connect(next_state, &State::fontKerningUpdated, this, &ActiveDocumentRelay::fontKerningUpdated));
     _activeConnections.push_back(
+        connect(next_state, &State::tileColorUpdated, this, &ActiveDocumentRelay::tileColorUpdated));
+    _activeConnections.push_back(
         connect(next_state, &State::charColorUpdated, this, &ActiveDocumentRelay::charColorUpdated));
     _activeConnections.push_back(
         connect(next_state, &State::charMaterialUpdated, this, &ActiveDocumentRelay::charMaterialUpdated));

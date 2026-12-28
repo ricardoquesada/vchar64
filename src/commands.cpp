@@ -127,9 +127,11 @@ void NormalizeMapCopyBuffer(
         : 0ULL;
     const bool has_explicit_row_width = (copy_range.offset == 0 && copy_range.skip <= 0)
         && (row_width_cells > 0ULL)
-        && (copy_range.bufferSize == static_cast<int>(row_width_cells));
+        && (copy_range.bufferSize > 0
+            && static_cast<uint64_t>(copy_range.bufferSize) == row_width_cells);
     const bool is_already_tight = (copy_range.offset == 0)
-        && ((copy_range.bufferSize == static_cast<int>(tight_size))
+        && ((copy_range.bufferSize > 0
+                && static_cast<uint64_t>(copy_range.bufferSize) == static_cast<uint64_t>(tight_size))
             || (copy_range.bufferSize <= 0 && copy_range.skip <= 0));
     const int source_stride = has_explicit_row_width
         ? copy_range.sourceRowWidth
@@ -357,6 +359,9 @@ void PasteCommand::undo()
 void PasteCommand::redo()
 {
     if (_copyRange.type == State::CopyRange::MAP) {
+        if (_copyMapBuffer.empty()) {
+            return;
+        }
         // Target the map that was active when this paste command was created.
         _state->_setMapIndex(_mapIndex);
         if (!_captured) {

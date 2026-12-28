@@ -98,12 +98,20 @@ public:
 
     // Returns a lazily initialized premultiplied ARGB32 sprite sheet forced to
     // C64 color `color & 0x0F`. Returns an empty `QImage` without syncing
-    // `_atlas` when `!canCacheAtlas(state, true)`. Calls `sync(state)` if the
-    // bound document or shared rendering context changed. Used in Text and ECM
+    // `_atlas` when `!canCacheAtlas(state, true, effectiveBank)`. Calls
+    // `sync(state, effectiveRoom, effectiveBank)` if the bound document or
+    // shared rendering context changed. When `roomIndex` or `bankIndex` is `< 0`,
+    // preserves the room/explicit-bank context established by the most recent
+    // `sync()` on `state` (falling back to `state.activeBankIndex()` when `sync()`
+    // was not bound to an explicit bank). Used in Text and ECM
     // `State::FOREGROUND_COLOR_PER_CHAR` modes so `MapWidget` blits per-cell
     // foreground colors (0..15) without thrashing `_atlas`. Bitmap `PER_CHAR`
     // mode bypasses color layers and renders directly.
-    [[nodiscard]] const QImage& atlasImageForColor(const State& state, int color);
+    [[nodiscard]] const QImage& atlasImageForColor(
+        const State& state,
+        int color,
+        int roomIndex = -1,
+        int bankIndex = -1);
 
     // Returns the pixel sub-rectangle inside `atlasImage()` for `tileIndex`,
     // clamped safely to `[0, maxTiles - 1]`.
@@ -134,6 +142,7 @@ public:
 private:
     struct AtlasContext {
         const State* state = nullptr;
+        int roomIndex = -1;
         int bankIndex = 0;
         int paletteIndex = -1;
         QSize tileSize { 0, 0 };
@@ -193,6 +202,7 @@ private:
     bool _allDirty = true;
 
     AtlasContext _cachedContext { };
+    bool _hasExplicitBank = false;
     uint64_t _cachedTileTableRevision = 0ULL;
 
     int _columns = 16;

@@ -136,6 +136,7 @@ void TileAtlasCache::clear() noexcept
     clearColorLayers();
     std::vector<std::vector<uint16_t>>().swap(_charToTiles);
     _cachedContext = AtlasContext { };
+    _hasExplicitBank = false;
     _cachedTileTableRevision = 0ULL;
     _allDirty = true;
     _dirtyTiles.set();
@@ -175,6 +176,7 @@ void TileAtlasCache::sync(const State& state, int room_index, int bank_index)
         clearColorLayers();
         _charToTiles.clear();
         _cachedContext = current;
+        _hasExplicitBank = (bank_index >= 0);
         _cachedTileTableRevision = state.tileTableRevision();
         _allDirty = false;
         _dirtyTiles.reset();
@@ -196,6 +198,7 @@ void TileAtlasCache::sync(const State& state, int room_index, int bank_index)
             clearColorLayers();
             _charToTiles.clear();
             _cachedContext = AtlasContext { };
+            _hasExplicitBank = false;
             _cachedTileTableRevision = 0ULL;
             _allDirty = true;
             _dirtyTiles.set();
@@ -292,7 +295,10 @@ void TileAtlasCache::sync(const State& state, int room_index, int bank_index)
         _dirtyTiles.set();
         _allDirty = false;
         _cachedContext = current;
+    } else {
+        _cachedContext.roomIndex = current.roomIndex;
     }
+    _hasExplicitBank = (bank_index >= 0);
 
     // 4. Rasterize dirty tiles into base _atlas (using forced_foreground_color = -1).
     int synced_count = 0;
@@ -311,11 +317,26 @@ void TileAtlasCache::sync(const State& state, int room_index, int bank_index)
     _lastSyncedTileCount = synced_count;
 }
 
-const QImage& TileAtlasCache::atlasImageForColor(const State& state, int color)
+const QImage& TileAtlasCache::atlasImageForColor(
+    const State& state,
+    int color,
+    int room_index,
+    int bank_index)
 {
+    const bool same_state = (_cachedContext.state == &state);
+    const int effective_room = (room_index >= 0)
+        ? room_index
+        : (same_state ? _cachedContext.roomIndex : -1);
+    const int effective_bank = (bank_index >= 0)
+        ? bank_index
+        : ((same_state && _hasExplicitBank) ? _cachedContext.bankIndex : state.activeBankIndex());
+    const int sync_bank_arg = (bank_index >= 0)
+        ? bank_index
+        : ((same_state && _hasExplicitBank) ? _cachedContext.bankIndex : -1);
+
     // Bail out before syncing base `_atlas` when per-color sheets exceed the
     // 16 MiB color-layer budget so callers fall back to single-tile rendering.
-    if (!canCacheAtlas(state, true)) {
+    if (!canCacheAtlas(state, true, effective_bank)) {
         clearColorLayers();
         return _nullAtlas;
     }
@@ -324,10 +345,10 @@ const QImage& TileAtlasCache::atlasImageForColor(const State& state, int color)
     // sheet so unused colors consume zero memory and foreground pen changes only
     // rebuild the base atlas.
     const size_t color_index = static_cast<size_t>(static_cast<unsigned int>(color) & 0x0FU);
-    if (_cachedContext.state != &state || _allDirty || _dirtyTiles.any()
+    if (!same_state || _allDirty || _dirtyTiles.any()
         || _cachedTileTableRevision != state.tileTableRevision()
-        || hasContextChanged(state)) {
-        sync(state);
+        || hasContextChanged(state, effective_room, effective_bank)) {
+        sync(state, effective_room, sync_bank_arg);
     }
     if (state.isBitmapMode()) {
         return _atlas;
@@ -367,7 +388,7 @@ const QImage& TileAtlasCache::atlasImageForColor(const State& state, int color)
                 tile_width,
                 tile_height,
                 static_cast<int>(color_index),
-                /*room_index=*/-1,
+                effective_room,
                 _cachedContext.bankIndex);
         }
         layer.dirty_tiles.reset();
@@ -420,6 +441,7 @@ TileAtlasCache::AtlasContext TileAtlasCache::captureAtlasContext(
     };
     return AtlasContext {
         &state,
+        room_index,
         resolved_bank,
         Palette::activePalette(),
         QSize(tile_width, tile_height),

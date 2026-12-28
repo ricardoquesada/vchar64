@@ -989,7 +989,10 @@ Result<FontImportOutput> convertRasterizedFontToState(
                     }
                 }
 
-                const int native_advance = std::max(0, rasterized.nativeAdvancesPx[index]);
+                const int native_advance = std::clamp(
+                    rasterized.nativeAdvancesPx[index],
+                    0,
+                    FontKerningTable::kMaxAdvancePx);
                 const int snapped_native_advance = std::clamp(
                     ((native_advance + 4) / 8) * 8,
                     8,

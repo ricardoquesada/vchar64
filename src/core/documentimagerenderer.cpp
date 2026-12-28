@@ -59,6 +59,19 @@ struct ResolvedCharColors {
     return (width_px * 4ULL) <= (kMaxRenderedImageBytes / height_px);
 }
 
+// Returns true when `image` is a non-null 32-bit ARGB/RGB raster surface whose
+// scanlines can be safely written as `QRgb*` words.
+[[nodiscard]] bool IsSupportedArgb32Target(const QImage& image) noexcept
+{
+    if (image.isNull()) {
+        return false;
+    }
+    const QImage::Format format = image.format();
+    return (format == QImage::Format_ARGB32)
+        || (format == QImage::Format_ARGB32_Premultiplied)
+        || (format == QImage::Format_RGB32);
+}
+
 // Resolves global pen `pen` (0..4) for `map_index` and optional `room_index`
 // using the 3-tier hierarchy: Room override -> Map override -> Project base pen.
 [[nodiscard]] int ResolveGlobalPenForRoom(
@@ -251,6 +264,11 @@ void BlitGlyphBytesWithResolvedColors(
     int char_index,
     const ResolvedCharColors& colors)
 {
+    if (!IsSupportedArgb32Target(image) || glyph_bytes == nullptr
+        || dest_pixel_x < 0 || dest_pixel_y < 0
+        || dest_pixel_x + 8 > image.width() || dest_pixel_y + 8 > image.height()) {
+        return;
+    }
     const QRgb background_rgb = (colors.is_ecm && char_index >= 0)
         ? colors.ecm_backgrounds[static_cast<size_t>((static_cast<unsigned int>(char_index) >> 6U) & 0x03U)]
         : colors.background_rgb;
@@ -288,7 +306,7 @@ void BlitCharWithResolvedColors(
     const ResolvedCharColors& colors,
     int bank_index = -1)
 {
-    if (image.isNull() || dest_pixel_x < 0 || dest_pixel_y < 0
+    if (!IsSupportedArgb32Target(image) || dest_pixel_x < 0 || dest_pixel_y < 0
         || dest_pixel_x + 8 > image.width() || dest_pixel_y + 8 > image.height()) {
         return;
     }
@@ -723,7 +741,7 @@ void DocumentImageRenderer::drawCharGlyphToImage(
     const QPoint& map_coord,
     int bank_index)
 {
-    if (target.isNull() || glyph_bytes == nullptr || target.depth() != 32
+    if (!IsSupportedArgb32Target(target) || glyph_bytes == nullptr
         || dest_x < 0 || dest_y < 0
         || dest_x + 8 > target.width() || dest_y + 8 > target.height()) {
         return;
@@ -759,7 +777,9 @@ void DocumentImageRenderer::drawCharGlyphToImage(
         ? bank_index
         : (has_map_coord
                   ? state.effectiveBankForRoom(room_index, effective_map_for_cell)
-                  : state.activeBankIndex());
+                  : ((resolved_map_index >= 0)
+                            ? state.mapBankIndex(resolved_map_index)
+                            : state.activeBankIndex()));
     const ResolvedCharColors colors = ResolveCharColors(
         state,
         char_index,
@@ -852,7 +872,7 @@ void DocumentImageRenderer::rasterizeTileMicroThumbnail(
     int room_index,
     int bank_index)
 {
-    if (micro_buffer.isNull()
+    if (!IsSupportedArgb32Target(micro_buffer)
         || tile_width <= 0 || tile_height <= 0
         || tile_width > micro_buffer.width() || tile_height > micro_buffer.height()) {
         return;

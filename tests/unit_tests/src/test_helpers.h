@@ -23,6 +23,7 @@ limitations under the License.
 #include <QByteArray>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QIODevice>
 #include <QProcess>
 #include <QStandardPaths>
@@ -51,10 +52,18 @@ namespace vchar64::test {
 // Locates a host C17 compiler on PATH, returning an empty string if none is installed.
 [[nodiscard]] inline QString FindC17Compiler()
 {
+#ifdef Q_OS_WIN
+    for (const QString& candidate : {
+             QStringLiteral("cl"),
+             QStringLiteral("clang"),
+             QStringLiteral("gcc"),
+             QStringLiteral("cc") }) {
+#else
     for (const QString& candidate : {
              QStringLiteral("cc"),
              QStringLiteral("clang"),
              QStringLiteral("gcc") }) {
+#endif
         const QString found = QStandardPaths::findExecutable(candidate);
         if (!found.isEmpty()) {
             return found;
@@ -67,19 +76,38 @@ namespace vchar64::test {
 // compiler invocation when `compiler` is available.
 inline void VerifyC17SyntaxWithHostCompiler(const QString& compiler, const QStringList& file_paths)
 {
-    if (compiler.isEmpty() || file_paths.isEmpty()) {
+    if (file_paths.isEmpty()) {
+        return;
+    }
+    if (compiler.isEmpty()) {
+#ifndef Q_OS_WIN
+        if (qEnvironmentVariableIsSet("CI")) {
+            QFAIL("No host C17 compiler (cc/clang/gcc) found on PATH in Unix CI environment");
+        }
+#endif
+        qWarning("Skipping C17 syntax validation: no host C17 compiler found on PATH");
         return;
     }
 
-    QStringList arguments = {
-        QStringLiteral("-std=c17"),
-        QStringLiteral("-Wall"),
-        QStringLiteral("-Wextra"),
-        QStringLiteral("-Wpedantic"),
-        QStringLiteral("-Werror"),
-        QStringLiteral("-xc"),
-        QStringLiteral("-fsyntax-only"),
-    };
+    const bool is_msvc = QFileInfo(compiler).baseName().compare(QStringLiteral("cl"), Qt::CaseInsensitive) == 0;
+    QStringList arguments = is_msvc
+        ? QStringList {
+              QStringLiteral("/nologo"),
+              QStringLiteral("/Zs"),
+              QStringLiteral("/std:c17"),
+              QStringLiteral("/W4"),
+              QStringLiteral("/WX"),
+              QStringLiteral("/TC"),
+          }
+        : QStringList {
+              QStringLiteral("-std=c17"),
+              QStringLiteral("-Wall"),
+              QStringLiteral("-Wextra"),
+              QStringLiteral("-Wpedantic"),
+              QStringLiteral("-Werror"),
+              QStringLiteral("-xc"),
+              QStringLiteral("-fsyntax-only"),
+          };
     arguments.append(file_paths);
 
     QProcess process;
@@ -100,9 +128,11 @@ inline void VerifyC17SyntaxWithHostCompiler(const QString& compiler, const QStri
                                              QString::fromUtf8(process.readAllStandardError()));
         QFAIL(qPrintable(error_detail));
     }
+    const QString diagnostics = QString::fromUtf8(process.readAllStandardError())
+        + QString::fromUtf8(process.readAllStandardOutput());
     QVERIFY2(
         process.exitStatus() == QProcess::NormalExit && process.exitCode() == 0,
-        qPrintable(QString::fromUtf8(process.readAllStandardError())));
+        qPrintable(diagnostics));
 }
 
 // Single-file overload of VerifyC17SyntaxWithHostCompiler().

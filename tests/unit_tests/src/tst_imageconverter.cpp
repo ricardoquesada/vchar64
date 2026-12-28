@@ -156,6 +156,7 @@ private slots:
     void testComputeTargetCanvasAndIndexedDimensionOverflowGuards();
     void testPonytailAuditAlphaPreScaleNoHaloAndOriginal();
     void testWave3PetsciiPreserveFullCanvasInvertedCropAndSpeed();
+    void testWave4IndexedDoubleWideAndPetsciiRejection();
 
 private:
     int _savedPalette = Palette::PEPTO;
@@ -712,15 +713,21 @@ void TestImageConverter::testColorAdjustmentsAndAlphaMatteNoHalo()
         vchar64::ImageConversionOptions options;
         options.scaleMode = vchar64::ImageScaleMode::kOriginal;
         options.adjustments.gamma = 0.20;
-        const int bright_gamma_red = vchar64::prepareSourcePreviewImage(midtone_image, options).value().pixelColor(0, 0).red();
+        const vchar64::Result<QImage> bright_gamma_res = vchar64::prepareSourcePreviewImage(midtone_image, options);
+        QVERIFY2(bright_gamma_res.isOk(), qPrintable(bright_gamma_res.errorMessage()));
+        const int bright_gamma_red = bright_gamma_res.value().pixelColor(0, 0).red();
         options.adjustments.gamma = 3.00;
-        const int dark_gamma_red = vchar64::prepareSourcePreviewImage(midtone_image, options).value().pixelColor(0, 0).red();
+        const vchar64::Result<QImage> dark_gamma_res = vchar64::prepareSourcePreviewImage(midtone_image, options);
+        QVERIFY2(dark_gamma_res.isOk(), qPrintable(dark_gamma_res.errorMessage()));
+        const int dark_gamma_red = dark_gamma_res.value().pixelColor(0, 0).red();
         QVERIFY(bright_gamma_red > 96);
         QVERIFY(dark_gamma_red < 96);
 
         options.adjustments.gamma = 1.0;
         options.adjustments.contrast = 100;
-        const int high_contrast_red = vchar64::prepareSourcePreviewImage(midtone_image, options).value().pixelColor(0, 0).red();
+        const vchar64::Result<QImage> high_contrast_res = vchar64::prepareSourcePreviewImage(midtone_image, options);
+        QVERIFY2(high_contrast_res.isOk(), qPrintable(high_contrast_res.errorMessage()));
+        const int high_contrast_red = high_contrast_res.value().pixelColor(0, 0).red();
         QVERIFY(high_contrast_red < 96);
     }
 
@@ -2938,6 +2945,49 @@ void TestImageConverter::testWave3PetsciiPreserveFullCanvasInvertedCropAndSpeed(
         QCOMPARE(out.value().state->getColorFromMap(QPoint(0, 0)), 14);
         QCOMPARE(out.value().state->getTileIndexFromMap(QPoint(1, 0)), 0x77);
         QCOMPARE(out.value().state->getColorFromMap(QPoint(1, 0)), 5);
+    }
+}
+
+void TestImageConverter::testWave4IndexedDoubleWideAndPetsciiRejection()
+{
+    // 1. [054] 160x200 Koala-like double-wide indexed source maps 1:1 to a 40x25
+    //    Hi-Res screen with horizontally doubled pixels (col 0 -> bits 7 & 6).
+    {
+        vchar64::IndexedC64Image indexed;
+        indexed.width = 160;
+        indexed.height = 200;
+        indexed.doubleWidePixels = true;
+        indexed.pixels.assign(static_cast<size_t>(160 * 200), uint8_t { 0U });
+        // Set source pixel (0, 0) = White (1), leaving (1..3, 0) = Black (0).
+        indexed.pixels[0] = 1U;
+
+        vchar64::ImageConversionOptions options;
+        options.characterMode = State::CHARACTER_MODE_HIRES;
+        options.registerMode = vchar64::RegisterSelectionMode::kManual;
+        options.manualBgColors[0] = 0U;
+
+        const vchar64::Result<vchar64::ImageConversionOutput> result = vchar64::convertIndexedToState(indexed, options);
+        QVERIFY2(result.isOk(), qPrintable(result.errorMessage()));
+        const State& state = *result.value().state;
+        QCOMPARE(state.getMapSize(), QSize(40, 25));
+        const int tile0 = state.getTileIndexFromMap(QPoint(0, 0));
+        const int char0 = state.getTileCharIndex(tile0, 0, 0);
+        QVERIFY(char0 >= 0);
+        // Doubled pixel at col 0 sets top-left 2 bits (0b11000000 = 0xC0).
+        QCOMPARE(state.charset()[static_cast<size_t>(char0) * 8U], uint8_t { 0xC0U });
+    }
+
+    // 2. [054] convertIndexedToState() rejects petsciiMode with UnsupportedFormat.
+    {
+        vchar64::IndexedC64Image indexed;
+        indexed.width = 8;
+        indexed.height = 8;
+        indexed.pixels.assign(64U, uint8_t { 0U });
+        vchar64::ImageConversionOptions options;
+        options.petsciiMode = true;
+        const vchar64::Result<vchar64::ImageConversionOutput> result = vchar64::convertIndexedToState(indexed, options);
+        QVERIFY(!result.isOk());
+        QCOMPARE(result.error().code, vchar64::ErrorCode::UnsupportedFormat);
     }
 }
 

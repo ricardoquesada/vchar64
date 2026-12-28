@@ -3521,6 +3521,11 @@ Result<ImageConversionOutput> convertIndexedToState(
     const ImageConversionOptions& options,
     const QString& document_name)
 {
+    if (options.petsciiMode) {
+        return Result<ImageConversionOutput>::err(
+            ErrorCode::UnsupportedFormat,
+            QStringLiteral("PETSCII mode is not supported by convertIndexedToState(); use convertImageToState()"));
+    }
     if (indexed.width <= 0 || indexed.height <= 0) {
         return Result<ImageConversionOutput>::err(
             ErrorCode::InvalidDimensions,
@@ -3535,10 +3540,8 @@ Result<ImageConversionOutput> convertIndexedToState(
 
     const bool is_multicolor_geometry = (options.characterMode == State::CHARACTER_MODE_MULTICOLOR
         || options.characterMode == State::CHARACTER_MODE_BITMAP_MULTICOLOR);
-    const int cell_pixel_width = (is_multicolor_geometry
-                                     && (indexed.doubleWidePixels || options.doubleWideSourcePixels))
-        ? 4
-        : 8;
+    const bool source_is_double_wide = indexed.doubleWidePixels || options.doubleWideSourcePixels;
+    const int cell_pixel_width = source_is_double_wide ? 4 : 8;
     const int64_t chars_width_i64 = std::max<int64_t>(
         1,
         (static_cast<int64_t>(indexed.width) + static_cast<int64_t>(cell_pixel_width) - 1)
@@ -3595,12 +3598,15 @@ Result<ImageConversionOutput> convertIndexedToState(
                     ? left_color
                     : FindClosestPaletteColor(averaged_rgb, palette, options.colorMetric);
                 sample_rgb[dst_index] = averaged_rgb;
-            } else if (col < indexed.width) {
-                const uint8_t color_index = static_cast<uint8_t>(
-                    indexed.pixels[static_cast<size_t>((row * indexed.width) + col)] & kColorNibbleMask);
-                const size_t dst_index = static_cast<size_t>((row * grid_width) + col);
-                sample_indices[dst_index] = color_index;
-                sample_rgb[dst_index] = palette.rgb[color_index];
+            } else {
+                const int src_x = (!is_multicolor_geometry && source_is_double_wide) ? (col / 2) : col;
+                if (src_x < indexed.width) {
+                    const uint8_t color_index = static_cast<uint8_t>(
+                        indexed.pixels[static_cast<size_t>((row * indexed.width) + src_x)] & kColorNibbleMask);
+                    const size_t dst_index = static_cast<size_t>((row * grid_width) + col);
+                    sample_indices[dst_index] = color_index;
+                    sample_rgb[dst_index] = palette.rgb[color_index];
+                }
             }
         }
     }
