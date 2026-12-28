@@ -110,6 +110,9 @@ public:
     // Returns true when backpressure dropped intermediate deltas in favor of a
     // coalesced full sync.
     [[nodiscard]] bool isFullSyncPending() const noexcept { return _fullSyncPending; }
+    // Returns total inbound wire bytes read from the peer socket on the active
+    // connection (for deterministic loopback tests).
+    [[nodiscard]] uint64_t rxBytesReceived() const noexcept { return _rxBytesReceived; }
 
 public slots:
     void fileLoaded();
@@ -185,6 +188,7 @@ private:
     std::deque<QByteArray> _txQueue;
     size_t _queuedBytes = 0;
     QByteArray _rxBuffer;
+    uint64_t _rxBytesReceived = 0ULL;
 
     int _inFlightBytes = 0;
     bool _awaitingPong = false;

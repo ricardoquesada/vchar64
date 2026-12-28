@@ -221,6 +221,7 @@ void ServerPreview::connectPreview(const QString& host, quint16 port)
         old_socket->disconnect(this);
         notify_disconnect = (old_socket->state() == QAbstractSocket::ConnectedState);
         old_socket->abort();
+        old_socket->setParent(this);
         old_socket.release()->deleteLater();
     }
     resetTransportState();
@@ -468,7 +469,9 @@ void ServerPreview::onReadyRead()
         return;
     }
 
-    _rxBuffer.append(_socket->readAll());
+    const QByteArray incoming = _socket->readAll();
+    _rxBytesReceived += static_cast<uint64_t>(incoming.size());
+    _rxBuffer.append(incoming);
     if (_rxBuffer.size() > kMaxRxBufferBytes) {
         abortTransport(tr("Unexpected protocol response from C64 live preview daemon."));
         return;
@@ -544,6 +547,7 @@ void ServerPreview::resetTransportState() noexcept
     _txQueue.clear();
     _queuedBytes = 0;
     _rxBuffer.clear();
+    _rxBytesReceived = 0ULL;
     _inFlightBytes = 0;
     _awaitingPong = false;
     _fullSyncPending = false;

@@ -476,6 +476,7 @@ private slots:
     void testServerPreviewBytesUpdatedOverflowAndAbortTransportReentrancy();
     void testAutoUpdaterNetworkWorkerResponsesAndLimits();
     void testWave3ClipboardPreviewAndAutoUpdater();
+    void testWave4AutoUpdaterTimeoutAndSanitizerLinearSpeed();
 
 private:
     QTemporaryDir temp_settings_dir_;
@@ -3717,12 +3718,13 @@ void TestClipboardAndNetwork::testServerPreviewErrorsTimeoutsFragmentationAndRes
         QTRY_VERIFY(harness.preview.isAwaitingPong() && !harness.contiki->pending_pong_tokens().empty());
 
         const uint8_t expected_token = harness.contiki->pending_pong_tokens().front();
-        // Send a stale/wrong token first -> must be ignored (still awaiting PONG).
+        // Send a stale/wrong token first -> wait deterministically for loopback receipt,
+        // then verify it was ignored (still awaiting PONG).
         harness.contiki->SendPong(static_cast<uint8_t>(expected_token ^ 0xFFU));
         if (harness.server_socket->bytesToWrite() > 0) {
             QVERIFY(harness.server_socket->waitForBytesWritten(1000));
         }
-        QCoreApplication::processEvents();
+        QTRY_COMPARE(harness.preview.rxBytesReceived(), uint64_t { 2U });
         QVERIFY(harness.preview.isAwaitingPong());
         QCOMPARE(harness.contiki->pending_pong_tokens().size(), static_cast<size_t>(1U));
 
@@ -3734,7 +3736,7 @@ void TestClipboardAndNetwork::testServerPreviewErrorsTimeoutsFragmentationAndRes
         if (harness.server_socket->bytesToWrite() > 0) {
             QVERIFY(harness.server_socket->waitForBytesWritten(1000));
         }
-        QCoreApplication::processEvents();
+        QTRY_COMPARE(harness.preview.rxBytesReceived(), uint64_t { 3U });
         QVERIFY(harness.preview.isAwaitingPong());
         QCOMPARE(harness.contiki->pending_pong_tokens().size(), static_cast<size_t>(1U));
 
@@ -4641,6 +4643,102 @@ void TestClipboardAndNetwork::testWave3ClipboardPreviewAndAutoUpdater()
         stable_updater.processReleasePayload(stable_json);
         QCOMPARE(stable_avail_spy.count(), 0);
         QCOMPARE(stable_uptodate_spy.count(), 1);
+    }
+}
+
+void TestClipboardAndNetwork::testWave4AutoUpdaterTimeoutAndSanitizerLinearSpeed()
+{
+    // 1. [067] NetworkWorker classifies QNetworkReply::TimeoutError and
+    //    QNetworkReply::OperationCanceledError as kTimedOut.
+    class ImmediateErrorReply final : public QNetworkReply {
+    public:
+        ImmediateErrorReply(
+            const QNetworkRequest& req,
+            QNetworkReply::NetworkError error_code,
+            const QString& error_text,
+            QObject* parent)
+            : QNetworkReply(parent)
+        {
+            setRequest(req);
+            setUrl(req.url());
+            setOperation(QNetworkAccessManager::GetOperation);
+            setError(error_code, error_text);
+            open(QIODevice::ReadOnly);
+            QMetaObject::invokeMethod(
+                this,
+                [this]() { emit finished(); },
+                Qt::QueuedConnection);
+        }
+
+        void abort() override { }
+
+    protected:
+        qint64 readData(char*, qint64) override { return -1; }
+    };
+
+    class ImmediateErrorQnam final : public QNetworkAccessManager {
+    public:
+        ImmediateErrorQnam(QNetworkReply::NetworkError error_code, QString error_text, QObject* parent)
+            : QNetworkAccessManager(parent)
+            , _errorCode(error_code)
+            , _errorText(std::move(error_text))
+        {
+        }
+
+    protected:
+        QNetworkReply* createRequest(Operation, const QNetworkRequest& req, QIODevice*) override
+        {
+            return new ImmediateErrorReply(req, _errorCode, _errorText, this);
+        }
+
+    private:
+        QNetworkReply::NetworkError _errorCode;
+        QString _errorText;
+    };
+
+    const QUrl api_url(QString::fromLatin1(AutoUpdater::kDefaultReleaseApiUrl), QUrl::StrictMode);
+    for (const QNetworkReply::NetworkError err_code : {
+             QNetworkReply::TimeoutError,
+             QNetworkReply::OperationCanceledError }) {
+        AutoUpdater updater;
+        updater.setTransferTimeoutMs(250);
+        updater.setNetworkAccessManagerFactory([err_code](QObject* parent) {
+            return std::make_unique<ImmediateErrorQnam>(err_code, QStringLiteral("Simulated transfer timeout"), parent);
+        });
+        QSignalSpy failed_spy(&updater, &AutoUpdater::checkFailed);
+        QSignalSpy finished_spy(&updater, &AutoUpdater::updateCheckFinished);
+        updater.checkUpdate(api_url);
+        QTRY_COMPARE_WITH_TIMEOUT(finished_spy.count(), 1, 5000);
+        QCOMPARE(failed_spy.count(), 1);
+        const QString reason = failed_spy.at(0).at(0).toString();
+        QVERIFY2(reason.contains(QStringLiteral("timed out"), Qt::CaseInsensitive), qPrintable(reason));
+    }
+
+    // 2. [111] sanitizeReleaseNotesToPlainText() runs in strict linear O(N) time
+    //    on 256 KiB adversarial inputs without regex backtracking, and fails closed
+    //    on unclosed <script> blocks.
+    {
+        const QString unclosed_script = QStringLiteral("Safe line<script>alert('pwned')");
+        const QString sanitized_unclosed = AutoUpdater::sanitizeReleaseNotesToPlainText(unclosed_script);
+        QCOMPARE(sanitized_unclosed, QStringLiteral("Safe line"));
+        QVERIFY(!sanitized_unclosed.contains(QStringLiteral("alert"), Qt::CaseInsensitive));
+
+        QString adversarial;
+        adversarial.reserve(262144);
+        adversarial.append(QString(65536, QLatin1Char('[')));
+        adversarial.append(QStringLiteral("]"));
+        adversarial.append(QString(65536, QLatin1Char('*')));
+        adversarial.append(QString(65536, QLatin1Char('`')));
+        adversarial.append(QString(65536, QLatin1Char('<')));
+
+        QElapsedTimer timer;
+        timer.start();
+        const QString cleaned = AutoUpdater::sanitizeReleaseNotesToPlainText(adversarial);
+        const qint64 elapsed_ms = timer.elapsed();
+        QVERIFY(!cleaned.isEmpty());
+        QVERIFY2(
+            elapsed_ms < 1000,
+            qPrintable(QStringLiteral("Adversarial 256 KiB release notes took %1 ms").arg(elapsed_ms)));
     }
 }
 

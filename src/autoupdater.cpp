@@ -18,6 +18,7 @@ limitations under the License.
 
 #include <algorithm>
 #include <atomic>
+#include <limits>
 #include <memory>
 #include <utility>
 
@@ -36,9 +37,9 @@ limitations under the License.
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QObject>
-#include <QRegularExpression>
 #include <QString>
 #include <QStringList>
+#include <QStringView>
 #include <QThread>
 #include <QTimer>
 #include <QUrl>
@@ -89,6 +90,354 @@ namespace {
         *is_prerelease_suffix_out = has_prerelease_suffix;
     }
     return parsed;
+}
+
+[[nodiscard]] bool IsAsciiSpace(QChar ch) noexcept
+{
+    return ch == QLatin1Char(' ')
+        || ch == QLatin1Char('\t')
+        || ch == QLatin1Char('\n')
+        || ch == QLatin1Char('\r')
+        || ch == QLatin1Char('\f')
+        || ch == QLatin1Char('\v');
+}
+
+[[nodiscard]] bool IsHtmlTagStarter(QChar ch) noexcept
+{
+    const ushort code = ch.unicode();
+    return (code >= 'A' && code <= 'Z')
+        || (code >= 'a' && code <= 'z')
+        || code == '!'
+        || code == '/'
+        || code == '?';
+}
+
+// Strips all `<tag_name ...>...</tag_name>` blocks in strict O(N) time without
+// backtracking regexes. Unclosed opening tags drop to end-of-string.
+[[nodiscard]] QString StripHtmlBlockElementLinear(const QString& input, QStringView tag_name)
+{
+    const qsizetype length = input.size();
+    const qsizetype tag_len = tag_name.size();
+    QString out;
+    out.reserve(length);
+
+    qsizetype pos = 0;
+    while (pos < length) {
+        const qsizetype open_lt = input.indexOf(QLatin1Char('<'), pos);
+        if (open_lt < 0) {
+            out.append(QStringView(input).mid(pos));
+            break;
+        }
+        const qsizetype name_start = open_lt + 1;
+        const qsizetype name_end = name_start + tag_len;
+        const bool matches_open = (name_end <= length)
+            && (QStringView(input).mid(name_start, tag_len).compare(tag_name, Qt::CaseInsensitive) == 0)
+            && (name_end == length
+                || IsAsciiSpace(input[name_end])
+                || input[name_end] == QLatin1Char('>')
+                || input[name_end] == QLatin1Char('/'));
+        if (!matches_open) {
+            out.append(QStringView(input).mid(pos, (open_lt + 1) - pos));
+            pos = open_lt + 1;
+            continue;
+        }
+
+        const qsizetype open_gt = input.indexOf(QLatin1Char('>'), name_end);
+        if (open_gt < 0) {
+            out.append(QStringView(input).mid(pos));
+            break;
+        }
+
+        out.append(QStringView(input).mid(pos, open_lt - pos));
+        out.append(QLatin1Char('\n'));
+
+        qsizetype search_pos = open_gt + 1;
+        qsizetype close_gt = -1;
+        while (search_pos < length) {
+            const qsizetype close_lt = input.indexOf(QLatin1String("</"), search_pos);
+            if (close_lt < 0) {
+                break;
+            }
+            const qsizetype close_name_start = close_lt + 2;
+            const qsizetype close_name_end = close_name_start + tag_len;
+            if (close_name_end <= length
+                && QStringView(input).mid(close_name_start, tag_len).compare(tag_name, Qt::CaseInsensitive) == 0) {
+                qsizetype scan = close_name_end;
+                while (scan < length && IsAsciiSpace(input[scan])) {
+                    ++scan;
+                }
+                if (scan < length && input[scan] == QLatin1Char('>')) {
+                    close_gt = scan;
+                    break;
+                }
+            }
+            search_pos = close_lt + 2;
+        }
+
+        if (close_gt < 0) {
+            // Unclosed <script>/<style>: fail closed and drop the remainder.
+            break;
+        }
+        pos = close_gt + 1;
+    }
+    return out;
+}
+
+// Returns true when `view` consists solely of ASCII whitespace.
+[[nodiscard]] bool IsAllAsciiSpace(QStringView view) noexcept
+{
+    for (const QChar ch : view) {
+        if (!IsAsciiSpace(ch)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Returns true when `tag` matches one of the block-closing HTML element names.
+[[nodiscard]] bool IsBlockClosingTagName(QStringView tag) noexcept
+{
+    if (tag.compare(QStringView(u"p"), Qt::CaseInsensitive) == 0
+        || tag.compare(QStringView(u"li"), Qt::CaseInsensitive) == 0
+        || tag.compare(QStringView(u"div"), Qt::CaseInsensitive) == 0
+        || tag.compare(QStringView(u"tr"), Qt::CaseInsensitive) == 0) {
+        return true;
+    }
+    if (tag.size() == 2
+        && (tag[0] == QLatin1Char('h') || tag[0] == QLatin1Char('H'))
+        && tag[1] >= QLatin1Char('1') && tag[1] <= QLatin1Char('6')) {
+        return true;
+    }
+    return false;
+}
+
+// Strips HTML/XML tags in a single O(N) pass while converting `<br>`, block
+// closing tags, and `<li>` items into plain-text newlines and bullets.
+[[nodiscard]] QString StripHtmlTagsLinear(const QString& input)
+{
+    const qsizetype length = input.size();
+    QString out;
+    out.reserve(length);
+
+    qsizetype pos = 0;
+    while (pos < length) {
+        const qsizetype lt = input.indexOf(QLatin1Char('<'), pos);
+        if (lt < 0) {
+            out.append(QStringView(input).mid(pos));
+            break;
+        }
+        if (lt + 1 >= length || !IsHtmlTagStarter(input[lt + 1])) {
+            out.append(QStringView(input).mid(pos, (lt + 1) - pos));
+            pos = lt + 1;
+            continue;
+        }
+        const qsizetype gt = input.indexOf(QLatin1Char('>'), lt + 1);
+        if (gt < 0) {
+            out.append(QStringView(input).mid(pos));
+            break;
+        }
+
+        out.append(QStringView(input).mid(pos, lt - pos));
+        const QStringView inner = QStringView(input).mid(lt + 1, gt - lt - 1);
+        pos = gt + 1;
+
+        const bool is_closing = !inner.isEmpty() && inner[0] == QLatin1Char('/');
+        const QStringView body = is_closing ? inner.mid(1) : inner;
+        qsizetype name_len = 0;
+        while (name_len < body.size()) {
+            const QChar ch = body[name_len];
+            if (IsAsciiSpace(ch) || ch == QLatin1Char('/')) {
+                break;
+            }
+            ++name_len;
+        }
+        const QStringView tag_name = body.left(name_len);
+        const QStringView tail = body.mid(name_len);
+
+        if (!is_closing && tag_name.compare(QStringView(u"br"), Qt::CaseInsensitive) == 0) {
+            qsizetype tail_pos = 0;
+            while (tail_pos < tail.size() && IsAsciiSpace(tail[tail_pos])) {
+                ++tail_pos;
+            }
+            if (tail_pos < tail.size() && tail[tail_pos] == QLatin1Char('/')) {
+                ++tail_pos;
+            }
+            if (tail_pos == tail.size()) {
+                out.append(QLatin1Char('\n'));
+            }
+            continue;
+        }
+
+        if (is_closing && IsBlockClosingTagName(tag_name) && IsAllAsciiSpace(tail)) {
+            out.append(QLatin1Char('\n'));
+            while (pos < length && (input[pos] == QLatin1Char(' ') || input[pos] == QLatin1Char('\t'))) {
+                ++pos;
+            }
+            if (pos < length && input[pos] == QLatin1Char('\n')) {
+                ++pos;
+            }
+            continue;
+        }
+
+        if (!is_closing
+            && tag_name.compare(QStringView(u"li"), Qt::CaseInsensitive) == 0
+            && (tail.isEmpty() || IsAsciiSpace(tail[0]))) {
+            // Mirror `(?:\n[ \t]*)?<li(?:\s[^>]*)?>` so a preceding newline +
+            // indentation does not double up before "\n- ".
+            qsizetype trim_pos = out.size();
+            while (trim_pos > 0
+                && (out[trim_pos - 1] == QLatin1Char(' ') || out[trim_pos - 1] == QLatin1Char('\t'))) {
+                --trim_pos;
+            }
+            if (trim_pos > 0 && out[trim_pos - 1] == QLatin1Char('\n')) {
+                out.truncate(trim_pos - 1);
+            }
+            out.append(QStringLiteral("\n- "));
+            continue;
+        }
+        // All other tags (including <ul>, </ul>, <ol>, </ol>, <b>, comments) are stripped.
+    }
+    return out;
+}
+
+// Strips Markdown images (`![alt](url)` -> `alt`) and links
+// (`[label](url)` -> `label`) in strict O(N) time.
+[[nodiscard]] QString StripMarkdownLinksLinear(const QString& input)
+{
+    const qsizetype length = input.size();
+    QString out;
+    out.reserve(length);
+
+    qsizetype pos = 0;
+    while (pos < length) {
+        const qsizetype open_bracket = input.indexOf(QLatin1Char('['), pos);
+        if (open_bracket < 0) {
+            out.append(QStringView(input).mid(pos));
+            break;
+        }
+        const qsizetype close_bracket = input.indexOf(QLatin1Char(']'), open_bracket + 1);
+        if (close_bracket < 0) {
+            out.append(QStringView(input).mid(pos));
+            break;
+        }
+        if (close_bracket + 1 >= length || input[close_bracket + 1] != QLatin1Char('(')) {
+            out.append(QStringView(input).mid(pos, (close_bracket + 1) - pos));
+            pos = close_bracket + 1;
+            continue;
+        }
+        const qsizetype close_paren = input.indexOf(QLatin1Char(')'), close_bracket + 2);
+        if (close_paren < 0) {
+            out.append(QStringView(input).mid(pos));
+            break;
+        }
+
+        const bool is_image = (open_bracket > pos) && (input[open_bracket - 1] == QLatin1Char('!'));
+        const qsizetype label_len = close_bracket - (open_bracket + 1);
+        if (is_image || label_len > 0) {
+            const qsizetype prefix_end = is_image ? (open_bracket - 1) : open_bracket;
+            out.append(QStringView(input).mid(pos, prefix_end - pos));
+            out.append(QStringView(input).mid(open_bracket + 1, label_len));
+            pos = close_paren + 1;
+        } else {
+            out.append(QStringView(input).mid(pos, (close_bracket + 1) - pos));
+            pos = close_bracket + 1;
+        }
+    }
+    return out;
+}
+
+// Strips paired `**...**` or `__...__` spans (without nested `delim` chars) in O(N) time.
+[[nodiscard]] QString StripMarkdownDoubleDelimiterLinear(const QString& input, QChar delim)
+{
+    const qsizetype length = input.size();
+    QString out;
+    out.reserve(length);
+
+    qsizetype pos = 0;
+    while (pos < length) {
+        const qsizetype open = input.indexOf(delim, pos);
+        if (open < 0) {
+            out.append(QStringView(input).mid(pos));
+            break;
+        }
+        if (open + 1 >= length || input[open + 1] != delim) {
+            out.append(QStringView(input).mid(pos, (open + 1) - pos));
+            pos = open + 1;
+            continue;
+        }
+        const qsizetype close = input.indexOf(delim, open + 2);
+        if (close < 0) {
+            out.append(QStringView(input).mid(pos));
+            break;
+        }
+        if (close > open + 2 && close + 1 < length && input[close + 1] == delim) {
+            out.append(QStringView(input).mid(pos, open - pos));
+            out.append(QStringView(input).mid(open + 2, close - (open + 2)));
+            pos = close + 2;
+        } else {
+            out.append(QStringView(input).mid(pos, (close + 1) - pos));
+            pos = close + 1;
+        }
+    }
+    return out;
+}
+
+// Strips inline Markdown `` `code` `` spans in strict O(N) time.
+[[nodiscard]] QString StripMarkdownInlineCodeLinear(const QString& input)
+{
+    const qsizetype length = input.size();
+    QString out;
+    out.reserve(length);
+
+    qsizetype pos = 0;
+    while (pos < length) {
+        const qsizetype open = input.indexOf(QLatin1Char('`'), pos);
+        if (open < 0) {
+            out.append(QStringView(input).mid(pos));
+            break;
+        }
+        const qsizetype close = input.indexOf(QLatin1Char('`'), open + 1);
+        if (close < 0) {
+            out.append(QStringView(input).mid(pos));
+            break;
+        }
+        if (close > open + 1) {
+            out.append(QStringView(input).mid(pos, open - pos));
+            out.append(QStringView(input).mid(open + 1, close - (open + 1)));
+            pos = close + 1;
+        } else {
+            out.append(QStringView(input).mid(pos, (open + 1) - pos));
+            pos = open + 1;
+        }
+    }
+    return out;
+}
+
+// Removes a leading Markdown heading (`#{1,6}\s+`) and normalizes leading
+// bullets (`[-*+]\s+` -> `"- "`) on a trimmed line in O(line_len) time.
+void NormalizeMarkdownLinePrefix(QString& line)
+{
+    qsizetype hash_count = 0;
+    while (hash_count < 6 && hash_count < line.size() && line[hash_count] == QLatin1Char('#')) {
+        ++hash_count;
+    }
+    if (hash_count > 0 && hash_count < line.size() && line[hash_count].isSpace()) {
+        qsizetype content_start = hash_count;
+        while (content_start < line.size() && line[content_start].isSpace()) {
+            ++content_start;
+        }
+        line.remove(0, content_start);
+    }
+
+    if (line.size() >= 2
+        && (line[0] == QLatin1Char('-') || line[0] == QLatin1Char('*') || line[0] == QLatin1Char('+'))
+        && line[1].isSpace()) {
+        qsizetype content_start = 1;
+        while (content_start < line.size() && line[content_start].isSpace()) {
+            ++content_start;
+        }
+        line.replace(0, content_start, QStringLiteral("- "));
+    }
 }
 
 } // namespace
@@ -188,7 +537,13 @@ public:
             QNetworkRequest::CacheLoadControlAttribute,
             QNetworkRequest::AlwaysNetwork);
         request.setMaximumRedirectsAllowed(AutoUpdater::kMaxRedirects);
-        request.setTransferTimeout(_transferTimeoutMs);
+        // Give QNetworkRequest's built-in transfer timeout a small margin above
+        // `_timeoutTimer` so `_timeoutTimer` wins cleanly while still keeping
+        // Qt's fallback active if the timer is delayed.
+        const int qt_transfer_timeout_ms = (_transferTimeoutMs <= (std::numeric_limits<int>::max() - 1000))
+            ? (_transferTimeoutMs + 1000)
+            : std::numeric_limits<int>::max();
+        request.setTransferTimeout(qt_transfer_timeout_ms);
 
         _reply = _qnam->get(request);
         _reply->setReadBufferSize(static_cast<qint64>(AutoUpdater::kMaxResponseBytes) + 1);
@@ -295,7 +650,10 @@ private:
             return;
         }
 
-        const bool was_timed_out = _timedOut;
+        const QNetworkReply::NetworkError reply_error = finished_reply->error();
+        const bool was_timed_out = _timedOut
+            || (reply_error == QNetworkReply::TimeoutError)
+            || (reply_error == QNetworkReply::OperationCanceledError);
         const int http_status = finished_reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
 
         if (!was_timed_out && http_status == 404) {
@@ -305,7 +663,7 @@ private:
             return;
         }
 
-        if (was_timed_out || finished_reply->error() != QNetworkReply::NoError) {
+        if (was_timed_out || reply_error != QNetworkReply::NoError) {
             WorkerResult result;
             if (was_timed_out) {
                 result.status = WorkerResult::Status::kTimedOut;
@@ -558,51 +916,15 @@ QString AutoUpdater::sanitizeReleaseNotesToPlainText(const QString& raw_notes)
     text.replace(QStringLiteral("\r\n"), QStringLiteral("\n"));
     text.replace(QLatin1Char('\r'), QLatin1Char('\n'));
 
-    // Strip embedded <script>...</script> and <style>...</style> blocks completely.
-    const QRegularExpression script_or_style_regex(
-        QStringLiteral("<(script|style)\\b[^>]*>.*?</\\1\\s*>"),
-        QRegularExpression::CaseInsensitiveOption | QRegularExpression::DotMatchesEverythingOption);
-    text.replace(script_or_style_regex, QStringLiteral("\n"));
-
-    // Preserve line breaks for HTML break and block-closing tags.
-    const QRegularExpression break_tag_regex(
-        QStringLiteral("<br\\s*/?>"),
-        QRegularExpression::CaseInsensitiveOption);
-    text.replace(break_tag_regex, QStringLiteral("\n"));
-
-    const QRegularExpression block_close_tag_regex(
-        QStringLiteral("</(p|li|div|tr|h[1-6])\\s*>[ \\t]*\\n?"),
-        QRegularExpression::CaseInsensitiveOption);
-    text.replace(block_close_tag_regex, QStringLiteral("\n"));
-
-    // Strip list container tags before converting <li> so <ul><li> does not leave a blank line.
-    const QRegularExpression list_container_tag_regex(
-        QStringLiteral("</?(?:ul|ol)(?:\\s[^>]*)?>"),
-        QRegularExpression::CaseInsensitiveOption);
-    text.remove(list_container_tag_regex);
-
-    // Convert <li> list items into plain-text "- " bullets without doubling a preceding newline.
-    const QRegularExpression list_item_open_tag_regex(
-        QStringLiteral("(?:\\n[ \\t]*)?<li(?:\\s[^>]*)?>"),
-        QRegularExpression::CaseInsensitiveOption);
-    text.replace(list_item_open_tag_regex, QStringLiteral("\n- "));
-
-    // Strip all remaining HTML/XML tags and comments.
-    const QRegularExpression any_html_tag_regex(
-        QStringLiteral("<[A-Za-z!/?][^>]*>"));
-    text.remove(any_html_tag_regex);
-
-    // Strip Markdown images (`![alt](url)` -> `alt`) and links (`[label](url)` -> `label`).
-    const QRegularExpression markdown_image_regex(QStringLiteral("!\\[([^\\]]*)\\]\\([^)]*\\)"));
-    text.replace(markdown_image_regex, QStringLiteral("\\1"));
-    const QRegularExpression markdown_link_regex(QStringLiteral("\\[([^\\]]+)\\]\\([^)]*\\)"));
-    text.replace(markdown_link_regex, QStringLiteral("\\1"));
-
-    // Strip common inline Markdown emphasis and code backticks.
-    const QRegularExpression markdown_bold_regex(QStringLiteral("\\*\\*([^*]+)\\*\\*|__([^_]+)__"));
-    text.replace(markdown_bold_regex, QStringLiteral("\\1\\2"));
-    const QRegularExpression markdown_code_regex(QStringLiteral("`([^`]+)`"));
-    text.replace(markdown_code_regex, QStringLiteral("\\1"));
+    // Strip embedded <script>...</script> and <style>...</style> blocks, HTML
+    // tags, and Markdown formatting in guaranteed linear O(N) passes.
+    text = StripHtmlBlockElementLinear(text, QStringView(u"script"));
+    text = StripHtmlBlockElementLinear(text, QStringView(u"style"));
+    text = StripHtmlTagsLinear(text);
+    text = StripMarkdownLinksLinear(text);
+    text = StripMarkdownDoubleDelimiterLinear(text, QLatin1Char('*'));
+    text = StripMarkdownDoubleDelimiterLinear(text, QLatin1Char('_'));
+    text = StripMarkdownInlineCodeLinear(text);
 
     // Decode common safe non-markup entities in plain text.
     text.replace(QStringLiteral("&nbsp;"), QStringLiteral(" "), Qt::CaseInsensitive);
@@ -611,8 +933,6 @@ QString AutoUpdater::sanitizeReleaseNotesToPlainText(const QString& raw_notes)
     text.replace(QStringLiteral("&apos;"), QStringLiteral("'"), Qt::CaseInsensitive);
     text.replace(QStringLiteral("&amp;"), QStringLiteral("&"), Qt::CaseInsensitive);
 
-    const QRegularExpression heading_prefix_regex(QStringLiteral("^#{1,6}\\s+"));
-    const QRegularExpression bullet_prefix_regex(QStringLiteral("^[-*+]\\s+"));
     QStringList cleaned_lines;
     const QStringList raw_lines = text.split(QLatin1Char('\n'));
     cleaned_lines.reserve(raw_lines.size());
@@ -627,8 +947,7 @@ QString AutoUpdater::sanitizeReleaseNotesToPlainText(const QString& raw_notes)
             }
             continue;
         }
-        line.replace(heading_prefix_regex, QString());
-        line.replace(bullet_prefix_regex, QStringLiteral("- "));
+        NormalizeMarkdownLinePrefix(line);
         if (line == QStringLiteral("-")) {
             continue;
         }
