@@ -236,6 +236,24 @@ void MarkActivePhysicalSlots(
     return active_count;
 }
 
+// Returns a blank (`0x00`) physical glyph slot in `charset` to represent
+// out-of-range Formulaic cells (`char_index < 0 || char_index >= char_count`)
+// after converting to Arbitrary layout, preferring bank 0 (`0..63`) in ECM to
+// preserve transparency.
+[[nodiscard]] uint16_t FindBlankGlyphFallbackSlotForCharset(
+    const State::CharsetBuffer& charset,
+    int char_count,
+    bool is_ecm) noexcept
+{
+    const int pool_limit = is_ecm ? State::ECM_CHAR_COUNT : char_count;
+    for (int slot = 0; slot < pool_limit; ++slot) {
+        if (!IsPhysicalGlyphNonZero(charset, slot)) {
+            return static_cast<uint16_t>(slot);
+        }
+    }
+    return uint16_t { 0U };
+}
+
 // Returns a blank (`0x00`) physical glyph slot to represent out-of-range
 // Formulaic cells (`char_index < 0 || char_index >= work.char_count`) after converting to
 // Arbitrary layout, preferring bank 0 (`0..63`) in ECM to preserve transparency.
@@ -243,13 +261,58 @@ void MarkActivePhysicalSlots(
     const WorkingState& work,
     bool is_ecm) noexcept
 {
-    const int pool_limit = is_ecm ? State::ECM_CHAR_COUNT : work.char_count;
-    for (int slot = 0; slot < pool_limit; ++slot) {
-        if (!IsPhysicalGlyphNonZero(work.charset, slot)) {
-            return static_cast<uint16_t>(slot);
+    return FindBlankGlyphFallbackSlotForCharset(work.charset, work.char_count, is_ecm);
+}
+
+// Materializes a Formulaic `State::CharsetBank` into `TILE_LAYOUT_ARBITRARY`
+// (`interleaved = 1`) using `state.maxTilesForBank(bank_index)` and a verified
+// blank-glyph fallback from `bank.charset` for out-of-range Formulaic cells.
+// Updates both `bank.tileCount` and `bank.tileTable`.
+void MaterializeFormulaicBankToArbitrary(
+    const State& state,
+    int bank_index,
+    const State::TileProperties& source_properties,
+    State::CharsetBank& bank)
+{
+    const int tile_width = std::max(1, source_properties.size.width());
+    const int tile_height = std::max(1, source_properties.size.height());
+    const size_t tile_area = static_cast<size_t>(tile_width) * static_cast<size_t>(tile_height);
+    const int expected_tiles = std::clamp(
+        state.maxTilesForBank(bank_index),
+        1,
+        state.maxAllowedTiles());
+    const size_t expected_table_size = static_cast<size_t>(expected_tiles) * tile_area;
+
+    const int char_count = state.activeCharCount();
+    const bool is_ecm = (state.characterMode() == State::CHARACTER_MODE_EXTENDED_COLOR);
+    const uint16_t blank_fallback = FindBlankGlyphFallbackSlotForCharset(
+        bank.charset,
+        char_count,
+        is_ecm);
+    std::vector<uint16_t> table(expected_table_size, blank_fallback);
+
+    for (int tile_index = 0; tile_index < expected_tiles; ++tile_index) {
+        for (int sub_y = 0; sub_y < tile_height; ++sub_y) {
+            for (int sub_x = 0; sub_x < tile_width; ++sub_x) {
+                const int char_index = State::formulaTileCharIndex(
+                    source_properties,
+                    tile_index,
+                    sub_x,
+                    sub_y,
+                    char_count);
+                if (char_index >= 0 && char_index < char_count) {
+                    const size_t dest_offset = (static_cast<size_t>(tile_index) * static_cast<size_t>(tile_height)
+                                                   + static_cast<size_t>(sub_y))
+                            * static_cast<size_t>(tile_width)
+                        + static_cast<size_t>(sub_x);
+                    table[dest_offset] = static_cast<uint16_t>(char_index);
+                }
+            }
         }
     }
-    return uint16_t { 0U };
+
+    bank.tileCount = expected_tiles;
+    bank.tileTable = std::move(table);
 }
 
 // Materializes a `Formulaic` WorkingState into `TILE_LAYOUT_ARBITRARY` (`interleaved = 1`).
@@ -2009,10 +2072,12 @@ AssetOptimizationPlan planAssetOptimization(
 
     if (options.optimizeAllBanks && bank_count > 1 && state.supportsCharsetBanks()) {
         std::vector<State::CharsetBank> all_banks = state.captureAllCharsetBanks();
+        std::vector<bool> bank_converted(static_cast<size_t>(bank_count), false);
         std::vector<State::MapBuffer> running_maps = state.maps();
         std::vector<vchar64::TerrainSet> running_terrains = state.terrainSets();
         vchar64::AnimationSet running_animations = state.animationSet();
-        State::TileProperties final_props = state.tileProperties();
+        const State::TileProperties original_props = state.tileProperties();
+        State::TileProperties final_props = original_props;
         vchar64::FontKerningTable final_kerning = state.fontKerning();
         int final_char_index = state.getCharIndex();
         int final_tile_index = state.getTileIndex();
@@ -2036,6 +2101,7 @@ AssetOptimizationPlan planAssetOptimization(
             plan.stats.convertedToArbitrary = plan.stats.convertedToArbitrary || bank_res.stats.convertedToArbitrary;
             plan.stats.tilesReordered = plan.stats.tilesReordered || bank_res.stats.tilesReordered;
             plan.stats.changed = plan.stats.changed || bank_res.stats.changed;
+            bank_converted[static_cast<size_t>(b)] = bank_res.stats.convertedToArbitrary;
 
             all_banks[static_cast<size_t>(b)] = std::move(bank_res.after_bank);
             running_maps = std::move(bank_res.updated_maps);
@@ -2048,19 +2114,18 @@ AssetOptimizationPlan planAssetOptimization(
             }
         }
         // If any bank converted to Arbitrary, materialize any remaining Formulaic banks
-        // so project-global layoutMode stays consistent across all banks.
+        // from their canonical Formulaic tile counts so project-global layoutMode stays
+        // consistent across all banks without reading stale `bank.tileCount` values.
         if (plan.stats.convertedToArbitrary && final_props.layoutMode != State::TILE_LAYOUT_ARBITRARY) {
             final_props.layoutMode = State::TILE_LAYOUT_ARBITRARY;
             final_props.interleaved = 1;
-            const size_t tile_area = static_cast<size_t>(std::max(1, final_props.size.width()))
-                * static_cast<size_t>(std::max(1, final_props.size.height()));
             for (int b = 0; b < bank_count; ++b) {
-                State::CharsetBank& bank = all_banks[static_cast<size_t>(b)];
-                const size_t expected = static_cast<size_t>(std::max(1, bank.tileCount)) * tile_area;
-                if (bank.tileTable.size() != expected) {
-                    State::TileProperties bank_props = final_props;
-                    bank_props.tileCount = std::clamp(bank.tileCount, 1, State::kMaxArbitraryTiles);
-                    bank.tileTable = materializeArbitraryTileTable(state, bank_props);
+                if (!bank_converted[static_cast<size_t>(b)]) {
+                    MaterializeFormulaicBankToArbitrary(
+                        state,
+                        b,
+                        original_props,
+                        all_banks[static_cast<size_t>(b)]);
                 }
             }
             final_props.tileCount = all_banks[static_cast<size_t>(state.activeBankIndex())].tileCount;
@@ -2088,6 +2153,38 @@ AssetOptimizationPlan planAssetOptimization(
         state.terrainSets(),
         options);
     plan.stats = single.stats;
+
+    // Converting a Formulaic multi-bank project to Arbitrary changes the
+    // project-global layout mode, so promote the plan to an all-banks snapshot
+    // and materialize every inactive Formulaic bank before applying.
+    if (bank_count > 1 && state.supportsCharsetBanks() && single.stats.convertedToArbitrary) {
+        const State::TileProperties original_props = state.tileProperties();
+        std::vector<State::CharsetBank> all_banks = state.captureAllCharsetBanks();
+        all_banks[static_cast<size_t>(active_bank)] = std::move(single.after_bank);
+        for (int b = 0; b < bank_count; ++b) {
+            if (b != active_bank) {
+                MaterializeFormulaicBankToArbitrary(
+                    state,
+                    b,
+                    original_props,
+                    all_banks[static_cast<size_t>(b)]);
+            }
+        }
+        plan.afterSnapshot.optimizeAllBanks = true;
+        plan.afterSnapshot.targetBankIndex = active_bank;
+        plan.afterSnapshot.activeBankIndex = active_bank;
+        plan.afterSnapshot.banks = std::move(all_banks);
+        plan.afterSnapshot.tileProperties = single.after_tile_properties;
+        plan.afterSnapshot.tileProperties.tileCount = plan.afterSnapshot.banks[static_cast<size_t>(active_bank)].tileCount;
+        plan.afterSnapshot.maps = std::move(single.updated_maps);
+        plan.afterSnapshot.fontKerning = std::move(single.after_kerning);
+        plan.afterSnapshot.animationSet = std::move(single.after_animation_set);
+        plan.afterSnapshot.terrainSets = std::move(single.after_terrain_sets);
+        plan.afterSnapshot.charIndex = single.after_char_index;
+        plan.afterSnapshot.tileIndex = single.after_tile_index;
+        return plan;
+    }
+
     plan.afterSnapshot.optimizeAllBanks = false;
     plan.afterSnapshot.targetBankIndex = active_bank;
     plan.afterSnapshot.activeBankIndex = active_bank;

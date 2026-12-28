@@ -2815,7 +2815,7 @@ void RenderTilePixelsInto(
     const int tile_area = tile_width * tile_height;
 
     const QRect full_char_rect(0, 0, chars_width, chars_height);
-    const QRect crop_rect = options.sourceCharRegion.isEmpty()
+    const QRect crop_rect = options.sourceCharRegion.isNull()
         ? full_char_rect
         : options.sourceCharRegion.normalized().intersected(full_char_rect);
     if (crop_rect.isEmpty()) {
@@ -3170,17 +3170,17 @@ Result<ImageConversionOutput> convertImageToState(
         EnsurePetsciiRomsRegistered();
 
         const QRect full_char_rect(0, 0, geometry.chars_width, geometry.chars_height);
-        const QRect crop_rect = (options.sourceCharRegion.isValid() && !options.sourceCharRegion.isEmpty())
-            ? options.sourceCharRegion.intersected(full_char_rect)
-            : full_char_rect;
+        const QRect crop_rect = options.sourceCharRegion.isNull()
+            ? full_char_rect
+            : options.sourceCharRegion.normalized().intersected(full_char_rect);
         if (crop_rect.isEmpty()) {
             return Result<ImageConversionOutput>::err(
                 ErrorCode::InvalidDimensions,
                 QStringLiteral("Cropped character region is empty or outside canvas bounds"));
         }
 
-        const int map_width = crop_rect.width();
-        const int map_height = crop_rect.height();
+        const int map_width = options.preserveFullCanvasMap ? geometry.chars_width : crop_rect.width();
+        const int map_height = options.preserveFullCanvasMap ? geometry.chars_height : crop_rect.height();
         if (map_width <= 0 || map_height <= 0 || map_width > State::kMaxMapDim || map_height > State::kMaxMapDim) {
             return Result<ImageConversionOutput>::err(
                 ErrorCode::InvalidDimensions,
@@ -3218,8 +3218,10 @@ Result<ImageConversionOutput> convertImageToState(
 
         const int crop_start_x = crop_rect.x();
         const int crop_start_y = crop_rect.y();
-        const int crop_pixel_width = map_width * 8;
-        const int crop_pixel_height = map_height * 8;
+        const int crop_width = crop_rect.width();
+        const int crop_height = crop_rect.height();
+        const int crop_pixel_width = crop_width * 8;
+        const int crop_pixel_height = crop_height * 8;
         const bool use_lab = (effective_metric == ColorDistanceMetric::kPerceptualLab);
 
         std::vector<LabColor> crop_lab;
@@ -3258,9 +3260,6 @@ Result<ImageConversionOutput> convertImageToState(
                 std::distance(color_histogram.begin(), std::max_element(color_histogram.begin(), color_histogram.end())));
         }
 
-        State::MapBuffer map_cells(static_cast<size_t>(map_width) * static_cast<size_t>(map_height), 0x20U);
-        State::ColorMapBuffer color_cells(static_cast<size_t>(map_width) * static_cast<size_t>(map_height), 1U);
-
         // Identify the blank glyph slot (preferring 0x20 Space in C64 ROMs) so
         // blank/solid-background cells map cleanly to Space instead of '@'.
         const auto is_blank_rom_glyph = [&rom_charset](int glyph_index) noexcept -> bool {
@@ -3285,74 +3284,159 @@ Result<ImageConversionOutput> convertImageToState(
         }
         const uint8_t default_blank_fg = (bg_color == 1U) ? uint8_t { 0U } : uint8_t { 1U };
 
-        // Pixel-major foreground error deltas relative to `bg_color`:
-        // `score(glyph, fg) = base_bg_sum + sum_{bit set at px} (fg_error[px][fg] - bg_error[px])`.
-        std::array<std::array<double, kColorCount>, 64> pixel_deltas { };
-        for (int map_y = 0; map_y < map_height; ++map_y) {
-            const int src_char_y = crop_start_y + map_y;
-            for (int map_x = 0; map_x < map_width; ++map_x) {
-                const int src_char_x = crop_start_x + map_x;
-                double base_bg_sum = 0.0;
+        State::MapBuffer map_cells(static_cast<size_t>(map_width) * static_cast<size_t>(map_height), blank_slot);
+        State::ColorMapBuffer color_cells(static_cast<size_t>(map_width) * static_cast<size_t>(map_height), default_blank_fg);
+
+        // Pre-split all 256 ROM glyphs into 4-bit high/low row nibbles once per
+        // image so per-cell matching evaluates each glyph in 16 L1 LUT lookups.
+        std::array<std::array<uint8_t, 8>, 256> glyph_hi_nibbles { };
+        std::array<std::array<uint8_t, 8>, 256> glyph_lo_nibbles { };
+        for (size_t glyph = 0U; glyph < 256U; ++glyph) {
+            const size_t base = glyph * 8U;
+            for (size_t row = 0U; row < 8U; ++row) {
+                const uint8_t bits = rom_charset[base + row];
+                glyph_hi_nibbles[glyph][row] = static_cast<uint8_t>(bits >> 4U);
+                glyph_lo_nibbles[glyph][row] = static_cast<uint8_t>(bits & 0x0FU);
+            }
+        }
+
+        // Foreground-major error deltas relative to `bg_color`:
+        // `delta_score(glyph, fg) = sum_{bit set at px} (fg_error[px][fg] - bg_error[px])`.
+        // Combined with per-fg negative-delta lower-bound pruning and 4-bit row
+        // nibble LUTs, this yields the exact optimal `(glyph, fg)` per cell.
+        std::array<std::array<double, 64>, kColorCount> fg_pixel_deltas { };
+        std::array<std::array<double, 16>, 8> hi_nibble_lut { };
+        std::array<std::array<double, 16>, 8> lo_nibble_lut { };
+
+        for (int crop_y = 0; crop_y < crop_height; ++crop_y) {
+            const int src_char_y = crop_start_y + crop_y;
+            const int dst_map_y = options.preserveFullCanvasMap ? src_char_y : crop_y;
+            for (int crop_x = 0; crop_x < crop_width; ++crop_x) {
+                const int src_char_x = crop_start_x + crop_x;
+                const int dst_map_x = options.preserveFullCanvasMap ? src_char_x : crop_x;
+
                 for (int local_y = 0; local_y < 8; ++local_y) {
                     const int src_y = (src_char_y * 8) + local_y;
-                    const int crop_y = (map_y * 8) + local_y;
+                    const int crop_pixel_y = (crop_y * 8) + local_y;
                     const size_t src_row_base = (static_cast<size_t>(src_y) * static_cast<size_t>(grid_width))
                         + static_cast<size_t>(src_char_x * 8);
-                    const size_t lab_row_base = (static_cast<size_t>(crop_y) * static_cast<size_t>(crop_pixel_width))
-                        + static_cast<size_t>(map_x * 8);
+                    const size_t lab_row_base = (static_cast<size_t>(crop_pixel_y) * static_cast<size_t>(crop_pixel_width))
+                        + static_cast<size_t>(crop_x * 8);
                     const size_t pixel_row_base = static_cast<size_t>(local_y * 8);
                     for (int local_x = 0; local_x < 8; ++local_x) {
                         const RgbPixel& src = sample_rgb[src_row_base + static_cast<size_t>(local_x)];
                         const LabColor* const lab_ptr = use_lab
                             ? &crop_lab[lab_row_base + static_cast<size_t>(local_x)]
                             : nullptr;
-                        std::array<double, kColorCount>& pixel_fg_errors = pixel_deltas[pixel_row_base + static_cast<size_t>(local_x)];
+                        const double bg_error = ComputeColorDistance(
+                            src, static_cast<int>(bg_color), palette, effective_metric, lab_ptr);
+                        const size_t pixel_index = pixel_row_base + static_cast<size_t>(local_x);
                         for (int fg = 0; fg < kColorCount; ++fg) {
-                            pixel_fg_errors[static_cast<size_t>(fg)] = ComputeColorDistance(
-                                src, fg, palette, effective_metric, lab_ptr);
-                        }
-                        const double bg_error = pixel_fg_errors[static_cast<size_t>(bg_color)];
-                        base_bg_sum += bg_error;
-                        for (int fg = 0; fg < kColorCount; ++fg) {
-                            pixel_fg_errors[static_cast<size_t>(fg)] -= bg_error;
+                            if (fg == static_cast<int>(bg_color)) {
+                                continue;
+                            }
+                            fg_pixel_deltas[static_cast<size_t>(fg)][pixel_index] = ComputeColorDistance(
+                                                                                        src, fg, palette, effective_metric, lab_ptr)
+                                - bg_error;
                         }
                     }
                 }
 
-                double best_score = has_blank_slot ? base_bg_sum : std::numeric_limits<double>::max();
+                double best_delta = has_blank_slot ? 0.0 : std::numeric_limits<double>::max();
                 uint16_t best_glyph = blank_slot;
                 uint8_t best_fg = default_blank_fg;
 
-                for (int glyph = 0; glyph < 256; ++glyph) {
-                    const uint8_t* const glyph_bytes = rom_charset.data() + (static_cast<size_t>(glyph) * 8U);
-                    std::array<double, kColorCount> delta_sums { };
-                    for (int local_y = 0; local_y < 8; ++local_y) {
-                        uint8_t row_bits = glyph_bytes[local_y];
-                        const size_t row_offset = static_cast<size_t>(local_y * 8);
-                        while (row_bits != 0U) {
-                            const unsigned int local_x = static_cast<unsigned int>(std::countl_zero(row_bits));
-                            row_bits = static_cast<uint8_t>(static_cast<unsigned int>(row_bits) ^ (0x80U >> local_x));
-                            const std::array<double, kColorCount>& pixel_delta = pixel_deltas[row_offset + static_cast<size_t>(local_x)];
-                            for (size_t fg = 0U; fg < static_cast<size_t>(kColorCount); ++fg) {
-                                delta_sums[fg] += pixel_delta[fg];
-                            }
+                for (int fg = 0; fg < kColorCount; ++fg) {
+                    if (fg == static_cast<int>(bg_color)) {
+                        continue;
+                    }
+                    const std::array<double, 64>& deltas = fg_pixel_deltas[static_cast<size_t>(fg)];
+
+                    // Exact branch-and-bound lower bound: no glyph can beat the sum
+                    // of all negative pixel deltas for this foreground color.
+                    double min_possible_delta = 0.0;
+                    for (size_t pixel_index = 0U; pixel_index < 64U; ++pixel_index) {
+                        if (deltas[pixel_index] < 0.0) {
+                            min_possible_delta += deltas[pixel_index];
                         }
                     }
-                    for (int fg = 0; fg < kColorCount; ++fg) {
-                        if (fg == static_cast<int>(bg_color)) {
-                            continue;
-                        }
-                        const double score = base_bg_sum + delta_sums[static_cast<size_t>(fg)];
-                        if (score < best_score) {
-                            best_score = score;
+                    if (min_possible_delta > best_delta + 1e-9) {
+                        continue;
+                    }
+
+                    // Build 4-bit row nibble LUTs for this foreground color.
+                    for (size_t row = 0U; row < 8U; ++row) {
+                        const size_t base = row * 8U;
+                        const double h0 = deltas[base + 0U];
+                        const double h1 = deltas[base + 1U];
+                        const double h2 = deltas[base + 2U];
+                        const double h3 = deltas[base + 3U];
+                        std::array<double, 16>& hi_row = hi_nibble_lut[row];
+                        hi_row[0] = 0.0;
+                        hi_row[1] = h3;
+                        hi_row[2] = h2;
+                        hi_row[3] = h2 + h3;
+                        hi_row[4] = h1;
+                        hi_row[5] = h1 + h3;
+                        hi_row[6] = h1 + h2;
+                        hi_row[7] = h1 + h2 + h3;
+                        hi_row[8] = h0;
+                        hi_row[9] = h0 + h3;
+                        hi_row[10] = h0 + h2;
+                        hi_row[11] = h0 + h2 + h3;
+                        hi_row[12] = h0 + h1;
+                        hi_row[13] = h0 + h1 + h3;
+                        hi_row[14] = h0 + h1 + h2;
+                        hi_row[15] = h0 + h1 + h2 + h3;
+
+                        const double l0 = deltas[base + 4U];
+                        const double l1 = deltas[base + 5U];
+                        const double l2 = deltas[base + 6U];
+                        const double l3 = deltas[base + 7U];
+                        std::array<double, 16>& lo_row = lo_nibble_lut[row];
+                        lo_row[0] = 0.0;
+                        lo_row[1] = l3;
+                        lo_row[2] = l2;
+                        lo_row[3] = l2 + l3;
+                        lo_row[4] = l1;
+                        lo_row[5] = l1 + l3;
+                        lo_row[6] = l1 + l2;
+                        lo_row[7] = l1 + l2 + l3;
+                        lo_row[8] = l0;
+                        lo_row[9] = l0 + l3;
+                        lo_row[10] = l0 + l2;
+                        lo_row[11] = l0 + l2 + l3;
+                        lo_row[12] = l0 + l1;
+                        lo_row[13] = l0 + l1 + l3;
+                        lo_row[14] = l0 + l1 + l2;
+                        lo_row[15] = l0 + l1 + l2 + l3;
+                    }
+
+                    for (size_t glyph = 0U; glyph < 256U; ++glyph) {
+                        const std::array<uint8_t, 8>& g_hi = glyph_hi_nibbles[glyph];
+                        const std::array<uint8_t, 8>& g_lo = glyph_lo_nibbles[glyph];
+                        const double delta_sum = hi_nibble_lut[0][g_hi[0]] + lo_nibble_lut[0][g_lo[0]]
+                            + hi_nibble_lut[1][g_hi[1]] + lo_nibble_lut[1][g_lo[1]]
+                            + hi_nibble_lut[2][g_hi[2]] + lo_nibble_lut[2][g_lo[2]]
+                            + hi_nibble_lut[3][g_hi[3]] + lo_nibble_lut[3][g_lo[3]]
+                            + hi_nibble_lut[4][g_hi[4]] + lo_nibble_lut[4][g_lo[4]]
+                            + hi_nibble_lut[5][g_hi[5]] + lo_nibble_lut[5][g_lo[5]]
+                            + hi_nibble_lut[6][g_hi[6]] + lo_nibble_lut[6][g_lo[6]]
+                            + hi_nibble_lut[7][g_hi[7]] + lo_nibble_lut[7][g_lo[7]];
+                        if (delta_sum < best_delta
+                            || (delta_sum == best_delta
+                                && (static_cast<uint16_t>(glyph) < best_glyph
+                                    || (static_cast<uint16_t>(glyph) == best_glyph
+                                        && static_cast<uint8_t>(fg) < best_fg)))) {
+                            best_delta = delta_sum;
                             best_glyph = static_cast<uint16_t>(glyph);
                             best_fg = static_cast<uint8_t>(fg);
                         }
                     }
                 }
 
-                const size_t cell_offset = (static_cast<size_t>(map_y) * static_cast<size_t>(map_width))
-                    + static_cast<size_t>(map_x);
+                const size_t cell_offset = (static_cast<size_t>(dst_map_y) * static_cast<size_t>(map_width))
+                    + static_cast<size_t>(dst_map_x);
                 map_cells[cell_offset] = best_glyph;
                 color_cells[cell_offset] = best_fg;
             }
@@ -3375,7 +3459,13 @@ Result<ImageConversionOutput> convertImageToState(
                 ErrorCode::InvalidDimensions,
                 QStringLiteral("Failed to build PETSCII State"));
         }
+        const uint8_t bg1_color = static_cast<uint8_t>(options.manualBgColors[1] & kColorNibbleMask);
+        const uint8_t bg2_color = static_cast<uint8_t>(options.manualBgColors[2] & kColorNibbleMask);
+        const uint8_t bg3_color = static_cast<uint8_t>(options.manualBgColors[3] & kColorNibbleMask);
         state->setPenColorDirect(State::PEN_BACKGROUND, bg_color);
+        state->setPenColorDirect(State::PEN_MULTICOLOR1, bg1_color);
+        state->setPenColorDirect(State::PEN_MULTICOLOR2, bg2_color);
+        state->setPenColorDirect(State::PEN_BACKGROUND3, bg3_color);
         state->setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR);
         if (!document_name.isEmpty()) {
             state->setLoadedFilenameDirect(document_name);
@@ -3391,6 +3481,9 @@ Result<ImageConversionOutput> convertImageToState(
         output.stats.uniqueTilesBeforeMerge = 256;
         output.stats.finalTileCount = 256;
         output.stats.resolvedBgColors[0] = bg_color;
+        output.stats.resolvedBgColors[1] = bg1_color;
+        output.stats.resolvedBgColors[2] = bg2_color;
+        output.stats.resolvedBgColors[3] = bg3_color;
         return Result<ImageConversionOutput>::ok(std::move(output));
     }
 

@@ -155,6 +155,7 @@ private slots:
     void testPetsciiBlankCellsMapToSpaceNotAtSign();
     void testComputeTargetCanvasAndIndexedDimensionOverflowGuards();
     void testPonytailAuditAlphaPreScaleNoHaloAndOriginal();
+    void testWave3PetsciiPreserveFullCanvasInvertedCropAndSpeed();
 
 private:
     int _savedPalette = Palette::PEPTO;
@@ -2848,6 +2849,95 @@ void TestImageConverter::testPonytailAuditAlphaPreScaleNoHaloAndOriginal()
         QVERIFY(std::abs(semi_pixel.red() - expected_r) <= 1);
         QVERIFY(std::abs(semi_pixel.green() - expected_g) <= 1);
         QVERIFY(std::abs(semi_pixel.blue() - expected_b) <= 1);
+    }
+}
+
+void TestImageConverter::testWave3PetsciiPreserveFullCanvasInvertedCropAndSpeed()
+{
+    // Build a 4x3-char (32x24 px) synthetic image on black background (0) with a
+    // solid white block (color 1) inside cells (1,1)..(3,1) and solid red (color 2) at (0,0).
+    QImage source(32, 24, QImage::Format_ARGB32);
+    source.fill(Palette::getColor(0));
+    for (int y = 0; y < 8; ++y) {
+        for (int x = 0; x < 8; ++x) {
+            source.setPixelColor(x, y, Palette::getColor(2));
+        }
+    }
+    for (int y = 8; y < 16; ++y) {
+        for (int x = 8; x < 32; ++x) {
+            source.setPixelColor(x, y, Palette::getColor(1));
+        }
+    }
+
+    // 1. #29: Inverted crop QRect + preserveFullCanvasMap + manualBgColors[1..3] in PETSCII mode.
+    {
+        vchar64::ImageConversionOptions options;
+        options.petsciiMode = true;
+        options.scaleMode = vchar64::ImageScaleMode::kOriginal;
+        options.registerMode = vchar64::RegisterSelectionMode::kManual;
+        options.manualBgColors = { 0U, 5U, 7U, 11U };
+        // Inverted QRect (negative width -2 from x=3 -> Qt normalizes to QRect(1, 1, 2, 1), cols 1..2, row 1).
+        options.sourceCharRegion = QRect(3, 1, -2, 1);
+        options.preserveFullCanvasMap = true;
+
+        const vchar64::Result<vchar64::ImageConversionOutput> out = vchar64::convertImageToState(source, options);
+        QVERIFY2(out.isOk(), qPrintable(out.isOk() ? QString() : out.error().detail));
+        QCOMPARE(out.value().state->getMapSize(), QSize(4, 3));
+        QCOMPARE(out.value().stats.resolvedBgColors[0], uint8_t { 0U });
+        QCOMPARE(out.value().stats.resolvedBgColors[1], uint8_t { 5U });
+        QCOMPARE(out.value().stats.resolvedBgColors[2], uint8_t { 7U });
+        QCOMPARE(out.value().stats.resolvedBgColors[3], uint8_t { 11U });
+        // Outside crop (0, 0) stays blank space (0x20), inside crop (1, 1)..(2, 1) matches solid block ($A0) in white (1).
+        QCOMPARE(out.value().state->getTileIndexFromMap(QPoint(0, 0)), 0x20);
+        QCOMPARE(out.value().state->getTileIndexFromMap(QPoint(1, 1)), 0xA0);
+        QCOMPARE(out.value().state->getColorFromMap(QPoint(1, 1)), 1);
+        QCOMPARE(out.value().state->getTileIndexFromMap(QPoint(2, 1)), 0xA0);
+        QCOMPARE(out.value().state->getColorFromMap(QPoint(2, 1)), 1);
+        QCOMPARE(out.value().state->getTileIndexFromMap(QPoint(3, 1)), 0x20);
+    }
+
+    // 2. #29: Inverted crop QRect in standard Hi-Res mode normalizes cleanly instead of falling back to full canvas.
+    {
+        vchar64::ImageConversionOptions options;
+        options.characterMode = State::CHARACTER_MODE_HIRES;
+        options.scaleMode = vchar64::ImageScaleMode::kOriginal;
+        options.sourceCharRegion = QRect(3, 1, -2, 1);
+        options.preserveFullCanvasMap = false;
+        const vchar64::Result<vchar64::ImageConversionOutput> out = vchar64::convertImageToState(source, options);
+        QVERIFY2(out.isOk(), qPrintable(out.isOk() ? QString() : out.error().detail));
+        QCOMPARE(out.value().state->getMapSize(), QSize(2, 1));
+    }
+
+    // 3. #30: Optimized PETSCII nibble-LUT + branch-and-bound matcher produces exact glyph matches.
+    {
+        std::vector<uint8_t> custom_rom(static_cast<size_t>(State::CHAR_BUFFER_SIZE), 0U);
+        // Glyph 0x20 = blank, glyph 0x05 = diagonal stripe, glyph 0x77 = checkerboard.
+        for (size_t row = 0U; row < 8U; ++row) {
+            custom_rom[0x05U * 8U + row] = static_cast<uint8_t>(0x80U >> row);
+            custom_rom[0x77U * 8U + row] = (row % 2U == 0U) ? uint8_t { 0xAAU } : uint8_t { 0x55U };
+        }
+        QImage synthetic(16, 8, QImage::Format_ARGB32);
+        synthetic.fill(Palette::getColor(0));
+        for (int row = 0; row < 8; ++row) {
+            synthetic.setPixelColor(row, row, Palette::getColor(14)); // matches glyph 0x05 in color 14
+            for (int col = 0; col < 8; ++col) {
+                if (((row + col) % 2) == 0) {
+                    synthetic.setPixelColor(8 + col, row, Palette::getColor(5)); // matches glyph 0x77 in color 5
+                }
+            }
+        }
+        vchar64::ImageConversionOptions options;
+        options.petsciiMode = true;
+        options.customFixedCharset = custom_rom;
+        options.scaleMode = vchar64::ImageScaleMode::kOriginal;
+        options.registerMode = vchar64::RegisterSelectionMode::kManual;
+        options.manualBgColors[0] = 0U;
+        const vchar64::Result<vchar64::ImageConversionOutput> out = vchar64::convertImageToState(synthetic, options);
+        QVERIFY2(out.isOk(), qPrintable(out.isOk() ? QString() : out.error().detail));
+        QCOMPARE(out.value().state->getTileIndexFromMap(QPoint(0, 0)), 0x05);
+        QCOMPARE(out.value().state->getColorFromMap(QPoint(0, 0)), 14);
+        QCOMPARE(out.value().state->getTileIndexFromMap(QPoint(1, 0)), 0x77);
+        QCOMPARE(out.value().state->getColorFromMap(QPoint(1, 0)), 5);
     }
 }
 

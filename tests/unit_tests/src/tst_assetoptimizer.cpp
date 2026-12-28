@@ -37,6 +37,7 @@ limitations under the License.
 #include <QStringList>
 #include <QtTest>
 
+#include "commands.h"
 #include "core/animation.h"
 #include "core/assetoptimizer.h"
 #include "core/documentimagerenderer.h"
@@ -149,6 +150,7 @@ private slots:
     void testDuplicateTilesAndCharsGuardTileAnimationsAndCharCycles();
     void testPonytailAuditTerrainMaskPreservation();
     void testMultiBankOptimizationActiveOnlyAndAllBanksIsolation();
+    void testWave1MultiBankFormulaicToArbitraryAndAllBanksUnchanged();
 
 private:
     int _savedPalette = Palette::PEPTO;
@@ -2692,6 +2694,204 @@ void TestAssetOptimizer::testMultiBankOptimizationActiveOnlyAndAllBanksIsolation
     QCOMPARE(state.maxTilesForBank(0), 6);
     QCOMPARE(state.maxTilesForBank(1), 6);
     QCOMPARE(DocumentImageRenderer::renderMap(state, 0), before_render);
+}
+
+void TestAssetOptimizer::testWave1MultiBankFormulaicToArbitraryAndAllBanksUnchanged()
+{
+    // 1. Single-bank optimization (`optimizeAllBanks == false`) converting a
+    //    Formulaic multi-bank project to Arbitrary must materialize inactive
+    //    banks instead of leaving them with empty tile tables, and Undo must
+    //    restore Formulaic layout cleanly.
+    {
+        State state;
+        state.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
+        state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
+        state.setMapSize(QSize(4, 1));
+        state.setTileProperties(State::TileProperties { QSize(2, 2), 1, State::TILE_LAYOUT_FORMULA, 64 });
+        QVERIFY(!state.isArbitraryTileLayout());
+        QCOMPARE(state.maxTiles(), 64);
+
+        State::RoomGridConfig grid;
+        grid.enabled = true;
+        grid.roomSize = QSize(2, 1);
+        state.setRoomGridDirect(grid);
+
+        // Bank 0 (Room 0): tiles 1 and 2 have identical 2x2 glyphs so removing
+        // duplicates forces a Formulaic -> Arbitrary conversion.
+        {
+            State::CharsetBuffer buf = state.charset();
+            for (int c = 0; c < 4; ++c) {
+                const uint8_t pattern = static_cast<uint8_t>(0x11U + static_cast<unsigned int>(c));
+                std::fill_n(buf.data() + static_cast<size_t>(4 + c) * 8U, 8U, pattern);
+                std::fill_n(buf.data() + static_cast<size_t>(8 + c) * 8U, 8U, pattern);
+            }
+            state.setCharsetBytes(buf.data(), buf.size());
+        }
+
+        // Bank 1 (Room 1): distinct glyphs in tile 5 (chars 20..23) and non-zero char 0.
+        const int bank1 = state.addCharsetBank(QStringLiteral("InactiveFormulaic"), -1, nullptr, 0, 1);
+        QCOMPARE(bank1, 1);
+        {
+            State::CharsetBuffer buf = state.charset();
+            std::fill_n(buf.data(), 8U, uint8_t { 0x81U });
+            for (int c = 0; c < 4; ++c) {
+                const uint8_t pattern = static_cast<uint8_t>(0xA0U + static_cast<unsigned int>(c));
+                std::fill_n(buf.data() + static_cast<size_t>(20 + c) * 8U, 8U, pattern);
+            }
+            state.setCharsetBytes(buf.data(), buf.size());
+        }
+
+        state.mapPaint(QPoint(0, 0), 1, false);
+        state.mapPaint(QPoint(1, 0), 2, false);
+        state.mapPaint(QPoint(2, 0), 5, false);
+        state.mapPaint(QPoint(3, 0), 0, false);
+
+        const QImage before_render = DocumentImageRenderer::renderMap(state, 0);
+
+        state.setActiveBankIndex(0);
+        vchar64::AssetOptimizationOptions single_bank_opts;
+        single_bank_opts.removeUnusedTiles = true;
+        single_bank_opts.removeDuplicateTiles = true;
+        single_bank_opts.keepIndexZero = true;
+        single_bank_opts.optimizeAllBanks = false;
+
+        const vchar64::AssetOptimizationStats stats = state.optimizeAssets(single_bank_opts);
+        QVERIFY(stats.changed);
+        QVERIFY(stats.convertedToArbitrary);
+        QVERIFY(state.isArbitraryTileLayout());
+        QVERIFY(state.maxTilesForBank(0) < 64);
+        // Inactive Bank 1 must preserve all 64 materialized 2x2 tiles intact.
+        QCOMPARE(state.maxTilesForBank(1), 64);
+        QCOMPARE(state.getTileTableForBank(1).size(), static_cast<size_t>(64 * 4));
+        QCOMPARE(state.getTileCharIndexForBank(1, 5, 0, 0), 20);
+        QCOMPARE(state.getTileCharIndexForBank(1, 5, 1, 0), 21);
+        QCOMPARE(state.getTileCharIndexForBank(1, 5, 0, 1), 22);
+        QCOMPARE(state.getTileCharIndexForBank(1, 5, 1, 1), 23);
+        QCOMPARE(DocumentImageRenderer::renderMap(state, 0), before_render);
+
+        // Undo must restore Formulaic mode and all bank tiles cleanly.
+        state.undo();
+        QVERIFY(!state.isArbitraryTileLayout());
+        QCOMPARE(state.maxTilesForBank(0), 64);
+        QCOMPARE(state.maxTilesForBank(1), 64);
+        QCOMPARE(DocumentImageRenderer::renderMap(state, 0), before_render);
+    }
+
+    // 2. `optimizeAllBanks == true` where Bank 0 converts Formulaic -> Arbitrary
+    //    while Bank 1 has zero changes (every tile is used & unique) must not
+    //    read a stale/zero `bank.tileCount` and destroy Bank 1's tiles 1..63.
+    {
+        State state;
+        state.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
+        state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
+        state.setMapSize(QSize(64, 1));
+        state.setTileProperties(State::TileProperties { QSize(2, 2), 1, State::TILE_LAYOUT_FORMULA, 64 });
+
+        // Bank 0 (Map 0): duplicate tiles 1 & 2, unused tiles 3..63.
+        {
+            State::CharsetBuffer buf = state.charset();
+            for (int c = 0; c < 4; ++c) {
+                const uint8_t pattern = static_cast<uint8_t>(0x33U + static_cast<unsigned int>(c));
+                std::fill_n(buf.data() + static_cast<size_t>(4 + c) * 8U, 8U, pattern);
+                std::fill_n(buf.data() + static_cast<size_t>(8 + c) * 8U, 8U, pattern);
+            }
+            state.setCharsetBytes(buf.data(), buf.size());
+        }
+        state.mapPaint(QPoint(0, 0), 1, false);
+        state.mapPaint(QPoint(1, 0), 2, false);
+
+        // Bank 1 (Map 1): all 64 tiles painted and unique so Bank 1 has no changes.
+        state.mapAdd();
+        const int bank1 = state.addCharsetBank(QStringLiteral("FullUniqueBank"), -1, nullptr, 1, -1);
+        QCOMPARE(bank1, 1);
+        {
+            State::CharsetBuffer buf = state.charset();
+            for (int t = 0; t < 64; ++t) {
+                for (int c = 0; c < 4; ++c) {
+                    const int ch = t * 4 + c;
+                    buf[static_cast<size_t>(ch) * 8U + 0U] = static_cast<uint8_t>(ch & 0xFF);
+                    buf[static_cast<size_t>(ch) * 8U + 1U] = static_cast<uint8_t>((ch ^ 0xA5) & 0xFF);
+                }
+            }
+            state.setCharsetBytes(buf.data(), buf.size());
+        }
+        state.setMapIndex(1);
+        for (int t = 0; t < 64; ++t) {
+            state.mapPaint(QPoint(t, 0), t, false);
+        }
+
+        // Switch back to Bank 0 / Map 0 so Bank 1 is inactive.
+        state.setMapIndex(0);
+        state.setActiveBankIndex(0);
+        const MapRenderSnapshot before = SnapshotMaps(state);
+
+        vchar64::AssetOptimizationOptions all_banks_opts;
+        all_banks_opts.removeUnusedTiles = true;
+        all_banks_opts.removeDuplicateTiles = true;
+        all_banks_opts.keepIndexZero = true;
+        all_banks_opts.optimizeAllBanks = true;
+
+        const vchar64::AssetOptimizationStats stats = state.optimizeAssets(all_banks_opts);
+        QVERIFY(stats.changed);
+        QVERIFY(stats.convertedToArbitrary);
+        QVERIFY(state.isArbitraryTileLayout());
+        QVERIFY(state.maxTilesForBank(0) < 64);
+        QCOMPARE(state.maxTilesForBank(1), 64);
+        QCOMPARE(state.getTileTableForBank(1).size(), static_cast<size_t>(64 * 4));
+        QCOMPARE(state.getTileCharIndexForBank(1, 63, 1, 1), 255);
+        AssertMapPixelsEqual(state, before);
+
+        state.undo();
+        QVERIFY(!state.isArbitraryTileLayout());
+        QCOMPARE(state.maxTilesForBank(0), 64);
+        QCOMPARE(state.maxTilesForBank(1), 64);
+        AssertMapPixelsEqual(state, before);
+    }
+
+    // 3. Defensive hardening: pushing a single-bank snapshot (`optimizeAllBanks == false`)
+    //    directly via `OptimizeAssetsCommand` that converts a multi-bank Formulaic project
+    //    to Arbitrary must still materialize inactive banks and capture `_before.banks` for Undo.
+    {
+        State state;
+        state.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
+        state.setMapSize(QSize(2, 1));
+        state.setTileProperties(State::TileProperties { QSize(2, 2), 1, State::TILE_LAYOUT_FORMULA, 64 });
+        const int bank1 = state.addCharsetBank(QStringLiteral("DefensiveBank1"), -1, nullptr, -1, -1);
+        QCOMPARE(bank1, 1);
+        state.setActiveBankIndex(0);
+
+        State::AssetOptimizationSnapshot single_bank_snapshot;
+        single_bank_snapshot.optimizeAllBanks = false;
+        single_bank_snapshot.targetBankIndex = 0;
+        single_bank_snapshot.activeBankIndex = 0;
+        single_bank_snapshot.charset = state.charset();
+        single_bank_snapshot.tileColors = state.tileColors();
+        single_bank_snapshot.tileScreenColors = state.tileScreenColors();
+        single_bank_snapshot.charColors = state.charColors();
+        single_bank_snapshot.tileProperties = State::TileProperties {
+            QSize(2, 2),
+            1,
+            State::TILE_LAYOUT_ARBITRARY,
+            4
+        };
+        single_bank_snapshot.tileTable = vchar64::materializeArbitraryTileTable(
+            state,
+            single_bank_snapshot.tileProperties);
+        single_bank_snapshot.maps = state.maps();
+
+        state.getUndoStack()->push(
+            new OptimizeAssetsCommand(&state, std::move(single_bank_snapshot), QStringLiteral("Direct Single-Bank")));
+        QVERIFY(state.isArbitraryTileLayout());
+        QCOMPARE(state.maxTilesForBank(0), 4);
+        QCOMPARE(state.maxTilesForBank(1), 64);
+        QCOMPARE(state.getTileTableForBank(1).size(), static_cast<size_t>(64 * 4));
+        QCOMPARE(state.getTileCharIndexForBank(1, 5, 0, 0), 20);
+
+        state.undo();
+        QVERIFY(!state.isArbitraryTileLayout());
+        QCOMPARE(state.maxTilesForBank(0), 64);
+        QCOMPARE(state.maxTilesForBank(1), 64);
+    }
 }
 
 QTEST_GUILESS_MAIN(TestAssetOptimizer)
