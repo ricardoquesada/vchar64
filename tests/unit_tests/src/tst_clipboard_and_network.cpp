@@ -478,6 +478,7 @@ private slots:
     void testWave3ClipboardPreviewAndAutoUpdater();
     void testWave4AutoUpdaterTimeoutAndSanitizerLinearSpeed();
     void testAuditWave6AutoUpdaterVersionCompareAndPreviewAbort();
+    void testPonytailAuditAutoUpdaterDomainPinningAndUserInfoRejection();
 
 private:
     QTemporaryDir temp_settings_dir_;
@@ -4816,6 +4817,43 @@ void TestClipboardAndNetwork::testAuditWave6AutoUpdaterVersionCompareAndPreviewA
         QCoreApplication::processEvents();
         QCOMPARE(disconnected_spy.count(), 1);
     }
+}
+
+void TestClipboardAndNetwork::testPonytailAuditAutoUpdaterDomainPinningAndUserInfoRejection()
+{
+    // #12: isStrictHttpsUrl rejects userInfo (`github.com@evil.example`), and
+    // processReleasePayload rejects non-GitHub hosts or path-traversal URLs.
+    QVERIFY(!AutoUpdater::isStrictHttpsUrl(QUrl(QStringLiteral("https://github.com@evil.example/vchar64.dmg"))));
+    QVERIFY(AutoUpdater::isStrictHttpsUrl(QUrl(QStringLiteral("https://github.com/ricardoquesada/vchar64/releases/tag/v2.0.0"))));
+
+    AutoUpdater updater;
+    updater.setCurrentVersion(QStringLiteral("1.0.0"));
+    QSignalSpy update_available_spy(&updater, &AutoUpdater::updateAvailable);
+    QSignalSpy check_failed_spy(&updater, &AutoUpdater::checkFailed);
+
+    const std::array<QByteArray, 4> rejected_urls = {
+        QByteArrayLiteral("https://github.com@evil.example/ricardoquesada/vchar64/releases/tag/v2.0.0"),
+        QByteArrayLiteral("https://evil.example/ricardoquesada/vchar64/releases/tag/v2.0.0"),
+        QByteArrayLiteral("https://github.com/otheruser/vchar64/releases/tag/v2.0.0"),
+        QByteArrayLiteral("https://github.com/ricardoquesada/vchar64/../../evil/releases/tag/v2.0.0"),
+    };
+    for (const QByteArray& bad_url : rejected_urls) {
+        update_available_spy.clear();
+        check_failed_spy.clear();
+        const QByteArray payload = QByteArrayLiteral("{\"tag_name\":\"v2.0.0\",\"html_url\":\"")
+            + bad_url
+            + QByteArrayLiteral("\",\"body\":\"Notes\"}");
+        updater.processReleasePayload(payload);
+        QCOMPARE(update_available_spy.count(), 0);
+        QCOMPARE(check_failed_spy.count(), 1);
+    }
+
+    update_available_spy.clear();
+    check_failed_spy.clear();
+    updater.processReleasePayload(QByteArrayLiteral(
+        "{\"tag_name\":\"v2.0.0\",\"html_url\":\"https://github.com/ricardoquesada/vchar64/releases/tag/v2.0.0\",\"body\":\"Notes\"}"));
+    QCOMPARE(update_available_spy.count(), 1);
+    QCOMPARE(check_failed_spy.count(), 0);
 }
 
 QTEST_GUILESS_MAIN(TestClipboardAndNetwork)

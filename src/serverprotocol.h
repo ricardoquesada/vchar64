@@ -122,9 +122,6 @@ struct vchar64d_proto_ping {
     uint8_t something;
 };
 
-/* Wire protocol version (0x00) exchanged in TYPE_HELLO upon TCP connection setup. */
-#define PROTO_VERSION 0x00
-
 /* TYPE_HELLO handshake payload (1 byte). */
 struct vchar64d_proto_hello {
     uint8_t version;

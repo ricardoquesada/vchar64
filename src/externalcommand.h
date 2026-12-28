@@ -44,6 +44,17 @@ namespace ExternalCommand {
     const QString& cliBinary,
     bool shellQuote = false);
 
+// Expands macros using explicit Windows `cmd.exe` quoting rules regardless of
+// host OS (shared by Windows runtime execution and cross-platform unit tests).
+// When `shellQuote` is true (default), escapes each expanded value for
+// `cmd.exe` double-quoted and unquoted contexts.
+[[nodiscard]] QString expandMacrosForWindows(
+    const QString& commandTemplate,
+    const QString& projectFile,
+    const QString& exportFile,
+    const QString& cliBinary,
+    bool shellQuote = true);
+
 // Formats raw Windows `cmd.exe` native arguments (`/S /C "<expandedCommand>"`)
 // for `QProcess::setNativeArguments()`, avoiding MSVCRT `\"` re-quoting.
 [[nodiscard]] QString buildWindowsCmdNativeArguments(const QString& expandedCommand);

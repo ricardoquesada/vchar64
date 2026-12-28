@@ -54,7 +54,11 @@ private:
     void startProcess();
     void appendOutput(const QString& chunk);
     [[nodiscard]] bool isProcessTreeAlive() const;
-    void terminateProcessTree(bool forceKill);
+    // Signals or kills the spawned process tree. When `forceKill` is true,
+    // sends SIGKILL / `taskkill /F`; when `synchronous` is true (shutdown path
+    // on Windows), waits up to a bounded deadline for `taskkill` to finish
+    // instead of dispatching asynchronously.
+    void terminateProcessTree(bool forceKill, bool synchronous = false);
     [[nodiscard]] bool stopRunningProcess();
 
     QString _commandLabel;

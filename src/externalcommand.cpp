@@ -38,10 +38,10 @@ constexpr std::array<QLatin1StringView, 6> kMacroTokens = {
     QLatin1StringView("%clibin"),
 };
 
-#ifdef Q_OS_WIN
 // Appends `raw_value` inside an already-open `cmd.exe` double-quoted literal,
 // neutralizing `%VAR%`, embedded `"`, line breaks, and (when
-// `followed_by_closing_quote` is true) trailing backslashes without introducing
+// `followed_by_closing_quote` is true) trailing backslashes — including any
+// literal backslashes already at the end of `output` — without introducing
 // empty `""` pairs that `CommandLineToArgvW` would decode as literal quotes.
 void AppendWindowsInsideDoubleQuotes(
     QString& output,
@@ -49,6 +49,9 @@ void AppendWindowsInsideDoubleQuotes(
     bool followed_by_closing_quote)
 {
     qsizetype pending_backslashes = 0;
+    for (qsizetype index = output.size() - 1; index >= 0 && output.at(index) == QLatin1Char('\\'); --index) {
+        ++pending_backslashes;
+    }
     for (const QChar ch : raw_value) {
         if (ch == QLatin1Char('\r') || ch == QLatin1Char('\n')) {
             pending_backslashes = 0;
@@ -88,7 +91,7 @@ void AppendWindowsInsideDoubleQuotes(
 // Escapes `raw_value` for safe inclusion as a double-quoted argument in
 // `cmd.exe /C`, neutralizing `%VAR%`, embedded `"`, trailing `\`, and line
 // breaks so untrusted paths cannot inject shell commands.
-[[nodiscard]] QString QuoteShellArgument(const QString& raw_value)
+[[nodiscard]] QString QuoteWindowsShellArgument(const QString& raw_value)
 {
     if (raw_value.isEmpty()) {
         return QStringLiteral("\"\"");
@@ -144,11 +147,12 @@ void AppendWindowsInsideDoubleQuotes(
     close_quotes();
     return quoted.isEmpty() ? QStringLiteral("\"\"") : quoted;
 }
-#else
+
+#ifndef Q_OS_WIN
 // Wraps `raw_value` in POSIX single quotes (`'...'`), replacing internal `'`
 // with `'\''` so `$()`, backticks, spaces, globs, and shell operators are
 // always treated literally.
-[[nodiscard]] QString QuoteShellArgument(const QString& raw_value)
+[[nodiscard]] QString QuotePosixShellArgument(const QString& raw_value)
 {
     QString quoted;
     quoted.reserve(raw_value.size() + 2);
@@ -180,18 +184,39 @@ void AppendWindowsInsideDoubleQuotes(
     return escaped;
 }
 
-// Tracks nested POSIX quoting and `$(...)` command-substitution scopes.
-// Backtick substitutions are unescaped and expanded recursively via
-// `ExpandPosixSegment()` per POSIX 2.6.3 so double-quoted backticks
-// (e.g. `` "`echo \"%projectfile\"`" ``) and nested backticks apply exact
-// per-layer backslash rules.
+// Escapes `\`, `"`, `$`, and `` ` `` with backslashes for safe literal
+// inclusion inside a POSIX double-quoted string (including nested `"..."`
+// inside `"${...}"` parameter expansions).
+[[nodiscard]] QString EscapeInsideDoubleQuotes(const QString& raw_value)
+{
+    QString escaped;
+    escaped.reserve(raw_value.size() + 8);
+    for (const QChar ch : raw_value) {
+        if (ch == QLatin1Char('\\')
+            || ch == QLatin1Char('"')
+            || ch == QLatin1Char('$')
+            || ch == QLatin1Char('`')) {
+            escaped.append(QLatin1Char('\\'));
+        }
+        escaped.append(ch);
+    }
+    return escaped;
+}
+
+// Tracks nested POSIX quoting, `$(...)` command-substitution, and `${...}`
+// parameter-expansion scopes. Backtick substitutions are unescaped and
+// expanded recursively via `ExpandPosixSegment()` per POSIX 2.6.3 so
+// double-quoted backticks (e.g. `` "`echo \"%projectfile\"`" ``) and nested
+// backticks apply exact per-layer backslash rules.
 struct PosixQuoteFrame {
     enum class Kind {
         kRoot,
         kDollarParen,
+        kDollarBrace,
     };
 
     Kind kind = Kind::kRoot;
+    bool parent_in_double_quote = false;
     bool in_double_quote = false;
     bool in_single_quote = false;
     bool just_opened_quote = false;
@@ -296,7 +321,7 @@ constexpr int kMaxBacktickRecursionDepth = 32;
 }
 
 // Expands macros inside a POSIX shell command segment with full quote,
-// `$(...)`, `case...esac`, and recursive backtick-layer tracking.
+// `${...}`, `$(...)`, `case...esac`, and recursive backtick-layer tracking.
 [[nodiscard]] QString ExpandPosixSegment(
     QStringView segment,
     const std::array<QString, 6>& macro_values,
@@ -350,11 +375,27 @@ constexpr int kMaxBacktickRecursionDepth = 32;
                 frame.at_command_position = false;
                 frame.at_word_start = false;
 
+                // Per POSIX 2.6.2, inside double-quoted `${...}` parameter
+                // expansion, single quotes are literal and nested `"..."`
+                // stays double-quoted rather than closing the outer quote.
+                if (frame.kind == PosixQuoteFrame::Kind::kDollarBrace && frame.parent_in_double_quote) {
+                    if (frame.in_double_quote) {
+                        expanded.append(EscapeInsideDoubleQuotes(raw_value));
+                    } else {
+                        expanded.append(QLatin1Char('"'));
+                        expanded.append(EscapeInsideDoubleQuotes(raw_value));
+                        expanded.append(QLatin1Char('"'));
+                    }
+                    cursor = next_cursor;
+                    frame.just_opened_quote = false;
+                    continue;
+                }
+
                 if (frame.in_single_quote) {
                     if (frame.just_opened_quote && has_next
                         && segment.at(next_cursor) == QLatin1Char('\'')) {
                         expanded.chop(1);
-                        expanded.append(QuoteShellArgument(raw_value));
+                        expanded.append(QuotePosixShellArgument(raw_value));
                         cursor = next_cursor + 1;
                         frame.in_single_quote = false;
                         frame.just_opened_quote = false;
@@ -369,7 +410,7 @@ constexpr int kMaxBacktickRecursionDepth = 32;
                     if (frame.just_opened_quote && has_next
                         && segment.at(next_cursor) == QLatin1Char('"')) {
                         expanded.chop(1);
-                        expanded.append(QuoteShellArgument(raw_value));
+                        expanded.append(QuotePosixShellArgument(raw_value));
                         cursor = next_cursor + 1;
                         frame.in_double_quote = false;
                         frame.just_opened_quote = false;
@@ -380,7 +421,7 @@ constexpr int kMaxBacktickRecursionDepth = 32;
                     } else {
                         expanded.append(QLatin1Char('"'));
                     }
-                    expanded.append(QuoteShellArgument(raw_value));
+                    expanded.append(QuotePosixShellArgument(raw_value));
                     if (has_next && segment.at(next_cursor) == QLatin1Char('"')) {
                         cursor = next_cursor + 1;
                         frame.in_double_quote = false;
@@ -392,7 +433,7 @@ constexpr int kMaxBacktickRecursionDepth = 32;
                     }
                     continue;
                 }
-                expanded.append(QuoteShellArgument(raw_value));
+                expanded.append(QuotePosixShellArgument(raw_value));
                 cursor = next_cursor;
                 frame.just_opened_quote = false;
                 continue;
@@ -409,20 +450,49 @@ constexpr int kMaxBacktickRecursionDepth = 32;
             frame.at_word_start = false;
             continue;
         }
-        if (current == QLatin1Char('$') && !frame.in_single_quote
-            && cursor + 1 < length && segment.at(cursor + 1) == QLatin1Char('(')) {
-            frame.just_opened_quote = false;
-            frame.at_command_position = false;
-            frame.at_word_start = false;
-            PosixQuoteFrame nested;
-            nested.kind = PosixQuoteFrame::Kind::kDollarParen;
-            quote_stack.push_back(nested);
-            expanded.append(QStringLiteral("$("));
-            cursor += 2;
+        if (current == QLatin1Char('$') && !frame.in_single_quote && cursor + 1 < length) {
+            const QChar next_char = segment.at(cursor + 1);
+            if (next_char == QLatin1Char('(')) {
+                frame.just_opened_quote = false;
+                frame.at_command_position = false;
+                frame.at_word_start = false;
+                PosixQuoteFrame nested;
+                nested.kind = PosixQuoteFrame::Kind::kDollarParen;
+                quote_stack.push_back(nested);
+                expanded.append(QStringLiteral("$("));
+                cursor += 2;
+                continue;
+            }
+            if (next_char == QLatin1Char('{')) {
+                const bool enclosing_double_quote = frame.in_double_quote
+                    || (frame.kind == PosixQuoteFrame::Kind::kDollarBrace && frame.parent_in_double_quote);
+                frame.just_opened_quote = false;
+                frame.at_command_position = false;
+                frame.at_word_start = false;
+                PosixQuoteFrame nested;
+                nested.kind = PosixQuoteFrame::Kind::kDollarBrace;
+                nested.parent_in_double_quote = enclosing_double_quote;
+                nested.at_command_position = false;
+                nested.at_word_start = false;
+                quote_stack.push_back(nested);
+                expanded.append(QStringLiteral("${"));
+                cursor += 2;
+                continue;
+            }
+        }
+        if (current == QLatin1Char('}') && frame.kind == PosixQuoteFrame::Kind::kDollarBrace
+            && !frame.in_single_quote && !frame.in_double_quote) {
+            quote_stack.pop_back();
+            quote_stack.back().just_opened_quote = false;
+            quote_stack.back().at_command_position = false;
+            quote_stack.back().at_word_start = false;
+            expanded.append(current);
+            ++cursor;
             continue;
         }
         if (current == QLatin1Char('`') && !frame.in_single_quote && backtick_depth < kMaxBacktickRecursionDepth) {
-            const bool parent_in_double_quote = frame.in_double_quote;
+            const bool parent_in_double_quote = frame.in_double_quote
+                || (frame.kind == PosixQuoteFrame::Kind::kDollarBrace && frame.parent_in_double_quote);
             frame.just_opened_quote = false;
             frame.at_command_position = false;
             frame.at_word_start = false;
@@ -523,7 +593,8 @@ constexpr int kMaxBacktickRecursionDepth = 32;
                 }
             }
         }
-        if (current == QLatin1Char('\'') && !frame.in_double_quote) {
+        if (current == QLatin1Char('\'') && !frame.in_double_quote
+            && !(frame.kind == PosixQuoteFrame::Kind::kDollarBrace && frame.parent_in_double_quote)) {
             frame.in_single_quote = !frame.in_single_quote;
             frame.just_opened_quote = frame.in_single_quote;
             frame.at_command_position = false;
@@ -564,52 +635,20 @@ constexpr int kMaxBacktickRecursionDepth = 32;
 }
 #endif
 
-} // namespace
-
-namespace ExternalCommand {
-
-QString expandMacros(
-    const QString& command_template,
-    const QString& project_file,
-    const QString& export_file,
-    const QString& cli_binary,
+// Expands macros inside a Windows `cmd.exe` command template (or unquoted
+// plain text when `shell_quote` is false).
+[[nodiscard]] QString ExpandWindowsOrPlainTemplate(
+    QStringView template_view,
+    const std::array<QString, 6>& macro_values,
     bool shell_quote)
 {
-    const QString project_dir = project_file.isEmpty()
-        ? QString()
-        : QFileInfo(project_file).absolutePath();
-    const QString project_name = project_file.isEmpty()
-        ? QString()
-        : QFileInfo(project_file).completeBaseName();
-    const QString export_dir = export_file.isEmpty()
-        ? QString()
-        : QFileInfo(export_file).absolutePath();
-
-    const std::array<QString, 6> macro_values = {
-        project_file,
-        project_dir,
-        project_name,
-        export_file,
-        export_dir,
-        cli_binary,
-    };
-
-    const QStringView template_view(command_template);
-#ifndef Q_OS_WIN
-    if (shell_quote) {
-        return ExpandPosixSegment(template_view, macro_values, /*backtick_depth=*/0);
-    }
-#endif
-
     const qsizetype length = template_view.size();
 
     QString expanded;
     expanded.reserve(length + 32);
 
-#ifdef Q_OS_WIN
     bool in_double_quote = false;
     bool just_opened_quote = false;
-#endif
 
     qsizetype cursor = 0;
     while (cursor < length) {
@@ -633,18 +672,15 @@ QString expandMacros(
                 if (!shell_quote) {
                     expanded.append(raw_value);
                     cursor = next_cursor;
-#ifdef Q_OS_WIN
                     just_opened_quote = false;
-#endif
                     continue;
                 }
 
-#ifdef Q_OS_WIN
                 const bool has_next = (next_cursor < length);
                 if (in_double_quote && just_opened_quote && has_next
                     && template_view.at(next_cursor) == QLatin1Char('"')) {
                     expanded.chop(1);
-                    expanded.append(QuoteShellArgument(raw_value));
+                    expanded.append(QuoteWindowsShellArgument(raw_value));
                     cursor = next_cursor + 1;
                     in_double_quote = false;
                     just_opened_quote = false;
@@ -658,15 +694,13 @@ QString expandMacros(
                     just_opened_quote = false;
                     continue;
                 }
-                expanded.append(QuoteShellArgument(raw_value));
+                expanded.append(QuoteWindowsShellArgument(raw_value));
                 cursor = next_cursor;
                 just_opened_quote = false;
                 continue;
-#endif
             }
         }
 
-#ifdef Q_OS_WIN
         if (shell_quote && current == QLatin1Char('"')) {
             in_double_quote = !in_double_quote;
             just_opened_quote = in_double_quote;
@@ -675,13 +709,70 @@ QString expandMacros(
             continue;
         }
         just_opened_quote = false;
-#endif
 
         expanded.append(current);
         ++cursor;
     }
 
     return expanded;
+}
+
+// Builds the 6-element macro value table from input paths.
+[[nodiscard]] std::array<QString, 6> BuildMacroValues(
+    const QString& project_file,
+    const QString& export_file,
+    const QString& cli_binary)
+{
+    const QString project_dir = project_file.isEmpty()
+        ? QString()
+        : QFileInfo(project_file).absolutePath();
+    const QString project_name = project_file.isEmpty()
+        ? QString()
+        : QFileInfo(project_file).completeBaseName();
+    const QString export_dir = export_file.isEmpty()
+        ? QString()
+        : QFileInfo(export_file).absolutePath();
+
+    return {
+        project_file,
+        project_dir,
+        project_name,
+        export_file,
+        export_dir,
+        cli_binary,
+    };
+}
+
+} // namespace
+
+namespace ExternalCommand {
+
+QString expandMacros(
+    const QString& command_template,
+    const QString& project_file,
+    const QString& export_file,
+    const QString& cli_binary,
+    bool shell_quote)
+{
+    const std::array<QString, 6> macro_values = BuildMacroValues(project_file, export_file, cli_binary);
+    const QStringView template_view(command_template);
+#ifndef Q_OS_WIN
+    if (shell_quote) {
+        return ExpandPosixSegment(template_view, macro_values, /*backtick_depth=*/0);
+    }
+#endif
+    return ExpandWindowsOrPlainTemplate(template_view, macro_values, shell_quote);
+}
+
+QString expandMacrosForWindows(
+    const QString& command_template,
+    const QString& project_file,
+    const QString& export_file,
+    const QString& cli_binary,
+    bool shell_quote)
+{
+    const std::array<QString, 6> macro_values = BuildMacroValues(project_file, export_file, cli_binary);
+    return ExpandWindowsOrPlainTemplate(QStringView(command_template), macro_values, shell_quote);
 }
 
 QString buildWindowsCmdNativeArguments(const QString& expanded_command)

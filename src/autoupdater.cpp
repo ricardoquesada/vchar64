@@ -18,6 +18,7 @@ limitations under the License.
 
 #include <algorithm>
 #include <atomic>
+#include <cstdint>
 #include <limits>
 #include <memory>
 #include <utility>
@@ -48,6 +49,10 @@ limitations under the License.
 #include <QVersionNumber>
 
 namespace {
+
+// Multiplier on the per-chunk idle timeout bounding total wall-clock request
+// time against slow-drip responses that repeatedly reset the idle timer.
+constexpr int64_t kOverallDeadlineMultiplier = 3;
 
 // Strips a leading 'v'/'V' prefix from a Git tag or version string.
 [[nodiscard]] QString StripLeadingVersionPrefix(const QString& raw_version)
@@ -515,6 +520,13 @@ public:
                 onTransferTimeout();
             });
         }
+        if (!_overallDeadlineTimer) {
+            _overallDeadlineTimer = std::make_unique<QTimer>(this);
+            _overallDeadlineTimer->setSingleShot(true);
+            connect(_overallDeadlineTimer.get(), &QTimer::timeout, this, [this]() {
+                onTransferTimeout();
+            });
+        }
 
         _rawResponse.clear();
         _oversizeAborted = false;
@@ -556,6 +568,10 @@ public:
         });
 
         _timeoutTimer->start(_transferTimeoutMs);
+        const int64_t overall_deadline_ms = std::min<int64_t>(
+            static_cast<int64_t>(_transferTimeoutMs) * kOverallDeadlineMultiplier,
+            static_cast<int64_t>(std::numeric_limits<int>::max()));
+        _overallDeadlineTimer->start(static_cast<int>(overall_deadline_ms));
     }
 
     // Tears down all network objects on the worker thread before thread exit.
@@ -565,8 +581,12 @@ public:
         if (_timeoutTimer) {
             _timeoutTimer->stop();
         }
+        if (_overallDeadlineTimer) {
+            _overallDeadlineTimer->stop();
+        }
         abortActiveReply();
         _rawResponse.clear();
+        _overallDeadlineTimer.reset();
         _timeoutTimer.reset();
         _qnam.reset();
         _usingCustomQnam = false;
@@ -594,6 +614,9 @@ private:
         if (chunk.size() > (AutoUpdater::kMaxResponseBytes - _rawResponse.size())) {
             if (_timeoutTimer) {
                 _timeoutTimer->stop();
+            }
+            if (_overallDeadlineTimer) {
+                _overallDeadlineTimer->stop();
             }
             _oversizeAborted = true;
             _rawResponse.clear();
@@ -624,6 +647,12 @@ private:
         if (_shuttingDown.load(std::memory_order_acquire)) {
             return;
         }
+        if (_timeoutTimer) {
+            _timeoutTimer->stop();
+        }
+        if (_overallDeadlineTimer) {
+            _overallDeadlineTimer->stop();
+        }
         _timedOut = true;
         if (_reply != nullptr) {
             _reply->abort();
@@ -636,6 +665,9 @@ private:
     {
         if (_timeoutTimer) {
             _timeoutTimer->stop();
+        }
+        if (_overallDeadlineTimer) {
+            _overallDeadlineTimer->stop();
         }
 
         QNetworkReply* const finished_reply = _reply;
@@ -723,6 +755,7 @@ private:
     std::atomic<bool> _shuttingDown { false };
     std::unique_ptr<QNetworkAccessManager> _qnam;
     std::unique_ptr<QTimer> _timeoutTimer;
+    std::unique_ptr<QTimer> _overallDeadlineTimer;
     QNetworkReply* _reply = nullptr;
     QByteArray _rawResponse;
     bool _oversizeAborted = false;
@@ -881,7 +914,11 @@ void AutoUpdater::processReleasePayload(const QByteArray& utf8_json)
 
     const QString raw_url = release.value(QStringLiteral("html_url")).toString().trimmed();
     const QUrl parsed_download_url(raw_url, QUrl::StrictMode);
-    if (raw_url.isEmpty() || !isStrictHttpsUrl(parsed_download_url)) {
+    const bool is_expected_github_release = isStrictHttpsUrl(parsed_download_url)
+        && parsed_download_url.host().toLower() == QLatin1String("github.com")
+        && parsed_download_url.path().startsWith(QLatin1String("/ricardoquesada/vchar64/"))
+        && !parsed_download_url.path().contains(QLatin1String(".."));
+    if (raw_url.isEmpty() || !is_expected_github_release) {
         failCheck(tr("Rejected non-HTTPS or invalid release URL."));
         return;
     }
@@ -907,7 +944,8 @@ bool AutoUpdater::isStrictHttpsUrl(const QUrl& url) noexcept
     return url.isValid()
         && !url.isRelative()
         && url.scheme().toLower() == QLatin1String("https")
-        && !url.host().isEmpty();
+        && !url.host().isEmpty()
+        && url.userInfo().isEmpty();
 }
 
 QString AutoUpdater::sanitizeReleaseNotesToPlainText(const QString& raw_notes)
