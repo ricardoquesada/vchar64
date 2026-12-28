@@ -132,15 +132,14 @@ MapPropertiesDialog::MapPropertiesDialog(State* state, QWidget* parent, int init
                 syncRoomColorControls();
             });
             connect(_duplicateMapBankButton, &QPushButton::clicked, this, [this]() {
-                if (_state.isNull() || _state->bankCount() >= State::kMaxCharsetBanks) {
+                if (_state.isNull() || totalVirtualBankCount() >= State::kMaxCharsetBanks) {
                     return;
                 }
-                const int created = _state->addCharsetBank(QString(), _stagedMapBankIndex);
-                if (created >= 0) {
-                    _stagedMapBankIndex = created;
-                    populateBankCombos();
-                    syncRoomColorControls();
-                }
+                const int created_virtual = totalVirtualBankCount();
+                _pendingBankDuplicateSources.push_back(_stagedMapBankIndex);
+                _stagedMapBankIndex = created_virtual;
+                populateBankCombos();
+                syncRoomColorControls();
             });
             root_layout->insertWidget(next_insert_index++, bank_group);
         }
@@ -256,7 +255,7 @@ MapPropertiesDialog::MapPropertiesDialog(State* state, QWidget* parent, int init
             });
             connect(_duplicateRoomBankButton, &QPushButton::clicked, this, [this]() {
                 if (_state.isNull() || _roomIndexSpin == nullptr
-                    || _state->bankCount() >= State::kMaxCharsetBanks) {
+                    || totalVirtualBankCount() >= State::kMaxCharsetBanks) {
                     return;
                 }
                 const int room_index = _roomIndexSpin->value();
@@ -264,12 +263,11 @@ MapPropertiesDialog::MapPropertiesDialog(State* state, QWidget* parent, int init
                 const int source_bank = (it != _stagedRoomBankOverrides.end())
                     ? it->second
                     : _stagedMapBankIndex;
-                const int created = _state->addCharsetBank(QString(), source_bank);
-                if (created >= 0) {
-                    _stagedRoomBankOverrides[room_index] = created;
-                    populateBankCombos();
-                    syncRoomColorControls();
-                }
+                const int created_virtual = totalVirtualBankCount();
+                _pendingBankDuplicateSources.push_back(source_bank);
+                _stagedRoomBankOverrides[room_index] = created_virtual;
+                populateBankCombos();
+                syncRoomColorControls();
             });
             connect(_clearAllRoomBanksButton, &QPushButton::clicked, this, [this]() {
                 _stagedRoomBankOverrides.clear();
@@ -342,23 +340,41 @@ MapPropertiesDialog::~MapPropertiesDialog()
     delete ui;
 }
 
+int MapPropertiesDialog::totalVirtualBankCount() const noexcept
+{
+    if (_state.isNull()) {
+        return 0;
+    }
+    return _state->bankCount() + static_cast<int>(_pendingBankDuplicateSources.size());
+}
+
+QString MapPropertiesDialog::virtualBankLabel(int bank_index) const
+{
+    if (_state.isNull()) {
+        return tr("Bank %1").arg(bank_index);
+    }
+    if (bank_index < _state->bankCount()) {
+        const QString custom = _state->rawBankName(bank_index);
+        return custom.isEmpty()
+            ? tr("Bank %1").arg(bank_index)
+            : tr("Bank %1: %2").arg(bank_index).arg(custom);
+    }
+    return tr("Bank %1 (new)").arg(bank_index);
+}
+
 void MapPropertiesDialog::populateBankCombos()
 {
     if (_state.isNull() || !_state->supportsCharsetBanks()) {
         return;
     }
-    const int total_banks = _state->bankCount();
+    const int total_banks = totalVirtualBankCount();
     _stagedMapBankIndex = std::clamp(_stagedMapBankIndex, 0, total_banks - 1);
 
     if (_mapBankCombo != nullptr) {
         const QSignalBlocker blocker(_mapBankCombo);
         _mapBankCombo->clear();
         for (int bank_index = 0; bank_index < total_banks; ++bank_index) {
-            const QString custom = _state->rawBankName(bank_index);
-            const QString label = custom.isEmpty()
-                ? tr("Bank %1").arg(bank_index)
-                : tr("Bank %1: %2").arg(bank_index).arg(custom);
-            _mapBankCombo->addItem(label, bank_index);
+            _mapBankCombo->addItem(virtualBankLabel(bank_index), bank_index);
         }
         _mapBankCombo->setCurrentIndex(_stagedMapBankIndex);
     }
@@ -368,15 +384,14 @@ void MapPropertiesDialog::populateBankCombos()
     if (_roomBankCombo != nullptr) {
         const QSignalBlocker blocker(_roomBankCombo);
         _roomBankCombo->clear();
+        const QString default_bank_name = (_stagedMapBankIndex < _state->bankCount())
+            ? _state->bankName(_stagedMapBankIndex)
+            : tr("Bank %1 (new)").arg(_stagedMapBankIndex);
         _roomBankCombo->addItem(
-            tr("Inherit Map Default (%1)").arg(_state->bankName(_stagedMapBankIndex)),
+            tr("Inherit Map Default (%1)").arg(default_bank_name),
             -1);
         for (int bank_index = 0; bank_index < total_banks; ++bank_index) {
-            const QString custom = _state->rawBankName(bank_index);
-            const QString label = custom.isEmpty()
-                ? tr("Bank %1").arg(bank_index)
-                : tr("Bank %1: %2").arg(bank_index).arg(custom);
-            _roomBankCombo->addItem(label, bank_index);
+            _roomBankCombo->addItem(virtualBankLabel(bank_index), bank_index);
         }
     }
 }
@@ -415,7 +430,7 @@ void MapPropertiesDialog::updateRoomRangeAndSummary()
         _roomBankCombo->setEnabled(grid_enabled);
     }
     if (_duplicateRoomBankButton != nullptr) {
-        const bool can_add = !_state.isNull() && (_state->bankCount() < State::kMaxCharsetBanks);
+        const bool can_add = !_state.isNull() && (totalVirtualBankCount() < State::kMaxCharsetBanks);
         _duplicateRoomBankButton->setEnabled(grid_enabled && can_add);
     }
     if (_clearAllRoomBanksButton != nullptr) {
@@ -463,7 +478,7 @@ void MapPropertiesDialog::syncRoomColorControls()
         const State::RoomBankMap::const_iterator bank_it = _stagedRoomBankOverrides.find(room_index);
         const int target_combo_index = (bank_it != _stagedRoomBankOverrides.end()
                                            && bank_it->second >= 0
-                                           && bank_it->second < _state->bankCount())
+                                           && bank_it->second < totalVirtualBankCount())
             ? (bank_it->second + 1)
             : 0;
         _roomBankCombo->setCurrentIndex(target_combo_index);
@@ -558,6 +573,7 @@ void MapPropertiesDialog::accept()
     const int active_map = _state->getMapIndex();
     const State::RoomColorMap existing_room_overrides = _state->roomColorOverridesForMap(active_map);
     const bool room_colors_changed = (_stagedRoomOverrides != existing_room_overrides);
+    const bool pending_banks_added = _state->supportsCharsetBanks() && !_pendingBankDuplicateSources.empty();
     const bool map_bank_changed = _state->supportsCharsetBanks()
         && (_stagedMapBankIndex != _state->mapBankIndex(active_map));
     const State::RoomBankMap existing_room_banks = _state->roomBankOverridesForMap(active_map);
@@ -565,10 +581,18 @@ void MapPropertiesDialog::accept()
         && (_stagedRoomBankOverrides != existing_room_banks);
 
     if (size_changed || color_override_changed || room_grid_changed || room_colors_changed
-        || map_bank_changed || room_banks_changed) {
+        || pending_banks_added || map_bank_changed || room_banks_changed) {
         QUndoStack* const undo_stack = _state->getUndoStack();
         if (undo_stack != nullptr) {
             undo_stack->beginMacro(tr("Map Properties"));
+        }
+        if (pending_banks_added) {
+            for (const int source_bank : _pendingBankDuplicateSources) {
+                if (_state->bankCount() >= State::kMaxCharsetBanks) {
+                    break;
+                }
+                static_cast<void>(_state->addCharsetBank(QString(), source_bank));
+            }
         }
         if (size_changed) {
             if (resize_current_only) {

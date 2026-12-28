@@ -139,7 +139,8 @@ void ViceScanCoordinator::startPassBTileset(
     uint16_t screen_address,
     bool is_multicolor,
     std::vector<vchar64::vice::MapDiscovery> paired_maps,
-    std::vector<std::pair<int, int>> excludes)
+    std::vector<std::pair<int, int>> excludes,
+    bool is_ecm)
 {
     if (!snapshot) {
         return;
@@ -153,7 +154,7 @@ void ViceScanCoordinator::startPassBTileset(
 
     QObject* const receiver = this;
     QPointer<ViceScanCoordinator> weak_self(this);
-    _analysisPool.start([receiver, weak_self, snapshot, ram_bank, charset_address, screen_address, is_multicolor, paired_maps = std::move(paired_maps), excludes = std::move(excludes), generation, cancel_flag]() {
+    _analysisPool.start([receiver, weak_self, snapshot, ram_bank, charset_address, screen_address, is_multicolor, is_ecm, paired_maps = std::move(paired_maps), excludes = std::move(excludes), generation, cancel_flag]() {
         if (cancel_flag->load(std::memory_order_relaxed)) {
             return;
         }
@@ -165,7 +166,9 @@ void ViceScanCoordinator::startPassBTileset(
             is_multicolor,
             paired_maps,
             excludes,
-            cancel_flag.get());
+            cancel_flag.get(),
+            8,
+            is_ecm);
         if (tileset_scan_result.wasCanceled || cancel_flag->load(std::memory_order_relaxed)) {
             return;
         }

@@ -179,6 +179,10 @@ constexpr int kLayoutPresetCharsetDesign = 2;
 // Zoom presets (percent of one logical px per C64 px) offered by the dock zoom menus.
 constexpr std::array<int, 5> kZoomPresetPercentages = { 50, 100, 200, 400, 800 };
 
+// Caps full room-by-room UI enumeration so dense room grids (up to 4096x4096
+// with 1x1 rooms) never freeze or exhaust memory in combo boxes or pickers.
+constexpr int kMaxEnumeratedRoomComboItems = 512;
+
 // Formats a magnification as a whole percentage, e.g. `2.0` -> `"200%"`.
 [[nodiscard]] QString FormatZoomPercentage(qreal zoom)
 {
@@ -2819,6 +2823,7 @@ void MainWindow::syncTerrainSelector(const State* state)
     if (state == nullptr || !state->hasTerrainSets()) {
         _comboBoxTerrain->addItem(tr("(No Terrains)"));
         _comboBoxTerrain->setEnabled(false);
+        _ui->mapWidget->setActiveTerrain(-1, 0U);
         return;
     }
 
@@ -2848,6 +2853,7 @@ void MainWindow::syncTerrainSelector(const State* state)
     if (_comboBoxTerrain->count() == 0) {
         _comboBoxTerrain->addItem(tr("(Empty Set)"));
         _comboBoxTerrain->setEnabled(false);
+        _ui->mapWidget->setActiveTerrain(-1, 0U);
         return;
     }
 
@@ -3198,27 +3204,30 @@ void MainWindow::importCharsetAsBankForContext()
 
 void MainWindow::requestCharacterModeChange(State::CharacterMode mode)
 {
-    State* const state = getState();
-    if (state == nullptr || state->characterMode() == mode) {
+    const QPointer<State> target_state(getState());
+    if (!isLiveSessionState(target_state) || target_state->characterMode() == mode) {
         return;
     }
     const bool switching_to_bitmap = (mode == State::CHARACTER_MODE_BITMAP_HIRES)
         || (mode == State::CHARACTER_MODE_BITMAP_MULTICOLOR);
-    if (switching_to_bitmap && state->supportsCharsetBanks() && state->bankCount() > 1) {
+    if (switching_to_bitmap && target_state->supportsCharsetBanks() && target_state->bankCount() > 1) {
         const QMessageBox::StandardButton choice = QMessageBox::question(
             this,
             tr("Switch to Bitmap Mode"),
             tr("This project uses %1 charset banks. Bitmap modes use a single charset buffer, so "
                "extra banks will be flattened to Bank 0 (undoable with Ctrl+Z).\n\nContinue?")
-                .arg(state->bankCount()),
+                .arg(target_state->bankCount()),
             QMessageBox::Yes | QMessageBox::Cancel,
             QMessageBox::Cancel);
+        if (!isLiveSessionState(target_state)) {
+            return;
+        }
         if (choice != QMessageBox::Yes) {
-            onCharacterModeChanged(state->characterMode());
+            onCharacterModeChanged(target_state->characterMode());
             return;
         }
     }
-    state->setCharacterMode(mode);
+    target_state->setCharacterMode(mode);
 }
 
 void MainWindow::onCharsetBanksChanged()
@@ -3326,6 +3335,7 @@ void MainWindow::updateCharsetBankActions()
 
 void MainWindow::assignBankFromDockSelector(int chosen_bank)
 {
+    commitPendingMetadataEdits();
     State* const state = getState();
     if (state == nullptr || !state->supportsCharsetBanks()
         || chosen_bank < 0 || chosen_bank >= state->bankCount()) {
@@ -3683,6 +3693,7 @@ void MainWindow::setupMapWorkspace()
         if (_reorderingMapTab) {
             return;
         }
+        commitPendingMetadataEdits();
         if (State* const state = getState()) {
             state->setMapIndex(index);
         }
@@ -4134,12 +4145,19 @@ void MainWindow::resizeMapDimension(bool is_width, int new_value)
         return;
     }
 
-    state->setMapSize(new_size);
+    const bool uniform_maps = state->hasUniformMapSizes();
+    if (uniform_maps) {
+        state->setMapSize(new_size);
+    } else {
+        state->setActiveMapSize(new_size);
+    }
     if (state->getMapSize() != new_size) {
-        // Snap the spinbox back when canResizeMapsTo() rejects the resize.
+        // Snap the spinbox back when canResizeMapsTo() / canResizeActiveMapTo() rejects the resize.
         onMapSizeUpdated();
         statusBar()->showMessage(
-            tr("Cannot resize maps: total cells across all maps would exceed 64 MiB."),
+            uniform_maps
+                ? tr("Cannot resize maps: total cells across all maps would exceed 64 MiB.")
+                : tr("Cannot resize active map: total cells across all maps would exceed 64 MiB."),
             4000);
     }
 }
@@ -4299,17 +4317,24 @@ void MainWindow::updateMapActions()
     }
 
     const QSize map_size = has_state ? state->getMapSize() : QSize(0, 0);
+    const bool uniform_maps = has_state && state->hasUniformMapSizes();
     if (_actionIncrementalFillMap != nullptr) {
         _actionIncrementalFillMap->setEnabled(has_state);
     }
     if (_actionInsertMapRow != nullptr) {
-        _actionInsertMapRow->setEnabled(has_state && state->canResizeMapsTo(QSize(map_size.width(), map_size.height() + 1)));
+        const QSize next_row_size(map_size.width(), map_size.height() + 1);
+        const bool can_insert_row = has_state
+            && (uniform_maps ? state->canResizeMapsTo(next_row_size) : state->canResizeActiveMapTo(next_row_size));
+        _actionInsertMapRow->setEnabled(can_insert_row);
     }
     if (_actionDeleteMapRow != nullptr) {
         _actionDeleteMapRow->setEnabled(has_state && map_size.height() > 1);
     }
     if (_actionInsertMapColumn != nullptr) {
-        _actionInsertMapColumn->setEnabled(has_state && state->canResizeMapsTo(QSize(map_size.width() + 1, map_size.height())));
+        const QSize next_col_size(map_size.width() + 1, map_size.height());
+        const bool can_insert_col = has_state
+            && (uniform_maps ? state->canResizeMapsTo(next_col_size) : state->canResizeActiveMapTo(next_col_size));
+        _actionInsertMapColumn->setEnabled(can_insert_col);
     }
     if (_actionDeleteMapColumn != nullptr) {
         _actionDeleteMapColumn->setEnabled(has_state && map_size.width() > 1);
@@ -4399,11 +4424,19 @@ void MainWindow::updateRoomActions()
                 tr("Inherit Map Default (%1)").arg(state->bankName(map_bank)));
             inherit_action->setCheckable(true);
             inherit_action->setChecked(room_bank_override < 0);
-            connect(inherit_action, &QAction::triggered, this, [this, current_room]() {
-                if (State* const target = getState()) {
-                    target->setRoomBankOverride(target->getMapIndex(), current_room, -1);
-                }
-            });
+            connect(
+                inherit_action,
+                &QAction::triggered,
+                this,
+                [this, current_room]() {
+                    commitPendingMetadataEdits();
+                    if (State* const target = getState(); target != nullptr && isLiveSessionState(target)) {
+                        if (current_room >= 0 && current_room < target->roomCountForMap()) {
+                            target->setRoomBankOverride(target->getMapIndex(), current_room, -1);
+                        }
+                    }
+                },
+                Qt::QueuedConnection);
             _menuRoomBank->addSeparator();
             const int total_banks = state->bankCount();
             for (int bank_index = 0; bank_index < total_banks; ++bank_index) {
@@ -4414,24 +4447,46 @@ void MainWindow::updateRoomActions()
                 QAction* const bank_action = _menuRoomBank->addAction(label);
                 bank_action->setCheckable(true);
                 bank_action->setChecked(room_bank_override == bank_index);
-                connect(bank_action, &QAction::triggered, this, [this, current_room, bank_index]() {
-                    if (State* const target = getState()) {
-                        target->setRoomBankOverride(target->getMapIndex(), current_room, bank_index);
-                    }
-                });
+                connect(
+                    bank_action,
+                    &QAction::triggered,
+                    this,
+                    [this, current_room, bank_index]() {
+                        commitPendingMetadataEdits();
+                        if (State* const target = getState(); target != nullptr && isLiveSessionState(target)) {
+                            if (current_room >= 0 && current_room < target->roomCountForMap()
+                                && bank_index >= 0 && bank_index < target->bankCount()) {
+                                target->setRoomBankOverride(target->getMapIndex(), current_room, bank_index);
+                            }
+                        }
+                    },
+                    Qt::QueuedConnection);
             }
             _menuRoomBank->addSeparator();
             QAction* const duplicate_room_bank = _menuRoomBank->addAction(
                 tr("Duplicate Bank for Room R%1").arg(current_room));
             duplicate_room_bank->setEnabled(total_banks < State::kMaxCharsetBanks);
-            connect(duplicate_room_bank, &QAction::triggered, this, [this, current_room]() {
-                if (State* const target = getState()) {
-                    const int src_bank = target->effectiveBankForRoom(current_room);
-                    target->addCharsetBank(QString(), src_bank, nullptr, target->getMapIndex(), current_room);
-                }
-            });
+            connect(
+                duplicate_room_bank,
+                &QAction::triggered,
+                this,
+                [this, current_room]() {
+                    commitPendingMetadataEdits();
+                    if (State* const target = getState(); target != nullptr && isLiveSessionState(target)) {
+                        if (current_room >= 0 && current_room < target->roomCountForMap()) {
+                            const int src_bank = target->effectiveBankForRoom(current_room);
+                            target->addCharsetBank(QString(), src_bank, nullptr, target->getMapIndex(), current_room);
+                        }
+                    }
+                },
+                Qt::QueuedConnection);
             QAction* const manage_banks_action = _menuRoomBank->addAction(tr("Manage Charset Banks..."));
-            connect(manage_banks_action, &QAction::triggered, this, &MainWindow::runCharsetBanksDialog);
+            connect(
+                manage_banks_action,
+                &QAction::triggered,
+                this,
+                &MainWindow::runCharsetBanksDialog,
+                Qt::QueuedConnection);
         }
     }
     syncRoomPaletteDockControls();
@@ -4583,17 +4638,68 @@ void MainWindow::syncRoomPaletteDockControls()
             ? tr("Map Default (%1 custom)").arg(custom_count)
             : tr("Map Default");
         _comboBoxColorRoom->addItem(default_label, -1);
-        for (int room_index = 0; room_index < room_count; ++room_index) {
-            const bool has_custom = (state->roomColorOverride(-1, room_index) != nullptr);
-            _comboBoxColorRoom->addItem(
-                has_custom
-                    ? tr("Room R%1 (Custom)").arg(room_index)
-                    : tr("Room R%1").arg(room_index),
-                room_index);
+
+        int target_combo_index = 0;
+        if (room_count <= kMaxEnumeratedRoomComboItems) {
+            for (int room_index = 0; room_index < room_count; ++room_index) {
+                const bool has_custom = (state->roomColorOverride(-1, room_index) != nullptr);
+                _comboBoxColorRoom->addItem(
+                    has_custom
+                        ? tr("Room R%1 (Custom)").arg(room_index)
+                        : tr("Room R%1").arg(room_index),
+                    room_index);
+            }
+            if (active_room >= 0 && active_room < room_count) {
+                target_combo_index = active_room + 1;
+            }
+        } else {
+            // Avoid O(room_count) UI population on huge room grids: list only
+            // the active room plus up to `kMaxEnumeratedRoomComboItems` rooms
+            // carrying custom color or bank overrides.
+            const bool has_active_room = (active_room >= 0 && active_room < room_count);
+            std::vector<int> listed_rooms;
+            const State::RoomColorMap& color_overrides = state->roomColorOverridesForMap();
+            const State::RoomBankMap& bank_overrides = state->roomBankOverridesForMap();
+            listed_rooms.reserve(
+                std::min<size_t>(
+                    color_overrides.size() + bank_overrides.size() + 1U,
+                    static_cast<size_t>(kMaxEnumeratedRoomComboItems)));
+            for (const auto& [room_id, entry] : color_overrides) {
+                if (entry.enabled && room_id >= 0 && room_id < room_count && room_id != active_room) {
+                    listed_rooms.push_back(room_id);
+                }
+            }
+            for (const auto& [room_id, bank_id] : bank_overrides) {
+                (void)bank_id;
+                if (room_id >= 0 && room_id < room_count && room_id != active_room) {
+                    listed_rooms.push_back(room_id);
+                }
+            }
+            std::sort(listed_rooms.begin(), listed_rooms.end());
+            listed_rooms.erase(std::unique(listed_rooms.begin(), listed_rooms.end()), listed_rooms.end());
+
+            const size_t max_override_items = static_cast<size_t>(
+                std::max(0, kMaxEnumeratedRoomComboItems - (has_active_room ? 1 : 0)));
+            if (listed_rooms.size() > max_override_items) {
+                listed_rooms.resize(max_override_items);
+            }
+            if (has_active_room) {
+                const auto insert_pos = std::lower_bound(listed_rooms.begin(), listed_rooms.end(), active_room);
+                listed_rooms.insert(insert_pos, active_room);
+            }
+
+            for (const int room_index : listed_rooms) {
+                const bool has_custom = (state->roomColorOverride(-1, room_index) != nullptr);
+                _comboBoxColorRoom->addItem(
+                    has_custom
+                        ? tr("Room R%1 (Custom)").arg(room_index)
+                        : tr("Room R%1").arg(room_index),
+                    room_index);
+                if (room_index == active_room) {
+                    target_combo_index = _comboBoxColorRoom->count() - 1;
+                }
+            }
         }
-        const int target_combo_index = (active_room >= 0 && active_room < room_count)
-            ? (active_room + 1)
-            : 0;
         _comboBoxColorRoom->setCurrentIndex(target_combo_index);
     }
 
@@ -4692,29 +4798,47 @@ void MainWindow::promptGoToRoom()
     if (room_count <= 0) {
         return;
     }
-    QStringList items;
-    items.reserve(room_count);
-    for (int room_index = 0; room_index < room_count; ++room_index) {
-        const bool has_custom = (target_state->roomColorOverride(-1, room_index) != nullptr);
-        items.append(
-            has_custom
-                ? tr("R%1 (Custom colors)").arg(room_index)
-                : tr("R%1").arg(room_index));
-    }
     const int current_room = std::clamp(_ui->mapWidget->currentRoomIndex(), 0, room_count - 1);
-    bool accepted = false;
-    const QString chosen = QInputDialog::getItem(
-        this,
-        tr("Go to Room"),
-        tr("Select room:"),
-        items,
-        current_room,
-        false,
-        &accepted);
-    if (!accepted || !isLiveSessionState(target_state)) {
-        return;
+    int chosen_index = -1;
+    if (room_count > kMaxEnumeratedRoomComboItems) {
+        bool accepted = false;
+        const int picked_room = QInputDialog::getInt(
+            this,
+            tr("Go to Room"),
+            tr("Room index (0-%1):").arg(room_count - 1),
+            current_room,
+            0,
+            room_count - 1,
+            1,
+            &accepted);
+        if (!accepted || !isLiveSessionState(target_state)) {
+            return;
+        }
+        chosen_index = picked_room;
+    } else {
+        QStringList items;
+        items.reserve(room_count);
+        for (int room_index = 0; room_index < room_count; ++room_index) {
+            const bool has_custom = (target_state->roomColorOverride(-1, room_index) != nullptr);
+            items.append(
+                has_custom
+                    ? tr("R%1 (Custom colors)").arg(room_index)
+                    : tr("R%1").arg(room_index));
+        }
+        bool accepted = false;
+        const QString chosen = QInputDialog::getItem(
+            this,
+            tr("Go to Room"),
+            tr("Select room:"),
+            items,
+            current_room,
+            false,
+            &accepted);
+        if (!accepted || !isLiveSessionState(target_state)) {
+            return;
+        }
+        chosen_index = static_cast<int>(items.indexOf(chosen));
     }
-    const int chosen_index = static_cast<int>(items.indexOf(chosen));
     if (chosen_index >= 0 && _ui->mapWidget->selectRoom(chosen_index, true)) {
         showMessageOnStatusBar(tr("Jumped to Room R%1").arg(chosen_index));
         updateRoomActions();
@@ -6100,6 +6224,7 @@ void MainWindow::on_actionExport_triggered()
 
 void MainWindow::on_actionExportAs_triggered()
 {
+    commitPendingMetadataEdits();
     const QPointer<State> target_state(getState());
     if (!isLiveSessionState(target_state)) {
         return;
@@ -6110,6 +6235,7 @@ void MainWindow::on_actionExportAs_triggered()
 
 void MainWindow::on_actionExportAsImage_triggered()
 {
+    commitPendingMetadataEdits();
     const QPointer<State> target_state(getState());
     if (!isLiveSessionState(target_state)) {
         return;
@@ -6443,6 +6569,7 @@ void MainWindow::onTileNameEditingFinished()
 
 void MainWindow::on_actionMap_Properties_triggered()
 {
+    commitPendingMetadataEdits();
     const QPointer<State> target_state(getState());
     if (isLiveSessionState(target_state)) {
         const int initial_room = (target_state->activeRoomIndex() >= 0)
@@ -6498,6 +6625,7 @@ void MainWindow::on_actionDelete_Map_triggered()
 
 void MainWindow::on_actionNext_Map_triggered()
 {
+    commitPendingMetadataEdits();
     State* const state = getState();
     if (state == nullptr) {
         return;
@@ -6513,6 +6641,7 @@ void MainWindow::on_actionNext_Map_triggered()
 
 void MainWindow::on_actionPrevious_Map_triggered()
 {
+    commitPendingMetadataEdits();
     State* const state = getState();
     if (state == nullptr) {
         return;
@@ -6578,6 +6707,7 @@ void MainWindow::on_actionPreferences_triggered()
 
 void MainWindow::on_actionOptimize_Compress_triggered()
 {
+    commitPendingMetadataEdits();
     const QPointer<State> target_state(getState());
     if (!isLiveSessionState(target_state)) {
         return;

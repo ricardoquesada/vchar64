@@ -158,6 +158,49 @@ constexpr size_t kPrgHeaderBytes = 2U;
         .arg(start_hex, end_hex, payload_text, FormatByteCount(kPrgHeaderBytes));
 }
 
+// Inserts `suffix` immediately before the final file extension of `path`
+// (preserving multi-dot stems and root `/` paths), or appends it when `path`
+// has no extension.
+[[nodiscard]] QString AppendSuffixBeforeExtension(const QString& path, const QString& suffix)
+{
+    const QFileInfo info(path);
+    const QString ext = info.suffix();
+    if (ext.isEmpty()) {
+        return path + suffix;
+    }
+    const QString dir = info.path();
+    const QString file_name = info.completeBaseName() + suffix + QLatin1Char('.') + ext;
+    if (dir.isEmpty() || dir == QStringLiteral(".")) {
+        return file_name;
+    }
+    if (dir.endsWith(QLatin1Char('/'))) {
+        return dir + file_name;
+    }
+    return dir + QLatin1Char('/') + file_name;
+}
+
+// Builds a compact range filename such as "game-charset_b0..b2.bin" for
+// multi-bank per-bank asset exports.
+[[nodiscard]] QString FormatMultiBankDisplayName(
+    const QString& base_path,
+    State::ExportFeature feature,
+    int bank_count)
+{
+    const QString first_path = AppendSuffixBeforeExtension(
+        State::filenameFixSuffix(base_path, feature),
+        QStringLiteral("_b0"));
+    const QFileInfo first_info(first_path);
+    const QString last_tag = QStringLiteral("..b%1").arg(bank_count - 1);
+    const QString extension = first_info.suffix();
+    if (extension.isEmpty()) {
+        return first_info.completeBaseName() + last_tag;
+    }
+    return first_info.completeBaseName()
+        + last_tag
+        + QLatin1Char('.')
+        + extension;
+}
+
 // Builds a compact range filename such as "rambo-map01..04.bin" for multi-map exports.
 [[nodiscard]] QString FormatMultiMapDisplayName(
     const QString& base_path,
@@ -203,6 +246,7 @@ struct AssetRowPreview {
     State::ExportFeature feature = State::EXPORT_FEATURE_NONE;
     bool row_visible = true;
     bool per_map_multi_file = false;
+    bool per_bank_multi_file = false;
     size_t payload_bytes = 0U;
     QString extra_address_tooltip;
 };
@@ -246,15 +290,19 @@ void UpdateAssetRow(
     bool is_prg,
     int map_count,
     bool export_all_maps,
+    int bank_count,
     OutputSummary& summary)
 {
     const bool is_checked = row.row_visible && row.check_box->isChecked();
     const bool is_multi_map = row.per_map_multi_file && export_all_maps && (map_count > 1);
-    const int file_count = is_multi_map ? map_count : 1;
+    const bool is_multi_bank = !is_multi_map && row.per_bank_multi_file && (bank_count > 1);
+    const int file_count = is_multi_map ? map_count : (is_multi_bank ? bank_count : 1);
 
     const QString display_filename = is_multi_map
         ? FormatMultiMapDisplayName(preview_base_path, row.feature, map_count)
-        : QFileInfo(State::filenameFixSuffix(preview_base_path, row.feature)).fileName();
+        : (is_multi_bank
+                  ? FormatMultiBankDisplayName(preview_base_path, row.feature, bank_count)
+                  : QFileInfo(State::filenameFixSuffix(preview_base_path, row.feature)).fileName());
     const QFontMetrics metrics(row.file_label->font());
     row.file_label->setText(metrics.elidedText(display_filename, Qt::ElideMiddle, kMaxFilenameDisplayPx));
     row.file_label->setEnabled(is_checked);
@@ -285,6 +333,16 @@ void UpdateAssetRow(
                 QDir::toNativeSeparators(first_path)
                 + QStringLiteral("\n...\n")
                 + QDir::toNativeSeparators(last_path));
+        } else if (is_multi_bank) {
+            const QString base_feature_path = State::filenameFixSuffix(actual_base_path, row.feature);
+            const QString first_path = AppendSuffixBeforeExtension(base_feature_path, QStringLiteral("_b0"));
+            const QString last_path = AppendSuffixBeforeExtension(
+                base_feature_path,
+                QStringLiteral("_b%1").arg(bank_count - 1));
+            row.file_label->setToolTip(
+                QDir::toNativeSeparators(first_path)
+                + QStringLiteral("\n...\n")
+                + QDir::toNativeSeparators(last_path));
         } else {
             row.file_label->setToolTip(
                 QDir::toNativeSeparators(State::filenameFixSuffix(actual_base_path, row.feature)));
@@ -302,6 +360,14 @@ void UpdateAssetRow(
         for (int map_index = 0; map_index < map_count; ++map_index) {
             RecordOutputFile(
                 State::mapFilenameFixSuffix(effective_base, map_index, map_count, row.feature),
+                has_valid_destination,
+                summary);
+        }
+    } else if (is_multi_bank) {
+        const QString base_feature_path = State::filenameFixSuffix(effective_base, row.feature);
+        for (int bank_index = 0; bank_index < bank_count; ++bank_index) {
+            RecordOutputFile(
+                AppendSuffixBeforeExtension(base_feature_path, QStringLiteral("_b%1").arg(bank_index)),
                 has_valid_destination,
                 summary);
         }
@@ -431,7 +497,7 @@ ExportDialog::ExportDialog(State* state, QWidget* parent)
     ui->label_kerningSize->setVisible(has_kerning);
 
     // Populate Map Cell Width with an explicit resolved Auto hint.
-    const QString auto_label = (_state->maxTiles() > 256)
+    const QString auto_label = (_state->maxTilesAcrossBanks() > 256)
         ? tr("Auto (16-bit LE)")
         : tr("Auto (8-bit)");
     ui->comboBox_mapWidth->addItem(auto_label, QVariant(static_cast<int>(State::MapExportWidth::kAuto)));
@@ -883,7 +949,8 @@ void ExportDialog::updatePreview()
     }
     const State::MapExportWidth map_width = static_cast<State::MapExportWidth>(ui->comboBox_mapWidth->currentData().toInt());
     const bool use_16bit_map = (map_width == State::MapExportWidth::k16Bit)
-        || (map_width == State::MapExportWidth::kAuto && _state->maxTiles() > 256);
+        || (map_width == State::MapExportWidth::kAuto && _state->maxTilesAcrossBanks() > 256);
+    const int bank_count = _state->supportsCharsetBanks() ? _state->bankCount() : 1;
 
     const bool is_per_char_def = (_state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF);
     const size_t colors_payload_bytes = is_per_char_def
@@ -905,6 +972,7 @@ void ExportDialog::updatePreview()
             State::EXPORT_FEATURE_CHARSET,
             true,
             false,
+            true,
             _state->exportCharsetByteCount(preview_properties),
             QString(),
         },
@@ -916,6 +984,7 @@ void ExportDialog::updatePreview()
             State::EXPORT_FEATURE_MAP,
             true,
             true,
+            false,
             _state->map().size() * (use_16bit_map ? 2U : 1U),
             QString(),
         },
@@ -927,6 +996,7 @@ void ExportDialog::updatePreview()
             State::EXPORT_FEATURE_COLORS,
             true,
             false,
+            true,
             colors_payload_bytes,
             shared_color_note,
         },
@@ -938,6 +1008,7 @@ void ExportDialog::updatePreview()
             State::EXPORT_FEATURE_CHAR_COLORS,
             true,
             true,
+            false,
             _state->colorMap().size(),
             shared_color_note,
         },
@@ -949,6 +1020,7 @@ void ExportDialog::updatePreview()
             State::EXPORT_FEATURE_TILES,
             true,
             false,
+            true,
             _state->exportTilesByteCount(),
             QString(),
         },
@@ -960,6 +1032,7 @@ void ExportDialog::updatePreview()
             State::EXPORT_FEATURE_SCREEN_COLORS,
             is_bitmap_mode,
             screen_colors_per_map,
+            false,
             screen_colors_bytes,
             QString(),
         },
@@ -970,6 +1043,7 @@ void ExportDialog::updatePreview()
             ui->spinBox_kerningAddress,
             State::EXPORT_FEATURE_KERNING,
             has_kerning,
+            false,
             false,
             _kerningPayloadBytes,
             QString(),
@@ -982,6 +1056,7 @@ void ExportDialog::updatePreview()
             State::EXPORT_FEATURE_CHAR_MATERIALS,
             true,
             false,
+            true,
             static_cast<size_t>(_state->activeCharCount()),
             QString(),
         },
@@ -993,6 +1068,7 @@ void ExportDialog::updatePreview()
             State::EXPORT_FEATURE_TILE_TAGS,
             true,
             false,
+            true,
             static_cast<size_t>(_state->maxTiles()),
             QString(),
         },
@@ -1011,6 +1087,7 @@ void ExportDialog::updatePreview()
             is_prg,
             map_count,
             export_all_maps,
+            bank_count,
             summary);
     }
 
@@ -1044,20 +1121,32 @@ void ExportDialog::updatePreview()
             const QString effective_bundle_path = has_valid_destination ? actual_base_path : preview_base_path;
             RecordOutputFile(effective_bundle_path, has_valid_destination, summary);
         }
-    } else if (entities_checked) {
+    } else {
         const QString effective_base = has_valid_destination ? actual_base_path : preview_base_path;
-        if (export_all_maps) {
-            for (int map_index = 0; map_index < map_count; ++map_index) {
+        if (ui->checkBox_map->isChecked()
+            && bank_count > 1
+            && _state->hasNonDefaultMapBanks()
+            && supports_bundle) {
+            const QString base_map_path = State::filenameFixSuffix(effective_base, State::EXPORT_FEATURE_MAP);
+            RecordOutputFile(
+                AppendSuffixBeforeExtension(base_map_path, QStringLiteral("_banks")),
+                has_valid_destination,
+                summary);
+        }
+        if (entities_checked) {
+            if (export_all_maps) {
+                for (int map_index = 0; map_index < map_count; ++map_index) {
+                    RecordOutputFile(
+                        State::mapFilenameFixSuffix(effective_base, map_index, map_count, State::EXPORT_FEATURE_ENTITIES),
+                        has_valid_destination,
+                        summary);
+                }
+            } else {
                 RecordOutputFile(
-                    State::mapFilenameFixSuffix(effective_base, map_index, map_count, State::EXPORT_FEATURE_ENTITIES),
+                    State::filenameFixSuffix(effective_base, State::EXPORT_FEATURE_ENTITIES),
                     has_valid_destination,
                     summary);
             }
-        } else {
-            RecordOutputFile(
-                State::filenameFixSuffix(effective_base, State::EXPORT_FEATURE_ENTITIES),
-                has_valid_destination,
-                summary);
         }
     }
 

@@ -482,11 +482,33 @@ class TerrainTileThumbnails final {
 public:
     explicit TerrainTileThumbnails(const State& state)
         : _state(&state)
+        , _bankIndex(state.activeBankIndex())
     {
-        _maxTiles = std::max(1, state.maxTiles());
+        _maxTiles = std::max(1, state.maxTilesForBank(_bankIndex));
         const State::TileProperties props = state.getTileProperties();
         _tileWidth = std::max(1, props.size.width());
         _tileHeight = std::max(1, props.size.height());
+    }
+
+    void setBankIndex(int bank_index)
+    {
+        const int clamped_bank = (!_state.isNull())
+            ? std::clamp(bank_index, 0, std::max(0, _state->bankCount() - 1))
+            : 0;
+        const int next_max_tiles = (!_state.isNull())
+            ? std::max(1, _state->maxTilesForBank(clamped_bank))
+            : _maxTiles;
+        if (clamped_bank == _bankIndex && next_max_tiles == _maxTiles) {
+            return;
+        }
+        _bankIndex = clamped_bank;
+        _maxTiles = next_max_tiles;
+        _cache.clear();
+    }
+
+    [[nodiscard]] int bankIndex() const noexcept
+    {
+        return _bankIndex;
     }
 
     [[nodiscard]] int maxTiles() const noexcept
@@ -530,7 +552,9 @@ public:
                 _tileHeight,
                 false,
                 -1,
-                -1);
+                -1,
+                -1,
+                _bankIndex);
             if (tile_px_w > kMaxCachedThumbEdge || tile_px_h > kMaxCachedThumbEdge) {
                 result = _scratch.scaled(
                     kMaxCachedThumbEdge,
@@ -548,6 +572,7 @@ private:
     QPointer<const State> _state;
     QHash<int, QImage> _cache;
     QImage _scratch;
+    int _bankIndex = 0;
     int _maxTiles = 1;
     int _tileWidth = 1;
     int _tileHeight = 1;
@@ -571,7 +596,29 @@ public:
     {
         _terrainSet = set;
         _activeTerrainId = active_terrain_id;
+        const int next_max = (_thumbnails != nullptr) ? std::max(1, _thumbnails->maxTiles()) : 1;
+        if (next_max != _maxTiles) {
+            _maxTiles = next_max;
+            _selectedTile = std::clamp(_selectedTile, 0, std::max(0, _maxTiles - 1));
+            _hoverTile = -1;
+            _hoverZone = -1;
+            const QSize next_size = computeCanvasSize();
+            setMinimumSize(next_size);
+            resize(next_size);
+            updateGeometry();
+        }
         update();
+    }
+
+    // Clears non-owning pointers and callbacks prior to parent container teardown.
+    void detach()
+    {
+        _terrainSet = nullptr;
+        _thumbnails = nullptr;
+        onMasksChanged = nullptr;
+        onSelectedTileChanged = nullptr;
+        onEmptyTilePicked = nullptr;
+        onHoverHintChanged = nullptr;
     }
 
     void setTileDrawSize(int pixels)
@@ -996,6 +1043,9 @@ private:
                 if (it != _terrainSet->tileMasks.end()) {
                     if (zone < 4 && it->second.sides[static_cast<size_t>(zone)] != 0U) {
                         it->second.sides[static_cast<size_t>(zone)] = 0U;
+                        if (it->second.isEmpty()) {
+                            _terrainSet->tileMasks.erase(it);
+                        }
                         changed = true;
                     } else if (!is_drag || zone == 4) {
                         _terrainSet->tileMasks.erase(it);
@@ -1003,8 +1053,12 @@ private:
                     }
                 }
             } else {
+                const auto existing_it = _terrainSet->tileMasks.find(tile_key);
+                const bool had_entry = (existing_it != _terrainSet->tileMasks.end());
+                const vchar64::TerrainTileMask before = had_entry
+                    ? existing_it->second
+                    : vchar64::TerrainTileMask { };
                 vchar64::TerrainTileMask& mask = _terrainSet->tileMasks[tile_key];
-                const vchar64::TerrainTileMask before = mask;
                 if (zone == 4) {
                     if (set_value) {
                         mask.baseTerrain = _activeTerrainId;
@@ -1024,9 +1078,14 @@ private:
                         mask.sides[static_cast<size_t>(zone)] = set_value ? _activeTerrainId : uint8_t { 0U };
                     }
                 }
+                const auto after_it = _terrainSet->tileMasks.find(tile_key);
+                if (after_it != _terrainSet->tileMasks.end() && after_it->second.isEmpty()) {
+                    _terrainSet->tileMasks.erase(after_it);
+                }
                 if (!changed) {
-                    const auto after_it = _terrainSet->tileMasks.find(tile_key);
-                    changed = (after_it == _terrainSet->tileMasks.end()) || (after_it->second != before);
+                    const auto final_it = _terrainSet->tileMasks.find(tile_key);
+                    const bool has_after = (final_it != _terrainSet->tileMasks.end());
+                    changed = (had_entry != has_after) || (has_after && (final_it->second != before));
                 }
             }
         } else {
@@ -1150,6 +1209,15 @@ public:
         _activeTerrainId = active_terrain_id;
         _selectedTile = selected_tile;
         update();
+    }
+
+    // Clears non-owning pointers and callbacks prior to parent container teardown.
+    void detach()
+    {
+        _terrainSet = nullptr;
+        _thumbnails = nullptr;
+        onMasksChanged = nullptr;
+        onLocateTileRequested = nullptr;
     }
 
     std::function<void()> onMasksChanged;
@@ -1444,6 +1512,13 @@ public:
         update();
     }
 
+    // Clears non-owning pointers prior to parent container teardown.
+    void detach()
+    {
+        _terrainSet = nullptr;
+        _thumbnails = nullptr;
+    }
+
     void clearCells()
     {
         const uint16_t empty_tile = (_terrainSet != nullptr) ? _terrainSet->emptyTile : uint16_t { 0U };
@@ -1634,6 +1709,7 @@ private:
 
 TerrainEditorDialog::TerrainEditorDialog(const State& state, QWidget* parent)
     : QDialog(parent)
+    , _state(&state)
     , _maxTiles(std::max(1, state.maxTiles()))
     , _activeBankIndex(state.activeBankIndex())
     , _workingSets(state.terrainSets())
@@ -1905,6 +1981,11 @@ TerrainEditorDialog::TerrainEditorDialog(const State& state, QWidget* parent)
             return;
         }
         setPickEmptyTileMode(false);
+        // Clear child set pointers BEFORE erasing from `_workingSets` so a shifted
+        // neighbor reusing the deleted element's address still triggers a sandbox reset.
+        _canvas->setContext(nullptr, 0U);
+        _patternMatrix->setContext(nullptr, 0U, 0);
+        _sandbox->setContext(nullptr, 0U);
         _workingSets.erase(_workingSets.begin() + row);
         rebuildSetList(std::min(row, static_cast<int>(_workingSets.size()) - 1));
     });
@@ -1918,7 +1999,8 @@ TerrainEditorDialog::TerrainEditorDialog(const State& state, QWidget* parent)
 
     connect(_emptyTileSpin, &QSpinBox::valueChanged, this, [this](int empty_tile_index) {
         if (vchar64::TerrainSet* const set = currentSet()) {
-            set->emptyTile = static_cast<uint16_t>(std::clamp(empty_tile_index, 0, _maxTiles - 1));
+            const int bank_max_tiles = maxTilesForSet(set);
+            set->emptyTile = static_cast<uint16_t>(std::clamp(empty_tile_index, 0, bank_max_tiles - 1));
             updateEmptyTilePreview();
             _canvas->update();
         }
@@ -2063,7 +2145,23 @@ TerrainEditorDialog::TerrainEditorDialog(const State& state, QWidget* parent)
     rebuildSetList(_workingSets.empty() ? -1 : 0);
 }
 
-TerrainEditorDialog::~TerrainEditorDialog() = default;
+TerrainEditorDialog::~TerrainEditorDialog()
+{
+    for (QLineEdit* const edit : findChildren<QLineEdit*>()) {
+        edit->disconnect(this);
+    }
+    // Detach child canvas widgets BEFORE `_thumbnails` and `_workingSets` are
+    // destroyed so `QDialog::~QDialog()` hiding a hovered child can never UAF.
+    if (_canvas != nullptr) {
+        _canvas->detach();
+    }
+    if (_patternMatrix != nullptr) {
+        _patternMatrix->detach();
+    }
+    if (_sandbox != nullptr) {
+        _sandbox->detach();
+    }
+}
 
 bool TerrainEditorDialog::activateTerrainBrushRequested() const noexcept
 {
@@ -2171,8 +2269,10 @@ void TerrainEditorDialog::rebuildTerrainList(int select_terrain_index)
     }
 
     {
+        const int bank_max_tiles = maxTilesForSet(set);
         const QSignalBlocker spin_blocker(_emptyTileSpin);
-        _emptyTileSpin->setValue(std::clamp(static_cast<int>(set->emptyTile), 0, _maxTiles - 1));
+        _emptyTileSpin->setRange(0, std::max(0, bank_max_tiles - 1));
+        _emptyTileSpin->setValue(std::clamp(static_cast<int>(set->emptyTile), 0, bank_max_tiles - 1));
     }
 
     for (size_t i = 0U; i < set->terrains.size(); ++i) {
@@ -2203,6 +2303,9 @@ void TerrainEditorDialog::syncContextWidgets()
     vchar64::TerrainSet* const set = currentSet();
     const uint8_t terrain_id = selectedTerrainId();
 
+    if (_thumbnails != nullptr) {
+        _thumbnails->setBankIndex(resolveSetBankIndex(set));
+    }
     _centerStack->setCurrentIndex((set == nullptr) ? 1 : 0);
     _canvas->setContext(set, terrain_id);
     _patternMatrix->setContext(set, terrain_id, _canvas->selectedTile());
@@ -2290,7 +2393,8 @@ void TerrainEditorDialog::updateActionStates()
     _removeTerrainButton->setEnabled(has_terrain);
 
     const int start_tile = _canvas->selectedTile();
-    const bool can_auto_tag = has_terrain && (start_tile + 16 <= _maxTiles);
+    const int bank_max_tiles = maxTilesForSet(set);
+    const bool can_auto_tag = has_terrain && (start_tile + 16 <= bank_max_tiles);
     _autoTagButton->setEnabled(can_auto_tag);
     _clearTerrainButton->setEnabled(has_terrain && !set->tileMasks.empty());
 
@@ -2321,7 +2425,7 @@ void TerrainEditorDialog::autoTagSixteenFromSelected()
     vchar64::TerrainSet* const set = currentSet();
     const uint8_t terrain_id = selectedTerrainId();
     const int start_tile = _canvas->selectedTile();
-    if (set == nullptr || terrain_id == 0U || start_tile + 16 > _maxTiles) {
+    if (set == nullptr || terrain_id == 0U || start_tile + 16 > maxTilesForSet(set)) {
         return;
     }
 
@@ -2392,4 +2496,21 @@ int TerrainEditorDialog::currentTerrainId() const noexcept
 {
     const int row = _terrainList->currentRow();
     return (row >= 0) ? (row + 1) : 0;
+}
+
+int TerrainEditorDialog::resolveSetBankIndex(const vchar64::TerrainSet* set) const noexcept
+{
+    const int requested = (set != nullptr) ? set->bankIndex : _activeBankIndex;
+    if (_state.isNull()) {
+        return std::max(0, requested);
+    }
+    return std::clamp(requested, 0, std::max(0, _state->bankCount() - 1));
+}
+
+int TerrainEditorDialog::maxTilesForSet(const vchar64::TerrainSet* set) const noexcept
+{
+    if (_state.isNull()) {
+        return std::max(1, _maxTiles);
+    }
+    return std::max(1, _state->maxTilesForBank(resolveSetBankIndex(set)));
 }

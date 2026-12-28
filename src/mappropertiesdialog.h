@@ -18,6 +18,7 @@ limitations under the License.
 #define VCHAR64_MAPPROPERTIESDIALOG_H_
 
 #include <array>
+#include <vector>
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -52,6 +53,12 @@ private:
     // Repopulates `_mapBankCombo` and `_roomBankCombo` after adding a new bank.
     void populateBankCombos();
 
+    // Returns the total number of banks visible in the dialog (existing banks
+    // plus staged bank duplications not yet committed to `_state`).
+    [[nodiscard]] int totalVirtualBankCount() const noexcept;
+    // Returns the display label for existing or staged virtual bank `bankIndex`.
+    [[nodiscard]] QString virtualBankLabel(int bankIndex) const;
+
     // Captures the current per-room color control values into
     // `_stagedRoomOverrides`.
     void commitCurrentRoomControlValues();
@@ -82,6 +89,7 @@ private:
     QPushButton* _clearAllRoomBanksButton = nullptr;
     State::RoomColorMap _stagedRoomOverrides;
     State::RoomBankMap _stagedRoomBankOverrides;
+    std::vector<int> _pendingBankDuplicateSources;
     int _stagedMapBankIndex = 0;
     bool _updatingRoomUi = false;
 };

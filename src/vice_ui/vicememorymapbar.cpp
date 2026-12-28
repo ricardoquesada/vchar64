@@ -217,6 +217,16 @@ bool ViceMemoryMapBar::allowUnaligned() const noexcept
     return _allowUnaligned;
 }
 
+void ViceMemoryMapBar::setBitmapMode(bool bitmap_mode)
+{
+    _bitmapMode = bitmap_mode;
+}
+
+bool ViceMemoryMapBar::bitmapMode() const noexcept
+{
+    return _bitmapMode;
+}
+
 QRect ViceMemoryMapBar::stripRect() const noexcept
 {
     const int available_width = std::max(1, width() - (2 * kHorizontalMarginPx));
@@ -695,13 +705,13 @@ uint16_t ViceMemoryMapBar::snappedDragAddressForX(PinKind kind, qreal widget_x) 
         0.0,
         0.999999);
     if (!_allowUnaligned && kind == PinKind::kCharset) {
-        constexpr int kCharsetSlotBytes = 2048;
-        constexpr int kCharsetSlots = kTotalRamBytes / kCharsetSlotBytes; // 32 slots, max $F800
+        const int slot_bytes = _bitmapMode ? 0x2000 : 2048;
+        const int slot_count = kTotalRamBytes / slot_bytes; // 8 bitmap ($E000) or 32 charset ($F800)
         const int slot = std::clamp(
-            static_cast<int>(std::floor(normalized * static_cast<qreal>(kCharsetSlots))),
+            static_cast<int>(std::floor(normalized * static_cast<qreal>(slot_count))),
             0,
-            kCharsetSlots - 1);
-        return static_cast<uint16_t>(slot * kCharsetSlotBytes);
+            slot_count - 1);
+        return static_cast<uint16_t>(slot * slot_bytes);
     }
     if (!_allowUnaligned && kind == PinKind::kScreenRam) {
         constexpr int kScreenSlotBytes = 1024;

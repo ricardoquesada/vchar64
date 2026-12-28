@@ -94,6 +94,7 @@ using ::vchar64::vice::ui::RenderTilesetThumb;
 constexpr int kInspectorMinWidthPx = 300;
 constexpr int kInspectorPreferredWidthPx = 344;
 constexpr int kMaxCharsetOffset = 0xF800;
+constexpr int kMaxBitmapOffset = 0xE000;
 constexpr int kMaxScreenRamOffset = 0xFC00;
 constexpr int kMaxUiTileDimension = 16;
 constexpr int kMaxUiMapDimension = 1024;
@@ -1460,7 +1461,7 @@ QWidget* ViceInspectorPanel::buildBitmapPage()
         QStringLiteral("bitmapSlider"),
         QString(),
         QString(),
-        kMaxCharsetOffset,
+        kMaxBitmapOffset,
         0x2000,
         0x2000,
         { &_bitmapPrevBtn, &_bitmapAddrSpin, &_bitmapNextBtn, &_bitmapSlider });
@@ -1976,13 +1977,20 @@ void ViceInspectorPanel::connectBitmapSignals()
         _bitmapNextBtn,
         _bitmapSlider,
         [this]() { return _allowUnaligned ? 256 : 0x2000; },
-        [this]() { return _allowUnaligned ? 0xFFFF : kMaxCharsetOffset; },
+        [this]() { return _allowUnaligned ? 0xFFFF : kMaxBitmapOffset; },
         [this]() { return _allowUnaligned ? 256 : 0x2000; },
         [this](int address) { emit bitmapAddressChanged(address); },
         [this](int address) { emit bitmapAddressDragged(address); },
         [this]() { emit addressDragFinished(); },
         []() { },
-        [](QSpinBox*) { });
+        [this](QSpinBox* spin) {
+            if (!_allowUnaligned) {
+                const int aligned = AlignAddressDown(spin->value(), 0x2000, kMaxBitmapOffset);
+                if (aligned != spin->value()) {
+                    spin->setValue(aligned);
+                }
+            }
+        });
     WireAddressScrubber(
         this,
         _bitmapScreenPrevBtn,
@@ -1996,7 +2004,14 @@ void ViceInspectorPanel::connectBitmapSignals()
         [](int) { },
         []() { },
         []() { },
-        [](QSpinBox*) { });
+        [this](QSpinBox* spin) {
+            if (!_allowUnaligned) {
+                const int aligned = AlignAddressDown(spin->value(), 1024, kMaxScreenRamOffset);
+                if (aligned != spin->value()) {
+                    spin->setValue(aligned);
+                }
+            }
+        });
     connect(_bitmapHiResRadio, &QRadioButton::toggled, this, [this](bool checked) {
         if (checked) {
             emit bitmapModeChanged(false);
@@ -2305,7 +2320,7 @@ void ViceInspectorPanel::syncBitmapControls(vchar64::vice::ViceRipSession& sessi
     _multiCharsetEnabled = !is_bitmap;
     _extraCharsetAddresses = session.extraCharsetAddresses();
     syncCharsetListRowStates();
-    const int max_bitmap = _allowUnaligned ? 0xFFFF : kMaxCharsetOffset;
+    const int max_bitmap = _allowUnaligned ? 0xFFFF : kMaxBitmapOffset;
     const int max_screen = _allowUnaligned ? 0xFFFF : kMaxScreenRamOffset;
     const int clamped_bitmap = std::clamp(static_cast<int>(config.charsetOrBitmapAddress), 0, max_bitmap);
     const int clamped_screen = std::clamp(static_cast<int>(config.screenRamAddress), 0, max_screen);

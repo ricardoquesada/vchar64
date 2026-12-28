@@ -210,6 +210,15 @@ public:
         rebuildGlyphCache();
     }
 
+    // Clears non-owning pointers and callbacks prior to parent member teardown.
+    void detach()
+    {
+        _palette = nullptr;
+        _charMaterials = nullptr;
+        _onPaint = nullptr;
+        _onHover = nullptr;
+    }
+
     void setBrushContext(int active_material_id, bool isolate_selected)
     {
         _activeMaterialId = active_material_id;
@@ -441,6 +450,16 @@ MaterialPaletteDialog::MaterialPaletteDialog(
         _initialCharMaterials = _workingCharMaterials;
     }
     buildUi();
+}
+
+MaterialPaletteDialog::~MaterialPaletteDialog()
+{
+    for (QLineEdit* const edit : findChildren<QLineEdit*>()) {
+        edit->disconnect(this);
+    }
+    if (_charsetPainter != nullptr) {
+        _charsetPainter->detach();
+    }
 }
 
 vchar64::MaterialPalette MaterialPaletteDialog::resultPalette() const

@@ -1160,24 +1160,52 @@ bool BigCharWidget::paintPixel(int pixel_x, int pixel_y, int pen, bool mergeable
         return painted;
     }
 
-    QList<QPoint> points;
+    const int hires_pen = _state->isBackgroundPen(pen) ? State::PEN_BACKGROUND : State::PEN_FOREGROUND;
+    const int hires_target_pen = _state->isBackgroundPen(pen) ? 0 : 1;
+    QList<QPoint> primary_points;
+    QList<QPoint> secondary_points;
     const int base_x = is_multicolor ? (pixel_x & ~1) : pixel_x;
     for (int dy = 0; dy < _brushSize; ++dy) {
         for (int dx = 0; dx < _brushSize; ++dx) {
             const int target_x = base_x + dx * step_x;
             const int target_y = pixel_y + dy;
-            if (target_x >= 0 && target_x < tile_pixel_width && target_y >= 0 && target_y < tile_pixel_height) {
-                points.append(QPoint(target_x, target_y));
+            if (target_x < 0 || target_x >= tile_pixel_width || target_y < 0 || target_y >= tile_pixel_height) {
+                continue;
+            }
+            const bool cell_multicolor = IsSubCellMulticolor(*_state, _tileIndex, target_x, target_y);
+            const QPoint point(cell_multicolor ? (target_x & ~1) : target_x, target_y);
+            const int target_tile_pen = cell_multicolor ? pen : hires_target_pen;
+            if (_state->tileGetPen(_tileIndex, point) == target_tile_pen) {
+                continue;
+            }
+            const int cell_pen = cell_multicolor ? pen : hires_pen;
+            if (cell_pen == pen) {
+                if (!primary_points.contains(point)) {
+                    primary_points.append(point);
+                }
+            } else if (!secondary_points.contains(point)) {
+                secondary_points.append(point);
             }
         }
     }
-    if (points.isEmpty()) {
+    if (primary_points.isEmpty() && secondary_points.isEmpty()) {
         return false;
     }
-    const int effective_pen = is_multicolor
-        ? pen
-        : (_state->isBackgroundPen(pen) ? State::PEN_BACKGROUND : State::PEN_FOREGROUND);
-    _state->tilePaintPixels(_tileIndex, points, effective_pen, mergeable);
+    if (!primary_points.isEmpty() && !secondary_points.isEmpty()) {
+        QUndoStack* const undo_stack = _state->getUndoStack();
+        if (undo_stack != nullptr) {
+            undo_stack->beginMacro(tr("Paint Tile"));
+        }
+        _state->tilePaintPixels(_tileIndex, primary_points, pen, false);
+        _state->tilePaintPixels(_tileIndex, secondary_points, hires_pen, false);
+        if (undo_stack != nullptr) {
+            undo_stack->endMacro();
+        }
+    } else if (!primary_points.isEmpty()) {
+        _state->tilePaintPixels(_tileIndex, primary_points, pen, mergeable);
+    } else {
+        _state->tilePaintPixels(_tileIndex, secondary_points, hires_pen, mergeable);
+    }
     update();
     return true;
 }

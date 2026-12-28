@@ -49,6 +49,7 @@ public:
     explicit MaterialPaletteDialog(
         const State* state,
         QWidget* parent = nullptr);
+    ~MaterialPaletteDialog() override;
 
     [[nodiscard]] vchar64::MaterialPalette resultPalette() const;
     [[nodiscard]] const std::vector<uint8_t>& resultCharMaterials() const noexcept { return _workingCharMaterials; }

@@ -98,6 +98,12 @@ public:
     // Returns true when unaligned CS/SR pin dragging is enabled.
     [[nodiscard]] bool allowUnaligned() const noexcept;
 
+    // Controls whether aligned CS pin drags snap to 8 KiB VIC-II bitmap slots
+    // (max $E000) instead of 2 KiB charset slots (max $F800).
+    void setBitmapMode(bool bitmapMode);
+    // Returns true when CS pin drags use 8 KiB VIC-II bitmap slot alignment.
+    [[nodiscard]] bool bitmapMode() const noexcept;
+
     // Returns the pixel rectangle of the 256-page heatmap strip inside the
     // widget.
     [[nodiscard]] QRect stripRect() const noexcept;
@@ -166,6 +172,7 @@ private:
     std::vector<MemoryPin> _pins;
     PinKind _activePin = PinKind::kCharset;
     bool _allowUnaligned = false;
+    bool _bitmapMode = false;
 
     std::optional<PinKind> _draggingPin;
     size_t _draggingPinIndex = 0U;

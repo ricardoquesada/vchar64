@@ -94,6 +94,16 @@ constexpr int64_t kMaxRectPreviewGhostCells = 4096;
 constexpr qreal kMinRoomBadgeWidthScreenPx = 36.0;
 constexpr qreal kMinRoomBadgeHeightScreenPx = 24.0;
 
+// Builds an inclusive cell rectangle spanning both endpoints `a` and `b`
+// regardless of drag direction (avoiding `QRect(a, b).normalized()`, which
+// shifts reversed inclusive endpoints by +/-1 and shrinks or empties the rect).
+[[nodiscard]] QRect InclusiveCellRect(const QPoint& a, const QPoint& b) noexcept
+{
+    return QRect(
+        QPoint(std::min(a.x(), b.x()), std::min(a.y(), b.y())),
+        QPoint(std::max(a.x(), b.x()), std::max(a.y(), b.y())));
+}
+
 // Returns the content-space (C64 px) rectangle for a Room Grid `R{N}` badge
 // (or `R{N} · B{K}` when overridden) so `paintRoomGrid()` and `roomBadgeAt()`
 // share identical geometry.
@@ -477,8 +487,8 @@ bool MapWidget::recallStampSlot(int slot_index)
 
 void MapWidget::setActiveTerrain(int terrain_set_index, uint8_t terrain_id)
 {
-    _activeTerrainSetIndex = std::max(0, terrain_set_index);
-    _activeTerrainId = terrain_id;
+    _activeTerrainSetIndex = (terrain_set_index < 0) ? -1 : terrain_set_index;
+    _activeTerrainId = (terrain_set_index < 0) ? uint8_t { 0U } : terrain_id;
     update();
 }
 
@@ -1160,7 +1170,7 @@ void MapWidget::paintEvent(QPaintEvent* event)
     }
 
     if (_mode == ENTITY_MODE && _draggingZone) {
-        const QRect preview_zone = QRect(_zoneStartCell, _zoneCurrentCell).normalized();
+        const QRect preview_zone = InclusiveCellRect(_zoneStartCell, _zoneCurrentCell);
         QPen zone_pen(QColor(110, 235, 190, 235));
         zone_pen.setWidthF(2.0);
         zone_pen.setStyle(Qt::DashLine);
@@ -1186,7 +1196,7 @@ void MapWidget::paintEvent(QPaintEvent* event)
     }
 
     if (_mode == RECT_MODE && _draggingRect) {
-        const QRect preview_rect = QRect(_rectStartCell, _rectCurrentCell).normalized();
+        const QRect preview_rect = InclusiveCellRect(_rectStartCell, _rectCurrentCell);
         const bool filled = (QGuiApplication::keyboardModifiers() & Qt::ShiftModifier) == 0;
         const bool use_stamp = _activeStamp.isValid();
         const QRect visible_cells(
@@ -1368,10 +1378,14 @@ void MapWidget::paintEvent(QPaintEvent* event)
         } else if (_mode == TERRAIN_MODE) {
             QColor terrain_color(72, 199, 116);
             const std::vector<vchar64::TerrainSet>& sets = state->terrainSets();
-            if (!sets.empty()) {
-                const size_t set_index = static_cast<size_t>(std::clamp(_activeTerrainSetIndex, 0, static_cast<int>(sets.size()) - 1));
-                const vchar64::TerrainSet& terrain_set = sets[set_index];
-                if (_activeTerrainId > 0U && static_cast<size_t>(_activeTerrainId) <= terrain_set.terrains.size()) {
+            if (_activeTerrainSetIndex >= 0
+                && static_cast<size_t>(_activeTerrainSetIndex) < sets.size()) {
+                const vchar64::TerrainSet& terrain_set = sets[static_cast<size_t>(_activeTerrainSetIndex)];
+                const bool bank_matches = (state->bankCount() <= 1)
+                    || (terrain_set.bankIndex == state->activeBankIndex());
+                if (bank_matches
+                    && _activeTerrainId > 0U
+                    && static_cast<size_t>(_activeTerrainId) <= terrain_set.terrains.size()) {
                     terrain_color = terrain_set.terrains[static_cast<size_t>(_activeTerrainId - 1U)].color;
                 }
             }
@@ -1781,6 +1795,9 @@ void MapWidget::mouseMoveEvent(QMouseEvent* event)
     } else if ((event->buttons() == Qt::LeftButton && (_mode == SELECT_MODE || _mode == TEXT_MODE))
         || event->buttons() == Qt::RightButton) {
         const QPoint anchor = _capturingStamp ? _stampCaptureStart : _cursorPos;
+        if (!_selection.active && cell == anchor) {
+            return;
+        }
         _selection.dragTo(anchor, cell, _mapSize.width(), _mapSize.height());
         reportSelectionSize();
         update();
@@ -1823,7 +1840,7 @@ void MapWidget::mouseReleaseEvent(QMouseEvent* event)
         update();
     }
     if (_draggingRect && state != nullptr) {
-        const QRect rect = QRect(_rectStartCell, _rectCurrentCell).normalized();
+        const QRect rect = InclusiveCellRect(_rectStartCell, _rectCurrentCell);
         const bool filled = (QGuiApplication::keyboardModifiers() & Qt::ShiftModifier) == 0;
         const std::vector<QPoint> rect_cells = vchar64::ComputeRectPoints(rect, filled);
         std::vector<State::MapCellEdit> edits;
@@ -1844,7 +1861,7 @@ void MapWidget::mouseReleaseEvent(QMouseEvent* event)
         update();
     }
     if (_draggingZone && state != nullptr) {
-        const QRect zone_rect = QRect(_zoneStartCell, _zoneCurrentCell).normalized();
+        const QRect zone_rect = InclusiveCellRect(_zoneStartCell, _zoneCurrentCell);
         vchar64::MapEntityLayer layer = state->entityLayer();
         if (layer.zones.size() < vchar64::MapEntityLayer::kMaxZonesPerMap) {
             vchar64::MapTriggerZone zone;
@@ -2487,15 +2504,23 @@ void MapWidget::paintStampAt(State& state, const QPoint& origin, bool mergeable)
 bool MapWidget::paintTerrainAt(State& state, const QPoint& cell, bool erase, bool mergeable)
 {
     const std::vector<vchar64::TerrainSet>& sets = state.terrainSets();
-    if (sets.empty()) {
+    if (sets.empty()
+        || _activeTerrainSetIndex < 0
+        || static_cast<size_t>(_activeTerrainSetIndex) >= sets.size()) {
         if (!mergeable) {
             MainWindow::getInstance()->showMessageOnStatusBar(
                 tr("No Terrain Sets defined — open Map -> Edit Terrain Sets... first."));
         }
         return false;
     }
-    const int set_index = std::clamp(_activeTerrainSetIndex, 0, static_cast<int>(sets.size()) - 1);
-    const vchar64::TerrainSet& active_set = sets[static_cast<size_t>(set_index)];
+    const vchar64::TerrainSet& active_set = sets[static_cast<size_t>(_activeTerrainSetIndex)];
+    if (state.bankCount() > 1 && active_set.bankIndex != state.activeBankIndex()) {
+        if (!mergeable) {
+            MainWindow::getInstance()->showMessageOnStatusBar(
+                tr("No Terrain Sets match the active Charset Bank."));
+        }
+        return false;
+    }
     if (!erase && active_set.terrains.empty()) {
         return false;
     }

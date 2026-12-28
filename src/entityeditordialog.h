@@ -43,7 +43,7 @@ class EntityEditorDialog : public QDialog {
 
 public:
     explicit EntityEditorDialog(State* state, QWidget* parent = nullptr);
-    ~EntityEditorDialog() override = default;
+    ~EntityEditorDialog() override;
 
     [[nodiscard]] const std::vector<vchar64::EntityType>& entityTypes() const noexcept { return _types; }
     [[nodiscard]] const vchar64::MapEntityLayer& editedLayer() const noexcept { return _layer; }
@@ -54,6 +54,8 @@ private slots:
     void onAddPresets();
     void onRemoveType();
     void onPickTypeColor();
+    void onTypeNameTextEdited();
+    void onTypeNameEditingFinished();
     void onTypeFieldEdited();
 
     void onEntityFilterOrSortChanged();
@@ -69,8 +71,13 @@ private slots:
     void onAddZone();
     void onDuplicateZone();
     void onRemoveZone();
+    void onZoneNameTextEdited();
+    void onZoneNameEditingFinished();
     void onZoneFieldEdited();
     void onTabChanged(int index);
+
+protected:
+    void accept() override;
 
 private:
     class BadgePreviewWidget;

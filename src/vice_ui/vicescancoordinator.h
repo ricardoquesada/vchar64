@@ -70,7 +70,8 @@ public:
         uint16_t screenAddress,
         bool isMulticolor,
         std::vector<vchar64::vice::MapDiscovery> pairedMaps,
-        std::vector<std::pair<int, int>> excludes);
+        std::vector<std::pair<int, int>> excludes,
+        bool isEcm = false);
 
     // Schedules asynchronous Pass B map discovery on `snapshot`.
     void startPassBMap(

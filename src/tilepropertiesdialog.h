@@ -20,11 +20,11 @@ limitations under the License.
 #include <QDialog>
 #include <QPointer>
 
+#include "state.h"
+
 namespace Ui {
 class TilePropertiesDialog;
 }
-
-class State;
 
 class TilePropertiesDialog : public QDialog {
     Q_OBJECT
@@ -47,6 +47,7 @@ private:
     Ui::TilePropertiesDialog* ui;
     QPointer<State> _state; // Non-owning reference.
     int _maxUsedMapTile = 0;
+    State::TileLayoutMode _lastLayoutMode = State::TILE_LAYOUT_FORMULA;
 };
 
 #endif // VCHAR64_TILEPROPERTIESDIALOG_H_

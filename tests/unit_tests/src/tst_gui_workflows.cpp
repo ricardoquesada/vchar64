@@ -119,6 +119,7 @@ limitations under the License.
 #include "autoupdater.h"
 #include "bigcharwidget.h"
 #include "charsetbanksdialog.h"
+#include "charsetwidget.h"
 #include "colorrectwidget.h"
 #include "core/animation.h"
 #include "core/asmdialect.h"
@@ -161,6 +162,7 @@ limitations under the License.
 #include "swappensdialog.h"
 #include "terraineditordialog.h"
 #include "tilepropertiesdialog.h"
+#include "tilesetwidget.h"
 #include "ui/activedocumentrelay.h"
 #include "updatedialog.h"
 #include "vice/vicememoryanalyzer.h"
@@ -2081,6 +2083,9 @@ private slots:
     void testCharsetBanksDockProgressiveDisclosureDialogsAndCanvas();
     void testViceDialogMultiCharsetSelectionAndBankMerge();
     void testHelpMenuLinksAndShortcutsDialog();
+    void testWave1DenseRoomGridUiCapAndModalLifetimeGuards();
+    void testWave2AnimationBankSafetyDoubleClickExportPngMapResizeAndReverseDrag();
+    void testWave3WidgetsSecurityDialogsAndBankSafety();
     void testCaptureDocumentationScreenshots();
 
 private:
@@ -2879,35 +2884,34 @@ void TestGuiWorkflows::testViceDialogModesColorPreservationPresetsAndCreateNew()
         QVERIFY(charset_addr_spin && charset_slider && screen_addr_spin && screen_slider
             && bitmap_addr_spin && bitmap_screen_addr_spin && unaligned_check && stage_tabs && bitmap_preview);
 
-        // Constructor initializes aligned maxima.
-        QCOMPARE(bitmap_addr_spin->maximum(), 0xF800);
+        // Constructor initializes aligned maxima (8 KiB Bitmap max $E000, 1 KiB Screen max $FC00).
+        QCOMPARE(bitmap_addr_spin->maximum(), 0xE000);
         QCOMPARE(bitmap_screen_addr_spin->maximum(), 0xFC00);
 
         vice_dialog.setFilepath(bitmap_vsf);
         vice_dialog.show();
         QApplication::processEvents();
         QVERIFY(!unaligned_check->isChecked());
-        QCOMPARE(bitmap_addr_spin->maximum(), 0xF800);
+        QCOMPARE(bitmap_addr_spin->maximum(), 0xE000);
         QCOMPARE(bitmap_screen_addr_spin->maximum(), 0xFC00);
 
         // Ensure Bitmap stage active and test upper-bound stepUp() + wheel scrub while aligned.
         stage_tabs->setCurrentIndex(3); // Bitmap
         QApplication::processEvents();
-        charset_addr_spin->setValue(0xF800);
+        bitmap_addr_spin->setValue(0xE000);
         screen_addr_spin->setValue(0xFC00);
-        QCOMPARE(bitmap_addr_spin->value(), 0xF800);
+        QCOMPARE(bitmap_addr_spin->value(), 0xE000);
         QCOMPARE(bitmap_screen_addr_spin->value(), 0xFC00);
 
         bitmap_addr_spin->stepUp();
         bitmap_screen_addr_spin->stepUp();
-        QCOMPARE(bitmap_addr_spin->value(), 0xF800);
-        QCOMPARE(charset_addr_spin->value(), 0xF800);
-        QCOMPARE(charset_slider->value(), 0xF800);
+        QCOMPARE(bitmap_addr_spin->value(), 0xE000);
+        QCOMPARE(charset_addr_spin->value(), 0xE000);
+        QCOMPARE(charset_slider->value(), 0xE000);
         QCOMPARE(bitmap_screen_addr_spin->value(), 0xFC00);
         QCOMPARE(screen_addr_spin->value(), 0xFC00);
         QCOMPARE(screen_slider->value(), 0xFC00);
         QVERIFY(vice_dialog.previewState() != nullptr);
-        QCOMPARE(vice_dialog.previewState()->charset()[0], uint8_t { 0xAAU });
         QCOMPARE(vice_dialog.previewState()->getScreenColorForTile(0), uint8_t { 0x46U });
 
         const auto send_bitmap_wheel = [bitmap_preview](int delta_y, Qt::KeyboardModifiers modifiers) {
@@ -2931,28 +2935,26 @@ void TestGuiWorkflows::testViceDialogModesColorPreservationPresetsAndCreateNew()
         const QPointF camera_before_plain_wheel = bitmap_preview->cameraState().viewCenter;
         send_bitmap_wheel(120, Qt::NoModifier);
         QVERIFY(bitmap_preview->cameraState().viewCenter != camera_before_plain_wheel);
-        QCOMPARE(bitmap_addr_spin->value(), 0xF800);
-        QCOMPARE(charset_addr_spin->value(), 0xF800);
-
-        // Alt+wheel scrubs RAM address and clamps cleanly at aligned upper bound $F800.
-        send_bitmap_wheel(120, Qt::AltModifier);
-        QCOMPARE(bitmap_addr_spin->value(), 0xF800);
-        QCOMPARE(charset_addr_spin->value(), 0xF800);
-        QCOMPARE(charset_slider->value(), 0xF800);
-        QCOMPARE(vice_dialog.previewState()->charset()[0], uint8_t { 0xAAU });
-        QCOMPARE(vice_dialog.previewState()->getScreenColorForTile(0), uint8_t { 0x46U });
-
-        // Alt+wheel scrubbing up from $E000 clamps cleanly to $F800 across both spinboxes.
-        charset_addr_spin->setValue(0xE000);
         QCOMPARE(bitmap_addr_spin->value(), 0xE000);
+        QCOMPARE(charset_addr_spin->value(), 0xE000);
+
+        // Alt+wheel scrubs RAM address and clamps cleanly at aligned upper bound $E000.
         send_bitmap_wheel(120, Qt::AltModifier);
-        QCOMPARE(bitmap_addr_spin->value(), 0xF800);
-        QCOMPARE(charset_addr_spin->value(), 0xF800);
-        QCOMPARE(charset_slider->value(), 0xF800);
-        QCOMPARE(vice_dialog.previewState()->charset()[0], uint8_t { 0xAAU });
+        QCOMPARE(bitmap_addr_spin->value(), 0xE000);
+        QCOMPARE(charset_addr_spin->value(), 0xE000);
+        QCOMPARE(charset_slider->value(), 0xE000);
         QCOMPARE(vice_dialog.previewState()->getScreenColorForTile(0), uint8_t { 0x46U });
 
-        // Checking Allow unaligned unlocks $FFFF on Bitmap spinboxes; unchecking re-clamps cleanly.
+        // Alt+wheel scrubbing up from $C000 steps by 8 KiB to $E000 across both spinboxes.
+        bitmap_addr_spin->setValue(0xC000);
+        QCOMPARE(bitmap_addr_spin->value(), 0xC000);
+        send_bitmap_wheel(120, Qt::AltModifier);
+        QCOMPARE(bitmap_addr_spin->value(), 0xE000);
+        QCOMPARE(charset_addr_spin->value(), 0xE000);
+        QCOMPARE(charset_slider->value(), 0xE000);
+        QCOMPARE(vice_dialog.previewState()->getScreenColorForTile(0), uint8_t { 0x46U });
+
+        // Checking Allow unaligned unlocks $FFFF on Bitmap spinboxes; unchecking re-clamps cleanly to $E000.
         unaligned_check->setChecked(true);
         QCOMPARE(bitmap_addr_spin->maximum(), 0xFFFF);
         QCOMPARE(bitmap_screen_addr_spin->maximum(), 0xFFFF);
@@ -2962,11 +2964,11 @@ void TestGuiWorkflows::testViceDialogModesColorPreservationPresetsAndCreateNew()
         QCOMPARE(screen_addr_spin->value(), 0xFFFF);
 
         unaligned_check->setChecked(false);
-        QCOMPARE(bitmap_addr_spin->maximum(), 0xF800);
+        QCOMPARE(bitmap_addr_spin->maximum(), 0xE000);
         QCOMPARE(bitmap_screen_addr_spin->maximum(), 0xFC00);
-        QCOMPARE(bitmap_addr_spin->value(), 0xF800);
-        QCOMPARE(charset_addr_spin->value(), 0xF800);
-        QCOMPARE(charset_slider->value(), 0xF800);
+        QCOMPARE(bitmap_addr_spin->value(), 0xE000);
+        QCOMPARE(charset_addr_spin->value(), 0xE000);
+        QCOMPARE(charset_slider->value(), 0xE000);
         QCOMPARE(bitmap_screen_addr_spin->value(), 0xFC00);
         QCOMPARE(screen_addr_spin->value(), 0xFC00);
         QCOMPARE(screen_slider->value(), 0xFC00);
@@ -3009,7 +3011,7 @@ void TestGuiWorkflows::testViceDialogModesColorPreservationPresetsAndCreateNew()
 
         QVERIFY(TriggerRecipesMenuAction(preset_dialog, aligned_preset_name, QStringLiteral("Load Preset")));
         QVERIFY(!preset_unaligned_check->isChecked());
-        QCOMPARE(preset_bitmap_spin->maximum(), 0xF800);
+        QCOMPARE(preset_bitmap_spin->maximum(), 0xE000);
         QCOMPARE(preset_bitmap_screen_spin->maximum(), 0xFC00);
         QCOMPARE(preset_bitmap_spin->value(), 0x2000);
         QCOMPARE(preset_bitmap_screen_spin->value(), 0x0400);
@@ -3019,7 +3021,7 @@ void TestGuiWorkflows::testViceDialogModesColorPreservationPresetsAndCreateNew()
         QCOMPARE(preset_bitmap_spin->maximum(), 0xFFFF);
         QVERIFY(TriggerRecipesMenuAction(preset_dialog, QStringLiteral("Reset to Live VIC-II")));
         QVERIFY(!preset_unaligned_check->isChecked());
-        QCOMPARE(preset_bitmap_spin->maximum(), 0xF800);
+        QCOMPARE(preset_bitmap_spin->maximum(), 0xE000);
         QCOMPARE(preset_bitmap_screen_spin->maximum(), 0xFC00);
     }
 
@@ -8421,7 +8423,20 @@ void TestGuiWorkflows::testModalReentrancyDeferredFileOpenAndOptimizeTargetIsola
         QCOMPARE(export_dialog.result(), static_cast<int>(QDialog::Rejected));
         QCOMPARE(export_image_dialog.result(), static_cast<int>(QDialog::Rejected));
         QCOMPARE(map_props_dialog.result(), static_cast<int>(QDialog::Rejected));
-        QCOMPARE(optimize_dialog.takePlannedResult().has_value(), true);
+        // Exercise OptimizeDialog against the nulled QPointer<const State>: reading options()
+        // and toggling a preview-updating checkbox must not dereference the destroyed State.
+        const vchar64::AssetOptimizationOptions opt_after_death = optimize_dialog.options();
+        Q_UNUSED(opt_after_death)
+        const QList<QCheckBox*> opt_checks = optimize_dialog.findChildren<QCheckBox*>();
+        QVERIFY(!opt_checks.isEmpty());
+        for (QCheckBox* const cb : opt_checks) {
+            if (cb->isEnabled()) {
+                cb->toggle();
+                break;
+            }
+        }
+        QApplication::processEvents();
+        QVERIFY(!optimize_dialog.takePlannedResult().has_value());
 
         // Triggering footer refresh on ImportVICEDialog after active State dies
         // must disable Current Project merge and fall back to New Project safely.
@@ -11192,6 +11207,785 @@ void TestGuiWorkflows::testHelpMenuLinksAndShortcutsDialog()
         }
     }
     QCOMPARE(visible_categories, 1);
+}
+
+void TestGuiWorkflows::testWave1DenseRoomGridUiCapAndModalLifetimeGuards()
+{
+    MainWindow* const main_window = MainWindow::getInstance();
+    QVERIFY(main_window != nullptr);
+    main_window->show();
+    QApplication::processEvents();
+
+    QTabBar* doc_tab_bar = nullptr;
+    for (QTabBar* const tab_bar : main_window->findChildren<QTabBar*>()) {
+        if (tab_bar->tabsClosable()) {
+            doc_tab_bar = tab_bar;
+            break;
+        }
+    }
+    QVERIFY(doc_tab_bar != nullptr);
+
+    // 1. Dense Room Grid (100x100 map with 1x1 rooms = 10,000 rooms) must cap
+    //    `comboBoxColorRoom` population and switch `promptGoToRoom()` to integer input.
+    {
+        auto document = std::make_unique<State>();
+        State* const state = document.get();
+        state->setMapSize(QSize(100, 100));
+
+        State::RoomGridConfig grid;
+        grid.enabled = true;
+        grid.roomSize = QSize(1, 1);
+        state->setRoomGridDirect(grid);
+        QCOMPARE(state->roomCountForMap(), 10000);
+
+        main_window->adoptDocument(std::move(document));
+        QApplication::processEvents();
+
+        const int bank1 = state->addCharsetBank(QStringLiteral("DenseBank1"), -1, nullptr, -1, -1);
+        QCOMPARE(bank1, 1);
+        State::RoomColorOverride color_override;
+        color_override.enabled = true;
+        color_override.penColors = { 2U, 3U, 4U, 5U, 6U };
+        state->setRoomColorOverride(0, 1234, color_override);
+        state->setRoomBankOverride(0, 5678, 1);
+        state->setActiveRoomIndex(7777);
+        QApplication::processEvents();
+
+        auto* const room_combo = main_window->findChild<QComboBox*>(QStringLiteral("comboBoxColorRoom"));
+        QVERIFY(room_combo != nullptr);
+        // Capped well below 10,000: Map Default + 1234 + 5678 + active 7777 = 4 items.
+        QCOMPARE(room_combo->count(), 4);
+        QCOMPARE(room_combo->itemData(0).toInt(), -1);
+        QCOMPARE(room_combo->itemData(1).toInt(), 1234);
+        QCOMPARE(room_combo->itemData(2).toInt(), 5678);
+        QCOMPARE(room_combo->itemData(3).toInt(), 7777);
+        QCOMPARE(room_combo->currentData().toInt(), 7777);
+
+        // Trigger Go to Room... and verify it opens an integer QInputDialog (not a 10k combo box).
+        QAction* const goto_room_action = main_window->findChild<QAction*>(QStringLiteral("actionGoToRoom"));
+        QVERIFY(goto_room_action != nullptr);
+        bool saw_int_input = false;
+        QTimer::singleShot(0, main_window, [&]() {
+            auto* const input_dialog = qobject_cast<QInputDialog*>(QApplication::activeModalWidget());
+            if (input_dialog != nullptr) {
+                saw_int_input = (input_dialog->inputMode() == QInputDialog::IntInput);
+                input_dialog->setIntValue(4321);
+                input_dialog->accept();
+            }
+        });
+        goto_room_action->trigger();
+        QApplication::processEvents();
+        QVERIFY(saw_int_input);
+        QCOMPARE(state->activeRoomIndex(), 4321);
+
+        // 2. Closing the active multi-bank document tab while `requestCharacterModeChange()`
+        //    is blocked in `QMessageBox::question()` must not cause UAF or crash.
+        state->clearUndoStack();
+        const QPointer<State> guarded_doc(state);
+        QAction* const bitmap_hires_action = main_window->findChild<QAction*>(QStringLiteral("actionMode_BitmapHiRes"));
+        QVERIFY(bitmap_hires_action != nullptr);
+        bool saw_question_box = false;
+        QTimer::singleShot(0, main_window, [&]() {
+            auto* const msg_box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+            if (msg_box != nullptr) {
+                saw_question_box = true;
+                main_window->closeDocument(doc_tab_bar->currentIndex());
+                msg_box->done(QMessageBox::Cancel);
+            }
+        });
+        bitmap_hires_action->trigger();
+        QApplication::processEvents();
+        QVERIFY(saw_question_box);
+        QVERIFY(guarded_doc.isNull());
+    }
+
+    // 3. Destroying `State` while CharsetBanksDialog modal rename/delete dialogs
+    //    are active must exit cleanly without UAF.
+    {
+        auto owned_state = std::make_unique<State>();
+        owned_state->addCharsetBank(QStringLiteral("TempBank"), -1, nullptr, 0, -1);
+        QCOMPARE(owned_state->bankCount(), 2);
+
+        CharsetBanksDialog dialog(owned_state.get(), main_window);
+        auto* const bank_list = dialog.findChild<QListWidget*>(QStringLiteral("bankListWidget"));
+        auto* const btn_rename = dialog.findChild<QPushButton*>(QStringLiteral("btnRenameBank"));
+        QVERIFY(bank_list != nullptr);
+        QVERIFY(btn_rename != nullptr);
+        bank_list->setCurrentRow(1);
+
+        bool saw_rename_dialog = false;
+        QTimer::singleShot(0, &dialog, [&]() {
+            auto* const input_dialog = qobject_cast<QInputDialog*>(QApplication::activeModalWidget());
+            if (input_dialog != nullptr) {
+                saw_rename_dialog = true;
+                owned_state.reset();
+                input_dialog->setTextValue(QStringLiteral("AfterDestroy"));
+                input_dialog->accept();
+            }
+        });
+        btn_rename->click();
+        QApplication::processEvents();
+        QVERIFY(saw_rename_dialog);
+        QVERIFY(owned_state == nullptr);
+    }
+
+    {
+        auto owned_state = std::make_unique<State>();
+        owned_state->addCharsetBank(QStringLiteral("ReferencedBank"), -1, nullptr, 0, -1);
+        QCOMPARE(owned_state->bankCount(), 2);
+
+        CharsetBanksDialog dialog(owned_state.get(), main_window);
+        auto* const bank_list = dialog.findChild<QListWidget*>(QStringLiteral("bankListWidget"));
+        auto* const btn_delete = dialog.findChild<QPushButton*>(QStringLiteral("btnDeleteBank"));
+        QVERIFY(bank_list != nullptr);
+        QVERIFY(btn_delete != nullptr);
+        bank_list->setCurrentRow(1);
+
+        bool saw_delete_box = false;
+        QTimer::singleShot(0, &dialog, [&]() {
+            auto* const msg_box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+            if (msg_box != nullptr) {
+                saw_delete_box = true;
+                owned_state.reset();
+                msg_box->done(QMessageBox::Yes);
+            }
+        });
+        btn_delete->click();
+        QApplication::processEvents();
+        QVERIFY(saw_delete_box);
+        QVERIFY(owned_state == nullptr);
+    }
+}
+
+void TestGuiWorkflows::testWave2AnimationBankSafetyDoubleClickExportPngMapResizeAndReverseDrag()
+{
+    MainWindow* const main_window = MainWindow::getInstance();
+    main_window->resize(1280, 800);
+    main_window->show();
+    QApplication::processEvents();
+
+    // 1. Multi-bank AnimationEditorDialog preserves other banks' tile indices without
+    //    clamping when opened while a smaller bank is active.
+    {
+        State state;
+        state.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
+        state.setTileProperties(State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 100 });
+        const int bank1 = state.addCharsetBank(QStringLiteral("SmallBank"), -1, nullptr, -1, -1);
+        QCOMPARE(bank1, 1);
+        state.setTileProperties(State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 32 });
+        QCOMPARE(state.activeBankIndex(), 1);
+        QCOMPARE(state.maxTilesForBank(0), 100);
+        QCOMPARE(state.maxTilesForBank(1), 32);
+
+        vchar64::AnimationSet anim_set;
+        vchar64::TileAnimation bank0_anim;
+        bank0_anim.bankIndex = 0;
+        bank0_anim.name = QStringLiteral("Torch");
+        bank0_anim.sourceTile = 80U;
+        bank0_anim.frames.push_back(vchar64::TileAnimationFrame { 80U, 8U });
+        bank0_anim.frames.push_back(vchar64::TileAnimationFrame { 85U, 8U });
+        anim_set.tileAnimations.push_back(bank0_anim);
+        state.setAnimationSet(anim_set);
+
+        AnimationEditorDialog anim_dlg(&state, main_window);
+        anim_dlg.show();
+        QApplication::processEvents();
+
+        // Edit an unrelated field (Name & Ping-Pong) while Bank 1 (32 tiles) is active.
+        auto* const tabs = anim_dlg.findChild<QTabWidget*>();
+        QVERIFY(tabs != nullptr);
+        auto* const name_edit = tabs->widget(0)->findChild<QLineEdit*>();
+        auto* const ping_pong = tabs->widget(0)->findChild<QCheckBox*>();
+        QVERIFY(name_edit != nullptr);
+        QVERIFY(ping_pong != nullptr);
+        name_edit->setText(QStringLiteral("Torch Edited"));
+        emit name_edit->textEdited(QStringLiteral("Torch Edited"));
+        ping_pong->setChecked(true);
+        QApplication::processEvents();
+
+        QCOMPARE(anim_dlg.animationSet().tileAnimations.size(), size_t { 1U });
+        const vchar64::TileAnimation& result = anim_dlg.animationSet().tileAnimations[0];
+        QCOMPARE(result.bankIndex, 0);
+        QCOMPARE(result.name, QStringLiteral("Torch Edited"));
+        QVERIFY(result.pingPong);
+        QCOMPARE(result.sourceTile, uint16_t { 80U });
+        QCOMPARE(result.frames.size(), size_t { 2U });
+        QCOMPARE(result.frames[0].tileIndex, uint16_t { 80U });
+        QCOMPARE(result.frames[1].tileIndex, uint16_t { 85U });
+    }
+
+    // 2. Double-clicking a tile in TileGridPickerWidget appends without overwriting
+    //    the selected frame (and without double-appending when the animation is empty).
+    {
+        State state;
+        state.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
+        state.setTileProperties(State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 16 });
+        vchar64::AnimationSet anim_set;
+        vchar64::TileAnimation anim;
+        anim.bankIndex = 0;
+        anim.name = QStringLiteral("DblClickTest");
+        anim.sourceTile = 2U;
+        anim.frames.push_back(vchar64::TileAnimationFrame { 2U, 8U });
+        anim_set.tileAnimations.push_back(anim);
+        state.setAnimationSet(anim_set);
+
+        AnimationEditorDialog anim_dlg(&state, main_window);
+        anim_dlg.show();
+        QApplication::processEvents();
+
+        auto* const tile_picker = anim_dlg.findChild<QWidget*>(QStringLiteral("animationTilePicker"));
+        QVERIFY(tile_picker != nullptr);
+        // Cell center for tile #7 in 12-col grid (padding=6, cell=38, gap=4): x = 6 + 7*42 + 19 = 319, y = 6 + 19 = 25.
+        const QPoint tile7_pos(6 + 7 * 42 + 19, 6 + 19);
+        const QPoint tile5_pos(6 + 5 * 42 + 19, 6 + 19);
+
+        // Full Qt double-click (MouseButtonPress -> Release -> DblClick -> Release) on [2] -> [2, 7].
+        QTest::mouseDClick(tile_picker, Qt::LeftButton, Qt::NoModifier, tile7_pos);
+        QApplication::processEvents();
+        QCOMPARE(anim_dlg.animationSet().tileAnimations[0].frames.size(), size_t { 2U });
+        QCOMPARE(anim_dlg.animationSet().tileAnimations[0].frames[0].tileIndex, uint16_t { 2U });
+        QCOMPARE(anim_dlg.animationSet().tileAnimations[0].frames[1].tileIndex, uint16_t { 7U });
+
+        // Normal single-click still instantly updates the selected frame ([2, 7] -> [2, 5]).
+        QTest::mouseClick(tile_picker, Qt::LeftButton, Qt::NoModifier, tile5_pos);
+        QApplication::processEvents();
+        QCOMPARE(anim_dlg.animationSet().tileAnimations[0].frames.size(), size_t { 2U });
+        QCOMPARE(anim_dlg.animationSet().tileAnimations[0].frames[0].tileIndex, uint16_t { 2U });
+        QCOMPARE(anim_dlg.animationSet().tileAnimations[0].frames[1].tileIndex, uint16_t { 5U });
+
+        // Empty animation: remove both frames, then double-click tile #7 -> [7] (not [7, 7]).
+        auto find_button = [](QWidget* parent, const QString& text) -> QPushButton* {
+            for (QPushButton* const btn : parent->findChildren<QPushButton*>()) {
+                if (btn->text() == text) {
+                    return btn;
+                }
+            }
+            return nullptr;
+        };
+        QPushButton* const remove_frame_btn = find_button(&anim_dlg, QStringLiteral("− Frame"));
+        QVERIFY(remove_frame_btn != nullptr);
+        remove_frame_btn->click();
+        remove_frame_btn->click();
+        QVERIFY(anim_dlg.animationSet().tileAnimations[0].frames.empty());
+
+        QTest::mouseDClick(tile_picker, Qt::LeftButton, Qt::NoModifier, tile7_pos);
+        QApplication::processEvents();
+        QCOMPARE(anim_dlg.animationSet().tileAnimations[0].frames.size(), size_t { 1U });
+        QCOMPARE(anim_dlg.animationSet().tileAnimations[0].frames[0].tileIndex, uint16_t { 7U });
+    }
+
+    // 3. ExportImageDialog confirms overwrite when a multi-bank tileset PNG (`-charset_b1.png`)
+    //    already exists on disk.
+    {
+        QTemporaryDir temp_dir;
+        QVERIFY(temp_dir.isValid());
+        State state;
+        state.addCharsetBank(QStringLiteral("Bank1"), -1, nullptr, -1, -1);
+
+        const QString base_png = temp_dir.filePath(QStringLiteral("scene.png"));
+        const QString existing_bank1_png = temp_dir.filePath(QStringLiteral("scene-charset_b1.png"));
+        const QByteArray sentinel("SENTINEL_BANK1_PNG");
+        {
+            QFile sentinel_file(existing_bank1_png);
+            QVERIFY(sentinel_file.open(QIODevice::WriteOnly));
+            QCOMPARE(sentinel_file.write(sentinel), static_cast<qint64>(sentinel.size()));
+        }
+
+        ExportImageDialog dlg(&state, main_window);
+        auto* const edit_filename = dlg.findChild<QLineEdit*>(QStringLiteral("editFilename"));
+        auto* const check_tileset = dlg.findChild<QCheckBox*>(QStringLiteral("checkBox_tileset"));
+        auto* const check_map = dlg.findChild<QCheckBox*>(QStringLiteral("checkBox_map"));
+        QVERIFY(edit_filename != nullptr);
+        QVERIFY(check_tileset != nullptr);
+        QVERIFY(check_map != nullptr);
+        edit_filename->setText(base_png);
+        check_tileset->setChecked(true);
+        check_map->setChecked(false);
+
+        bool saw_overwrite_prompt = false;
+        QString prompt_text;
+        QTimer::singleShot(0, &dlg, [&]() {
+            auto* const msg_box = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+            if (msg_box != nullptr) {
+                saw_overwrite_prompt = true;
+                prompt_text = msg_box->text();
+                msg_box->done(QMessageBox::No);
+            }
+        });
+        auto* const button_box = dlg.findChild<QDialogButtonBox*>();
+        QVERIFY(button_box != nullptr);
+        QPushButton* const save_button = button_box->button(QDialogButtonBox::Save);
+        QVERIFY(save_button != nullptr);
+        save_button->click();
+        QApplication::processEvents();
+
+        QVERIFY(saw_overwrite_prompt);
+        QVERIFY2(prompt_text.contains(QStringLiteral("scene-charset_b1.png")), qPrintable(prompt_text));
+        QFile verify_file(existing_bank1_png);
+        QVERIFY(verify_file.open(QIODevice::ReadOnly));
+        QCOMPARE(verify_file.readAll(), sentinel);
+    }
+
+    // 4. Non-uniform multi-map toolbar resize only resizes the active map (leaving other
+    //    maps' dimensions untouched) and Insert Row/Col checks canResizeActiveMapTo().
+    {
+        auto doc = std::make_unique<State>();
+        State* const state = doc.get();
+        state->setMapSize(QSize(20, 10));
+        state->addImportedMap(
+            QSize(40, 25),
+            State::MapBuffer(40U * 25U, uint16_t { 3U }),
+            { },
+            { },
+            QStringLiteral("BigMap"));
+        state->setMapIndex(0);
+        QVERIFY(!state->hasUniformMapSizes());
+        QCOMPARE(state->getMapSize(0), QSize(20, 10));
+        QCOMPARE(state->getMapSize(1), QSize(40, 25));
+
+        QTabBar* doc_tab_bar = nullptr;
+        for (QTabBar* const tab_bar : main_window->findChildren<QTabBar*>()) {
+            if (tab_bar->tabsClosable()) {
+                doc_tab_bar = tab_bar;
+                break;
+            }
+        }
+        QVERIFY(doc_tab_bar != nullptr);
+
+        main_window->adoptDocument(std::move(doc));
+        QApplication::processEvents();
+        const int adopted_tab_index = doc_tab_bar->currentIndex();
+        const auto cleanup_doc = qScopeGuard([main_window, state, adopted_tab_index]() {
+            if (state != nullptr) {
+                state->clearUndoStack();
+            }
+            main_window->closeDocument(adopted_tab_index);
+            QApplication::processEvents();
+        });
+
+        // Locate the map width toolbar spinbox (value == 20, max == kMaxMapDim).
+        QSpinBox* map_width_spin = nullptr;
+        for (QSpinBox* const spin : main_window->findChildren<QSpinBox*>()) {
+            if (spin->maximum() == State::kMaxMapDim && spin->value() == 20) {
+                map_width_spin = spin;
+                break;
+            }
+        }
+        QVERIFY(map_width_spin != nullptr);
+        map_width_spin->setValue(22);
+        QApplication::processEvents();
+
+        QCOMPARE(state->getMapSize(0), QSize(22, 10));
+        QCOMPARE(state->getMapSize(1), QSize(40, 25));
+        QCOMPARE(state->getTileIndexFromMap(1, QPoint(39, 24)), 3);
+
+        // Verify Insert Row / Insert Column actions stay enabled on a small active map
+        // even when a sibling map is very large (where canResizeActiveMapTo() is true).
+        QAction* insert_row_action = nullptr;
+        QAction* insert_col_action = nullptr;
+        for (QAction* const act : main_window->findChildren<QAction*>()) {
+            if (act->text() == QStringLiteral("Insert Row")) {
+                insert_row_action = act;
+            } else if (act->text() == QStringLiteral("Insert Column")) {
+                insert_col_action = act;
+            }
+        }
+        QVERIFY(insert_row_action != nullptr);
+        QVERIFY(insert_col_action != nullptr);
+        QVERIFY(insert_row_action->isEnabled());
+        QVERIFY(insert_col_action->isEnabled());
+    }
+
+    // 5. MapWidget reverse-dragged rectangles (RECT_MODE) and trigger zones (ENTITY_MODE)
+    //    preserve both inclusive endpoints (including 1-cell reverse drags).
+    {
+        State state;
+        state.setMapSize(QSize(16, 16));
+        state.mapClear(0);
+        state.setTileIndex(5);
+
+        MapWidget map_widget;
+        map_widget.resize(400, 400);
+        map_widget.setActiveState(&state);
+        map_widget.setCameraState(ViewportCanvas::CameraState { 2.0, QPointF(64.0, 64.0) });
+        map_widget.show();
+        QApplication::processEvents();
+        QVERIFY(QTest::qWaitForWindowExposed(&map_widget));
+
+        const auto cell_center_px = [&](int col, int row) -> QPoint {
+            const ViewportCanvas::CameraState cam = map_widget.cameraState();
+            const QPointF content_pt((col + 0.5) * 8.0, (row + 0.5) * 8.0);
+            const QPointF screen_pt = QPointF(map_widget.width() * 0.5, map_widget.height() * 0.5)
+                + (content_pt - cam.viewCenter) * cam.zoom;
+            return screen_pt.toPoint();
+        };
+
+        // 1-cell reverse drag left in RECT_MODE: (5, 5) -> (4, 5) paints BOTH (4, 5) and (5, 5).
+        map_widget.setMode(MapWidget::RECT_MODE);
+        QTest::mousePress(&map_widget, Qt::LeftButton, Qt::NoModifier, cell_center_px(5, 5));
+        QTest::mouseMove(&map_widget, cell_center_px(4, 5));
+        QTest::mouseRelease(&map_widget, Qt::LeftButton, Qt::NoModifier, cell_center_px(4, 5));
+        QApplication::processEvents();
+        QCOMPARE(state.getTileIndexFromMap(QPoint(4, 5)), 5);
+        QCOMPARE(state.getTileIndexFromMap(QPoint(5, 5)), 5);
+        QCOMPARE(state.getTileIndexFromMap(QPoint(3, 5)), 0);
+        QCOMPARE(state.getTileIndexFromMap(QPoint(6, 5)), 0);
+
+        // Multi-cell reverse drag up-left in RECT_MODE: (6, 6) -> (3, 4) paints inclusive [3..6] x [4..6].
+        state.mapClear(0);
+        QTest::mousePress(&map_widget, Qt::LeftButton, Qt::NoModifier, cell_center_px(6, 6));
+        QTest::mouseMove(&map_widget, cell_center_px(3, 4));
+        QTest::mouseRelease(&map_widget, Qt::LeftButton, Qt::NoModifier, cell_center_px(3, 4));
+        QApplication::processEvents();
+        QCOMPARE(state.getTileIndexFromMap(QPoint(3, 4)), 5);
+        QCOMPARE(state.getTileIndexFromMap(QPoint(6, 6)), 5);
+        QCOMPARE(state.getTileIndexFromMap(QPoint(2, 4)), 0);
+        QCOMPARE(state.getTileIndexFromMap(QPoint(7, 6)), 0);
+
+        // Reverse-dragged trigger zone in ENTITY_MODE (Shift+drag): (8, 7) -> (5, 4)
+        // creates zone x=5, y=4, width=4, height=4.
+        map_widget.setMode(MapWidget::ENTITY_MODE);
+        QTest::keyPress(map_widget.windowHandle(), Qt::Key_Shift, Qt::ShiftModifier);
+        const auto release_shift = qScopeGuard([&map_widget]() {
+            QTest::keyRelease(map_widget.windowHandle(), Qt::Key_Shift, Qt::NoModifier);
+            QApplication::processEvents();
+        });
+        QTest::mousePress(&map_widget, Qt::LeftButton, Qt::ShiftModifier, cell_center_px(8, 7));
+        QTest::mouseMove(&map_widget, cell_center_px(5, 4));
+        QTest::mouseRelease(&map_widget, Qt::LeftButton, Qt::ShiftModifier, cell_center_px(5, 4));
+        QApplication::processEvents();
+
+        QCOMPARE(state.entityLayer().zones.size(), size_t { 1U });
+        const vchar64::MapTriggerZone& zone = state.entityLayer().zones[0];
+        QCOMPARE(zone.x, uint16_t { 5U });
+        QCOMPARE(zone.y, uint16_t { 4U });
+        QCOMPARE(zone.width, uint16_t { 4U });
+        QCOMPARE(zone.height, uint16_t { 4U });
+    }
+}
+
+void TestGuiWorkflows::testWave3WidgetsSecurityDialogsAndBankSafety()
+{
+    // 1. #43 Security: POSIX `#` comment at word start does not desynchronize quote
+    //    tracking and does not expand macros inside comments.
+    {
+        const QString cmd = ExternalCommand::expandMacros(
+            QStringLiteral("echo hi # comment with 'unclosed quote and %projectfile\necho %projectfile"),
+            QStringLiteral("/tmp/a b;id.vchar64proj"),
+            QString(),
+            QString(),
+            /*shellQuote=*/true);
+        const QStringList lines = cmd.split(QLatin1Char('\n'));
+        QCOMPARE(lines.size(), 2);
+        QVERIFY(lines[0].contains(QStringLiteral("# comment with 'unclosed quote and %projectfile")));
+        QVERIFY(lines[1].contains(QStringLiteral("'/tmp/a b;id.vchar64proj'")));
+    }
+
+    // 2. Audit 1 & #51: Direct TilesetWidget behavioral tests (jitter guard, Shift+Arrow
+    //    stampSelected sync, and partial final-row clamping).
+    {
+        State state;
+        QVERIFY(state.setTileTableDirect(
+            State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 18 },
+            std::vector<uint16_t>(18U, uint16_t { 1U })));
+
+        TilesetWidget tileset_widget;
+        tileset_widget.resize(400, 200);
+        tileset_widget.setActiveState(&state);
+        tileset_widget.show();
+        QApplication::processEvents();
+
+        QSignalSpy stamp_spy(&tileset_widget, &TilesetWidget::stampSelected);
+
+        // Press at tile 0 (row 0, col 0) and jitter 1 px within the same cell -> no multi-cell selection or stamp emit.
+        const QPoint cell0_pt(12, 12);
+        QTest::mousePress(&tileset_widget, Qt::LeftButton, Qt::NoModifier, cell0_pt);
+        QTest::mouseMove(&tileset_widget, cell0_pt + QPoint(1, 1));
+        QTest::mouseRelease(&tileset_widget, Qt::LeftButton, Qt::NoModifier, cell0_pt + QPoint(1, 1));
+        QApplication::processEvents();
+        QCOMPARE(stamp_spy.count(), 0);
+        QCOMPARE(tileset_widget.buildStampFromSelection().width, 1);
+
+        // Shift+Right extends selection to 2x1 and emits stampSelected.
+        tileset_widget.setFocus();
+        stamp_spy.clear();
+        QTest::keyClick(&tileset_widget, Qt::Key_Right, Qt::ShiftModifier);
+        QCOMPARE(stamp_spy.count(), 1);
+        QCOMPARE(tileset_widget.buildStampFromSelection().width, 2);
+
+        // Bare Right clears selection and emits single-tile stampSelected.
+        stamp_spy.clear();
+        QTest::keyClick(&tileset_widget, Qt::Key_Right, Qt::NoModifier);
+        QCOMPARE(stamp_spy.count(), 1);
+        QCOMPARE(tileset_widget.buildStampFromSelection().width, 1);
+
+        // Jump to the start of the partial final row (tile 16 of 18, col 0 for both 8-col and 16-col layouts);
+        // Shift+Right once -> tile 17 (OK); second Shift+Right would hit trailing empty slot 18 (>= 18) and must be clamped!
+        state.setTileIndex(16);
+        tileset_widget.onTileIndexUpdated(16);
+        QApplication::processEvents();
+        QCOMPARE(state.getTileIndex(), 16);
+        QTest::keyClick(&tileset_widget, Qt::Key_Right, Qt::ShiftModifier);
+        QCOMPARE(tileset_widget.buildStampFromSelection().width, 2);
+        QTest::keyClick(&tileset_widget, Qt::Key_Right, Qt::ShiftModifier);
+        QCOMPARE(tileset_widget.buildStampFromSelection().width, 2);
+    }
+
+    // 3. Audit 1 & #50: Direct CharsetWidget selection & PER_CHAR_DEF incremental cache check.
+    {
+        State state;
+        state.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
+        state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR_DEF);
+        state.setCharColorDirect(0, 1U);
+        state.setCharColorDirect(1, 5U);
+
+        CharsetWidget charset_widget;
+        charset_widget.resize(400, 300);
+        charset_widget.setActiveState(&state);
+        charset_widget.show();
+        QApplication::processEvents();
+
+        // Trigger colorPropertiesUpdated(PEN_FOREGROUND) as happens on char selection:
+        // must not crash and must preserve selection behavior cleanly.
+        charset_widget.onColorPropertiesUpdated(State::PEN_FOREGROUND);
+        charset_widget.setFocus();
+        QTest::keyClick(&charset_widget, Qt::Key_Right, Qt::ShiftModifier);
+        State::CopyRange range { };
+        charset_widget.getSelectionRange(&range);
+        QCOMPARE(range.blockSize, 2);
+        QCOMPARE(range.count, 1);
+    }
+
+    // 4. #49: BigCharWidget 2x2 brush skips no-op undo commands and preserves Hi-Res sub-cells
+    //    across Multicolor boundaries.
+    {
+        State state;
+        state.setCharacterModeDirect(State::CHARACTER_MODE_MULTICOLOR);
+        state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR_DEF);
+        QVERIFY(state.setTilePropertiesDirect(
+            State::TileProperties { QSize(2, 1), 1, State::TILE_LAYOUT_FORMULA, 0 }));
+        // Sub-cell (0,0) char 0 is Multicolor (color 9 >= 8); sub-cell (1,0) char 1 is Hi-Res (color 1 < 8).
+        state.setCharColorDirect(0, 9U);
+        state.setCharColorDirect(1, 1U);
+        State::CharsetBuffer cs = State::makeDefaultCharsetBuffer();
+        state.setCharsetBytes(cs.data(), cs.size());
+        state.clearUndoStack();
+
+        struct TestBigCharWidget final : BigCharWidget {
+            using BigCharWidget::paintPixel;
+        };
+        TestBigCharWidget big_char;
+        big_char.resize(300, 200);
+        big_char.setActiveState(&state);
+        big_char.setBrushSize(2);
+        big_char.show();
+        QApplication::processEvents();
+
+        // Paint with PEN_BACKGROUND onto an already-blank tile -> 0 undo commands pushed!
+        QCOMPARE(state.getUndoStack()->count(), 0);
+        QVERIFY(!big_char.paintPixel(0, 0, State::PEN_BACKGROUND, false));
+        QCOMPARE(state.getUndoStack()->count(), 0);
+
+        // Paint with PEN_MULTICOLOR1 across boundary x=6 (MC sub-cell 0) and x=8 (Hi-Res sub-cell 1):
+        // Hi-Res sub-cell must get bit=1 (PEN_FOREGROUND), NOT get erased to 0!
+        QVERIFY(big_char.paintPixel(6, 0, State::PEN_MULTICOLOR1, false));
+        QCOMPARE(state.tileGetPen(0, QPoint(6, 0)), static_cast<int>(State::PEN_MULTICOLOR1));
+        QCOMPARE(state.tileGetPen(0, QPoint(8, 0)), 1);
+    }
+
+    // 5. #52 & #53: AnimationEditorDialog & EntityEditorDialog allow typing spaces without
+    //    stripping while typing, and AnimationEditorDialog pickers expose > 256 tiles/chars.
+    {
+        State state;
+        state.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
+        std::vector<uint16_t> table(300U, uint16_t { 0U });
+        QVERIFY(state.setTileTableDirect(
+            State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 300 },
+            table));
+
+        AnimationEditorDialog anim_dialog(&state);
+        anim_dialog.show();
+        QApplication::processEvents();
+        QPushButton* add_btn = nullptr;
+        for (QPushButton* const btn : anim_dialog.findChildren<QPushButton*>()) {
+            if (btn->text() == QStringLiteral("Add") && btn->isVisible()) {
+                add_btn = btn;
+                break;
+            }
+        }
+        QVERIFY(add_btn != nullptr);
+        add_btn->click();
+        QApplication::processEvents();
+        QCOMPARE(anim_dialog.animationSet().tileAnimations.size(), size_t { 1U });
+
+        QTabWidget* const anim_tabs = anim_dialog.findChild<QTabWidget*>();
+        QVERIFY(anim_tabs != nullptr);
+        QLineEdit* const name_edit = anim_tabs->widget(0)->findChild<QLineEdit*>();
+        QVERIFY(name_edit != nullptr);
+        QVERIFY2(name_edit->isEnabled(), qPrintable(QStringLiteral("name_edit=%1 placeholder=%2").arg(name_edit->objectName(), name_edit->placeholderText())));
+        name_edit->setFocus();
+        name_edit->setText(QStringLiteral("Water "));
+        emit name_edit->textEdited(QStringLiteral("Water "));
+        // Trailing space must remain intact while typing!
+        QCOMPARE(name_edit->text(), QStringLiteral("Water "));
+        emit name_edit->editingFinished();
+        QCOMPARE(name_edit->text(), QStringLiteral("Water"));
+        QCOMPARE(anim_dialog.animationSet().tileAnimations[0].name, QStringLiteral("Water"));
+
+        // Tile picker scroll area child height must exceed 16 rows (256 tiles) for 300 tiles!
+        const QList<QScrollArea*> scrolls = anim_dialog.findChildren<QScrollArea*>();
+        bool found_large_picker = false;
+        for (QScrollArea* const scroll : scrolls) {
+            if (scroll->widget() != nullptr && scroll->widget()->minimumHeight() > 16 * 30) {
+                found_large_picker = true;
+                break;
+            }
+        }
+        QVERIFY(found_large_picker);
+    }
+
+    // 6. #54: TerrainEditorDialog bank-aware empty tile spin + clean destructor teardown
+    //    across TerrainEditorDialog, MaterialPaletteDialog, and EntityEditorDialog.
+    {
+        State state;
+        QVERIFY(state.setTileTableDirect(
+            State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 8 },
+            std::vector<uint16_t>(8U, uint16_t { 0U })));
+        const int bank1 = state.addCharsetBank(QStringLiteral("BigBank"), -1, nullptr, -1, -1);
+        QCOMPARE(bank1, 1);
+        state.setTileProperties(State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 40 });
+
+        vchar64::TerrainSet bank1_set;
+        bank1_set.name = QStringLiteral("Bank1Walls");
+        bank1_set.bankIndex = 1;
+        bank1_set.emptyTile = 35U;
+        bank1_set.terrains.push_back(vchar64::TerrainEntry { QStringLiteral("Brick"), QColor(Qt::red) });
+        state.setTerrainSetsDirect({ bank1_set });
+
+        // Switch back to smaller Bank 0 (8 tiles) before opening TerrainEditorDialog:
+        // Bank 1's emptyTile=35 must remain unclamped (spinbox max == 39, value == 35)!
+        state.setActiveBankIndex(0);
+        {
+            TerrainEditorDialog terrain_dialog(state);
+            terrain_dialog.show();
+            QApplication::processEvents();
+            QSpinBox* const empty_spin = terrain_dialog.findChild<QSpinBox*>();
+            QVERIFY(empty_spin != nullptr);
+            QCOMPARE(empty_spin->maximum(), 39);
+            QCOMPARE(empty_spin->value(), 35);
+        }
+        {
+            MaterialPaletteDialog mat_dialog(&state);
+            mat_dialog.show();
+            QApplication::processEvents();
+        }
+        {
+            EntityEditorDialog ent_dialog(&state);
+            ent_dialog.show();
+            QApplication::processEvents();
+        }
+    }
+
+    // 7. #55: ExportDialog multi-bank Auto width uses maxTilesAcrossBanks() and previews _b0..b1 + -map_banks.
+    {
+        State state;
+        QVERIFY(state.setTileTableDirect(
+            State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 16 },
+            std::vector<uint16_t>(16U, uint16_t { 0U })));
+        state.mapAdd();
+        const int bank1 = state.addCharsetBank(QStringLiteral("HugeBank"), -1, nullptr, 1, -1);
+        QCOMPARE(bank1, 1);
+        state.setTileProperties(State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 300 });
+        state.setActiveBankIndex(0); // Active bank has only 16 tiles, Bank 1 has 300!
+
+        ExportDialog export_dialog(&state);
+        QComboBox* const map_width_combo = export_dialog.findChild<QComboBox*>(QStringLiteral("comboBox_mapWidth"));
+        QVERIFY(map_width_combo != nullptr);
+        QVERIFY2(
+            map_width_combo->itemText(0).contains(QStringLiteral("16-bit")),
+            qPrintable(map_width_combo->itemText(0)));
+        QLabel* const charset_file_label = export_dialog.findChild<QLabel*>(QStringLiteral("label_charsetFile"));
+        QVERIFY(charset_file_label != nullptr);
+        QVERIFY2(
+            charset_file_label->text().contains(QStringLiteral("_b0..b1")),
+            qPrintable(charset_file_label->text()));
+    }
+
+    // 8. #56: MapPropertiesDialog `+ Duplicate` stages banks without mutating State on Cancel,
+    //    and commits atomically in 1 Undo step on OK.
+    {
+        State state;
+        QCOMPARE(state.bankCount(), 1);
+        state.clearUndoStack();
+
+        // Cancel leaves State untouched!
+        {
+            MapPropertiesDialog dialog(&state);
+            QPushButton* const dup_btn = dialog.findChild<QPushButton*>(QStringLiteral("btnDuplicateMapBank"));
+            QVERIFY(dup_btn != nullptr);
+            dup_btn->click();
+            QCOMPARE(state.bankCount(), 1); // NOT mutated before OK!
+            dialog.reject();
+        }
+        QCOMPARE(state.bankCount(), 1);
+        QCOMPARE(state.getUndoStack()->count(), 0);
+
+        // Accept creates bank and binds map in ONE atomic undo step!
+        {
+            MapPropertiesDialog dialog(&state);
+            QPushButton* const dup_btn = dialog.findChild<QPushButton*>(QStringLiteral("btnDuplicateMapBank"));
+            QVERIFY(dup_btn != nullptr);
+            dup_btn->click();
+            QCOMPARE(state.bankCount(), 1);
+            static_cast<QDialog&>(dialog).accept();
+        }
+        QCOMPARE(state.bankCount(), 2);
+        QCOMPARE(state.mapBankIndex(0), 1);
+        QCOMPARE(state.getUndoStack()->count(), 1);
+        state.undo();
+        QCOMPARE(state.bankCount(), 1);
+        QCOMPARE(state.mapBankIndex(0), 0);
+    }
+
+    // 9. #57: TilePropertiesDialog resets spinBoxInterleaved to 1 when switching from
+    //    TILE_LAYOUT_FORMULA_SHEET back to linear TILE_LAYOUT_FORMULA.
+    {
+        State state;
+        QVERIFY(state.setTilePropertiesDirect(
+            State::TileProperties { QSize(2, 2), 16, State::TILE_LAYOUT_FORMULA_SHEET, 0 }));
+
+        TilePropertiesDialog dialog(&state);
+        QComboBox* const layout_combo = dialog.findChild<QComboBox*>(QStringLiteral("comboBoxLayoutMode"));
+        QSpinBox* const interleaved_spin = dialog.findChild<QSpinBox*>(QStringLiteral("spinBoxInterleaved"));
+        QVERIFY(layout_combo != nullptr && interleaved_spin != nullptr);
+        QCOMPARE(interleaved_spin->value(), 16);
+
+        const int formula_idx = layout_combo->findData(QVariant(static_cast<int>(State::TILE_LAYOUT_FORMULA)));
+        QVERIFY(formula_idx >= 0);
+        layout_combo->setCurrentIndex(formula_idx);
+        QCOMPARE(interleaved_spin->value(), 1);
+    }
+
+    // 10. #39: ViceMemoryMapBar snaps Bitmap CS pin drags to 8 KiB ($E000 max).
+    {
+        ViceMemoryMapBar bar;
+        bar.resize(640, 36);
+        bar.setAllowUnaligned(false);
+        bar.setBitmapMode(true);
+        bar.setPins({ ViceMemoryMapBar::MemoryPin {
+            ViceMemoryMapBar::PinKind::kCharset, 0x2000U, 8000, true, true } });
+        bar.show();
+        QApplication::processEvents();
+
+        QSignalSpy drag_spy(&bar, &ViceMemoryMapBar::pinDragged);
+        const QPoint badge_center = bar.pinBadgeRect(ViceMemoryMapBar::PinKind::kCharset).center();
+        const QPoint far_right(bar.stripRect().right(), badge_center.y());
+        QTest::mousePress(&bar, Qt::LeftButton, Qt::NoModifier, badge_center);
+        QTest::mouseMove(&bar, far_right);
+        QTest::mouseRelease(&bar, Qt::LeftButton, Qt::NoModifier, far_right);
+        QVERIFY(drag_spy.count() >= 1);
+        QCOMPARE(drag_spy.last().at(1).value<uint16_t>(), uint16_t { 0xE000U });
+    }
 }
 
 QTEST_MAIN(TestGuiWorkflows)

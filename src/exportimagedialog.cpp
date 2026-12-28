@@ -43,31 +43,6 @@ namespace {
 
 constexpr qsizetype kMaxListedOverwriteFiles = 6;
 
-// Collects every concrete PNG path that `State::exportPNG()` will write for the active options.
-[[nodiscard]] QStringList CollectTargetPngPaths(
-    const State& state,
-    const QString& base_filename,
-    bool export_tileset,
-    bool export_map,
-    bool export_all_maps)
-{
-    QStringList targets;
-    if (export_tileset) {
-        targets.append(State::filenameFixSuffix(base_filename, State::EXPORT_FEATURE_CHARSET));
-    }
-    if (export_map) {
-        const int map_count = state.getMapCount();
-        if (!export_all_maps || map_count <= 1) {
-            targets.append(State::filenameFixSuffix(base_filename, State::EXPORT_FEATURE_MAP));
-        } else {
-            for (int map_index = 0; map_index < map_count; ++map_index) {
-                targets.append(State::mapFilenameFixSuffix(base_filename, map_index, map_count));
-            }
-        }
-    }
-    return targets;
-}
-
 } // namespace
 
 ExportImageDialog::ExportImageDialog(State* state, QWidget* parent)
@@ -146,8 +121,8 @@ void ExportImageDialog::accept()
     const bool export_map = ui->checkBox_map->isChecked();
     const bool export_all_maps = ui->radioButton_exportAllMaps->isChecked();
 
-    const QStringList target_paths = CollectTargetPngPaths(
-        *_state, filename, export_tileset, export_map, export_all_maps);
+    const QStringList target_paths = _state->pngExportPaths(
+        filename, export_tileset, export_map, export_all_maps);
     QStringList existing_names;
     for (const QString& path : target_paths) {
         if (QFileInfo::exists(path)) {

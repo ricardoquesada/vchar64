@@ -345,6 +345,19 @@ public:
         _onAddZoneRect = std::move(callback);
     }
 
+    // Clears non-owning model pointers and callbacks prior to parent container teardown.
+    void detach()
+    {
+        _types = nullptr;
+        _layer = nullptr;
+        _onSelectEntity = nullptr;
+        _onMoveEntity = nullptr;
+        _onAddEntityAt = nullptr;
+        _onSelectZone = nullptr;
+        _onResizeZone = nullptr;
+        _onAddZoneRect = nullptr;
+    }
+
 protected:
     void paintEvent(QPaintEvent* event) override
     {
@@ -1384,10 +1397,12 @@ EntityEditorDialog::EntityEditorDialog(State* state, QWidget* parent)
     connect(_removeTypeBtn, &QPushButton::clicked, this, &EntityEditorDialog::onRemoveType);
     connect(_typeColorBtn, &QPushButton::clicked, this, &EntityEditorDialog::onPickTypeColor);
     connect(_typeIdSpin, qOverload<int>(&QSpinBox::valueChanged), this, &EntityEditorDialog::onTypeFieldEdited);
-    connect(_typeNameEdit, &QLineEdit::textEdited, this, &EntityEditorDialog::onTypeFieldEdited);
+    connect(_typeNameEdit, &QLineEdit::textEdited, this, &EntityEditorDialog::onTypeNameTextEdited);
+    connect(_typeNameEdit, &QLineEdit::editingFinished, this, &EntityEditorDialog::onTypeNameEditingFinished);
     connect(_typeParamCountSpin, qOverload<int>(&QSpinBox::valueChanged), this, &EntityEditorDialog::onTypeFieldEdited);
     for (int param_index = 0; param_index < vchar64::EntityType::kMaxParams; ++param_index) {
-        connect(_paramNameEdits[param_index], &QLineEdit::textEdited, this, &EntityEditorDialog::onTypeFieldEdited);
+        connect(_paramNameEdits[param_index], &QLineEdit::textEdited, this, &EntityEditorDialog::onTypeNameTextEdited);
+        connect(_paramNameEdits[param_index], &QLineEdit::editingFinished, this, &EntityEditorDialog::onTypeNameEditingFinished);
         connect(_paramDefaultSpins[param_index], qOverload<int>(&QSpinBox::valueChanged), this, &EntityEditorDialog::onTypeFieldEdited);
     }
 
@@ -1411,7 +1426,8 @@ EntityEditorDialog::EntityEditorDialog(State* state, QWidget* parent)
     connect(add_zone_button, &QPushButton::clicked, this, &EntityEditorDialog::onAddZone);
     connect(_duplicateZoneBtn, &QPushButton::clicked, this, &EntityEditorDialog::onDuplicateZone);
     connect(_removeZoneBtn, &QPushButton::clicked, this, &EntityEditorDialog::onRemoveZone);
-    connect(_zoneNameEdit, &QLineEdit::textEdited, this, &EntityEditorDialog::onZoneFieldEdited);
+    connect(_zoneNameEdit, &QLineEdit::textEdited, this, &EntityEditorDialog::onZoneNameTextEdited);
+    connect(_zoneNameEdit, &QLineEdit::editingFinished, this, &EntityEditorDialog::onZoneNameEditingFinished);
     connect(_zoneXSpin, qOverload<int>(&QSpinBox::valueChanged), this, &EntityEditorDialog::onZoneFieldEdited);
     connect(_zoneYSpin, qOverload<int>(&QSpinBox::valueChanged), this, &EntityEditorDialog::onZoneFieldEdited);
     connect(_zoneWSpin, qOverload<int>(&QSpinBox::valueChanged), this, &EntityEditorDialog::onZoneFieldEdited);
@@ -1425,6 +1441,34 @@ EntityEditorDialog::EntityEditorDialog(State* state, QWidget* parent)
     refreshEntitiesList(0);
     refreshZonesList(0);
     updateTabTitles();
+}
+
+EntityEditorDialog::~EntityEditorDialog()
+{
+    _updatingUi = true;
+    for (QLineEdit* const edit : findChildren<QLineEdit*>()) {
+        edit->disconnect(this);
+    }
+    if (_entityMapPreview != nullptr) {
+        _entityMapPreview->detach();
+    }
+    if (_zoneMapPreview != nullptr) {
+        _zoneMapPreview->detach();
+    }
+}
+
+void EntityEditorDialog::accept()
+{
+    for (vchar64::EntityType& entity_type : _types) {
+        entity_type.name = vchar64::EntityType::sanitizeName(entity_type.name);
+        for (QString& param_name : entity_type.paramNames) {
+            param_name = vchar64::EntityType::sanitizeName(param_name);
+        }
+    }
+    for (vchar64::MapTriggerZone& zone : _layer.zones) {
+        zone.name = vchar64::EntityType::sanitizeName(zone.name);
+    }
+    QDialog::accept();
 }
 
 void EntityEditorDialog::onTypeSelectionChanged(int row)
@@ -1512,6 +1556,63 @@ void EntityEditorDialog::onPickTypeColor()
         syncTypeEditors();
         updateMapPreviews();
     }
+}
+
+void EntityEditorDialog::onTypeNameTextEdited()
+{
+    if (_updatingUi) {
+        return;
+    }
+    const int row = _typesList->currentRow();
+    if (row < 0 || static_cast<size_t>(row) >= _types.size()) {
+        return;
+    }
+    vchar64::EntityType& entity_type = _types[static_cast<size_t>(row)];
+    entity_type.name = _typeNameEdit->text();
+    for (int param_index = 0; param_index < vchar64::EntityType::kMaxParams; ++param_index) {
+        entity_type.paramNames[static_cast<size_t>(param_index)] = _paramNameEdits[param_index]->text();
+    }
+    if (QListWidgetItem* const item = _typesList->item(row)) {
+        item->setText(formatTypeListItem(entity_type));
+        item->setIcon(BuildEntityBadgeIcon(entity_type.color, entity_type.shortBadge()));
+    }
+    _badgePreview->setBadge(entity_type.color, entity_type.shortBadge(), true);
+    const QString macro = entity_type.macroIdentifier();
+    _typeMacroLabel->setText(QStringLiteral("%1 = %2").arg(macro, FormatHexByte(entity_type.typeId)));
+    const int active_params = std::clamp(static_cast<int>(entity_type.paramCount), 0, vchar64::EntityType::kMaxParams);
+    const bool wide_coords = (_mapSize.width() > 255 || _mapSize.height() > 255);
+    const int bytes_per_entity = (wide_coords ? 5 : 3) + active_params;
+    QStringList fields { QStringLiteral("x"), QStringLiteral("y"), macro };
+    for (int p = 0; p < active_params; ++p) {
+        const QString pname = vchar64::EntityType::sanitizeName(entity_type.paramNames[static_cast<size_t>(p)]);
+        fields.push_back(pname.isEmpty() ? QStringLiteral("p%1").arg(p) : pname);
+    }
+    _typeByteLayoutLabel->setText(
+        tr("%1 bytes/entity: %2").arg(bytes_per_entity).arg(fields.join(QStringLiteral(", "))));
+    updateMapPreviews();
+}
+
+void EntityEditorDialog::onTypeNameEditingFinished()
+{
+    if (_updatingUi) {
+        return;
+    }
+    const int row = _typesList->currentRow();
+    if (row < 0 || static_cast<size_t>(row) >= _types.size()) {
+        return;
+    }
+    vchar64::EntityType& entity_type = _types[static_cast<size_t>(row)];
+    entity_type.name = vchar64::EntityType::sanitizeName(_typeNameEdit->text());
+    for (int param_index = 0; param_index < vchar64::EntityType::kMaxParams; ++param_index) {
+        entity_type.paramNames[static_cast<size_t>(param_index)]
+            = vchar64::EntityType::sanitizeName(_paramNameEdits[param_index]->text());
+    }
+    if (QListWidgetItem* const item = _typesList->item(row)) {
+        item->setText(formatTypeListItem(entity_type));
+        item->setIcon(BuildEntityBadgeIcon(entity_type.color, entity_type.shortBadge()));
+    }
+    syncTypeEditors();
+    updateMapPreviews();
 }
 
 void EntityEditorDialog::onTypeFieldEdited()
@@ -1719,6 +1820,40 @@ void EntityEditorDialog::onRemoveZone()
     const int next_row = std::min(row, static_cast<int>(_layer.zones.size()) - 1);
     refreshZonesList(next_row);
     updateTabTitles();
+}
+
+void EntityEditorDialog::onZoneNameTextEdited()
+{
+    if (_updatingUi) {
+        return;
+    }
+    const int row = _zonesList->currentRow();
+    if (row < 0 || static_cast<size_t>(row) >= _layer.zones.size()) {
+        return;
+    }
+    vchar64::MapTriggerZone& zone = _layer.zones[static_cast<size_t>(row)];
+    zone.name = _zoneNameEdit->text();
+    if (QListWidgetItem* const item = _zonesList->item(row)) {
+        item->setText(formatZoneListItem(zone));
+    }
+    updateMapPreviews();
+}
+
+void EntityEditorDialog::onZoneNameEditingFinished()
+{
+    if (_updatingUi) {
+        return;
+    }
+    const int row = _zonesList->currentRow();
+    if (row < 0 || static_cast<size_t>(row) >= _layer.zones.size()) {
+        return;
+    }
+    vchar64::MapTriggerZone& zone = _layer.zones[static_cast<size_t>(row)];
+    zone.name = vchar64::EntityType::sanitizeName(_zoneNameEdit->text());
+    if (QListWidgetItem* const item = _zonesList->item(row)) {
+        item->setText(formatZoneListItem(zone));
+    }
+    syncZoneEditors();
 }
 
 void EntityEditorDialog::onZoneFieldEdited()

@@ -801,6 +801,9 @@ void TilesetWidget::mouseMoveEvent(QMouseEvent* event)
         if (tile_index < 0 || tile_index >= _maxTiles) {
             return;
         }
+        if (!_selection.active && cell == _cursorPos) {
+            return;
+        }
         _selection.dragTo(_cursorPos, cell, _tileColumns, _tileRows);
         if (_selection.active) {
             emit stampSelected(buildStampFromSelection());
@@ -841,8 +844,20 @@ void TilesetWidget::keyPressEvent(QKeyEvent* event)
 
     if (_selection.active && !is_selecting) {
         _selection.clear();
+        const int current_tile = std::clamp(
+            _cursorPos.y() * _tileColumns + _cursorPos.x(),
+            0,
+            std::max(0, _maxTiles - 1));
+        emit stampSelected(vchar64::TileStamp::fromSingleTile(static_cast<uint16_t>(current_tile)));
     } else if (is_selecting) {
-        _selection.stepWithShift(_cursorPos, cursor_delta, _tileColumns, _tileRows);
+        vchar64::GridSelection candidate = _selection;
+        candidate.stepWithShift(_cursorPos, cursor_delta, _tileColumns, _tileRows);
+        const QRect candidate_rect = candidate.normalizedRect(_cursorPos);
+        const int max_selected_tile = candidate_rect.bottom() * _tileColumns + candidate_rect.right();
+        if (max_selected_tile < _maxTiles) {
+            _selection = candidate;
+            emit stampSelected(buildStampFromSelection());
+        }
     } else {
         QPoint next_cursor_position = _cursorPos + cursor_delta;
         next_cursor_position = QPoint(

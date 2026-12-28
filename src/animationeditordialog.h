@@ -45,7 +45,7 @@ class AnimationEditorDialog : public QDialog {
 
 public:
     explicit AnimationEditorDialog(const State* state, QWidget* parent = nullptr);
-    ~AnimationEditorDialog() override = default;
+    ~AnimationEditorDialog() override;
 
     [[nodiscard]] const vchar64::AnimationSet& animationSet() const noexcept { return _animSet; }
 
@@ -61,6 +61,8 @@ private slots:
     void onAddTileAnim();
     void onDuplicateTileAnim();
     void onRemoveTileAnim();
+    void onTileAnimNameEdited(const QString& text);
+    void onTileAnimNameFinished();
     void onTileAnimFieldEdited();
     void onAddFrame();
     void onDuplicateFrame();
@@ -75,14 +77,20 @@ private slots:
     void onAddCycle();
     void onDuplicateCycle();
     void onRemoveCycle();
+    void onCycleNameEdited(const QString& text);
+    void onCycleNameFinished();
     void onCycleFieldEdited();
     void onCycleDirectionClicked(int dirId);
+
+protected:
+    void accept() override;
 
 private:
     class TileGridPickerWidget;
     class CharGridPickerWidget;
 
     [[nodiscard]] int activeFrameIntervalMs() const noexcept;
+    [[nodiscard]] int maxTileIndexForBank(int bankIndex) const noexcept;
     void restartPreviewTimer();
     void updateTabTitles();
     void refreshTileAnimList(int selectRow = -1);
@@ -96,6 +104,8 @@ private:
     void ensureActiveTileVisible();
     void ensureActiveCharVisible();
     void updatePreviewPixmap();
+    void handleTilePickerSingleClick(int tileIndex);
+    void handleTilePickerDoubleClick(int tileIndex);
     void appendFrameWithTile(uint16_t tileIndex);
     void addCycleForChar(uint16_t charIndex);
 
@@ -149,11 +159,21 @@ private:
     QScrollArea* _charPickerScroll = nullptr;
     CharGridPickerWidget* _charPicker = nullptr;
 
+    struct PendingTilePickerClick {
+        bool valid = false;
+        int animRow = -1;
+        int frameRow = -1;
+        int clickedTile = -1;
+        uint16_t previousTile = 0U;
+        bool wasAppended = false;
+    };
+
     QTimer _previewTimer;
     uint64_t _previewTick = 0ULL;
     bool _playing = true;
     int _lastPlayingFrameIndex = -1;
     bool _updatingUi = false;
+    PendingTilePickerClick _pendingTilePickerClick;
 };
 
 #endif // VCHAR64_ANIMATIONEDITORDIALOG_H_

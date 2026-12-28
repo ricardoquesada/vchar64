@@ -25,6 +25,7 @@ limitations under the License.
 #include <QDialog>
 #include <QLabel>
 #include <QListWidget>
+#include <QPointer>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSlider>
@@ -82,7 +83,10 @@ private:
     [[nodiscard]] vchar64::TerrainSet* currentSet() noexcept;
     [[nodiscard]] const vchar64::TerrainSet* currentSet() const noexcept;
     [[nodiscard]] int currentTerrainId() const noexcept;
+    [[nodiscard]] int resolveSetBankIndex(const vchar64::TerrainSet* set) const noexcept;
+    [[nodiscard]] int maxTilesForSet(const vchar64::TerrainSet* set) const noexcept;
 
+    QPointer<const State> _state;
     int _maxTiles = 1;
     int _activeBankIndex = 0;
     std::vector<vchar64::TerrainSet> _workingSets;

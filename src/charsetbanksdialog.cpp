@@ -32,6 +32,7 @@ limitations under the License.
 #include <QMessageBox>
 #include <QPainter>
 #include <QPixmap>
+#include <QPointer>
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QSize>
@@ -189,10 +190,11 @@ int CharsetBanksDialog::importCharsetAsBank(
     int assign_to_map,
     int assign_to_room)
 {
-    if (state == nullptr || !state->supportsCharsetBanks()) {
+    const QPointer<State> guarded_state(state);
+    if (guarded_state.isNull() || !guarded_state->supportsCharsetBanks()) {
         return -1;
     }
-    if (state->bankCount() >= State::kMaxCharsetBanks) {
+    if (guarded_state->bankCount() >= State::kMaxCharsetBanks) {
         QMessageBox::warning(
             parent,
             tr("Import Charset as Bank"),
@@ -205,7 +207,7 @@ int CharsetBanksDialog::importCharsetAsBank(
         tr("Import Charset as New Bank"),
         QString(),
         tr("Charset Files (*.raw *.bin *.chr *.64c *.prg);;All Files (*)"));
-    if (filename.isEmpty()) {
+    if (filename.isEmpty() || guarded_state.isNull()) {
         return -1;
     }
 
@@ -223,9 +225,15 @@ int CharsetBanksDialog::importCharsetAsBank(
         return -1;
     }
 
+    if (guarded_state.isNull()
+        || !guarded_state->supportsCharsetBanks()
+        || guarded_state->bankCount() >= State::kMaxCharsetBanks) {
+        return -1;
+    }
+
     const QString bank_name = QFileInfo(filename).completeBaseName().left(State::kMaxBankNameLength);
     const State::CharsetBuffer& imported_charset = scratch_state.charset();
-    return state->addCharsetBank(
+    return guarded_state->addCharsetBank(
         bank_name,
         /*duplicateFromBank=*/-1,
         &imported_charset,
@@ -374,7 +382,7 @@ void CharsetBanksDialog::onRenameSelected()
         QLineEdit::Normal,
         _state->rawBankName(row),
         &accepted);
-    if (!accepted) {
+    if (!accepted || _state.isNull() || row < 0 || row >= _state->bankCount()) {
         return;
     }
     _state->renameCharsetBank(row, next_name.trimmed().left(State::kMaxBankNameLength));
@@ -427,7 +435,8 @@ void CharsetBanksDialog::onDeleteSelected()
                 .arg(refs),
             QMessageBox::Yes | QMessageBox::Cancel,
             QMessageBox::Cancel);
-        if (choice != QMessageBox::Yes) {
+        if (choice != QMessageBox::Yes || _state.isNull() || row < 0 || row >= _state->bankCount()
+            || _state->bankCount() <= 1) {
             return;
         }
     }

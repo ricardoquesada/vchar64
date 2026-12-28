@@ -189,7 +189,17 @@ void CharsetWidget::onMulticolorModeToggled(bool state)
 
 void CharsetWidget::onColorPropertiesUpdated(int pen)
 {
-    Q_UNUSED(pen)
+    const State* const state = _activeState.data();
+    // In `One Per Char (Def)` mode, per-char pen edits already emit `charColorUpdated()`
+    // for targeted `markCharDirty()` invalidation; skip full sheet thrashing.
+    if (state != nullptr
+        && state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF
+        && (pen == State::PEN_FOREGROUND
+            || (state->isBitmapMode()
+                && (pen == State::PEN_MULTICOLOR1 || pen == State::PEN_MULTICOLOR2)))) {
+        update();
+        return;
+    }
     invalidateCharsetImage();
 }
 

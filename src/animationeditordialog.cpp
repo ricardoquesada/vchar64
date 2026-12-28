@@ -188,19 +188,42 @@ void ApplyMutedLabelPalette(QLabel* label)
     return (horizontal && cycle.multicolor) ? 4 : 8;
 }
 
-// Rasterizes a single tile from `state` scaled cleanly to `edge_px x edge_px`.
-[[nodiscard]] QPixmap RenderTileThumbnail(const State* state, int tile_index, int edge_px)
+// Resolves `bank_index` into a valid bank index for `state`, falling back to
+// `state->activeBankIndex()` when `bank_index < 0`.
+[[nodiscard]] int ResolveAnimationBankIndex(const State* state, int bank_index) noexcept
+{
+    if (state == nullptr) {
+        return 0;
+    }
+    const int total_banks = std::max(1, state->bankCount());
+    if (bank_index < 0) {
+        return std::clamp(state->activeBankIndex(), 0, total_banks - 1);
+    }
+    return std::clamp(bank_index, 0, total_banks - 1);
+}
+
+// Rasterizes a single tile from `bank_index` of `state` scaled cleanly to
+// `edge_px x edge_px`.
+[[nodiscard]] QPixmap RenderTileThumbnail(
+    const State* state,
+    int tile_index,
+    int edge_px,
+    int bank_index = -1)
 {
     QPixmap out(edge_px, edge_px);
     out.fill(QColor(22, 23, 27));
-    if (state == nullptr || tile_index < 0 || tile_index >= state->maxTiles()) {
+    if (state == nullptr) {
+        return out;
+    }
+    const int resolved_bank = ResolveAnimationBankIndex(state, bank_index);
+    if (tile_index < 0 || tile_index >= state->maxTilesForBank(resolved_bank)) {
         return out;
     }
     const State::TileProperties props = state->tileProperties();
     const int tw = std::max(1, props.size.width());
     const int th = std::max(1, props.size.height());
     QImage img(tw * 8, th * 8, QImage::Format_ARGB32);
-    DocumentImageRenderer::drawTileToImage(*state, img, 0, 0, tile_index, tw, th, false);
+    DocumentImageRenderer::drawTileToImage(*state, img, 0, 0, tile_index, tw, th, false, -1, -1, -1, resolved_bank);
     const QPixmap scaled = QPixmap::fromImage(img.scaled(edge_px, edge_px, Qt::KeepAspectRatio, Qt::FastTransformation));
     QPainter painter(&out);
     painter.drawPixmap((edge_px - scaled.width()) / 2, (edge_px - scaled.height()) / 2, scaled);
@@ -209,9 +232,14 @@ void ApplyMutedLabelPalette(QLabel* label)
 
 // Builds a framed tile icon for lists or the horizontal filmstrip, optionally
 // adding a bright playing-frame indicator ring.
-[[nodiscard]] QIcon BuildFilmstripFrameIcon(const State* state, int tile_index, int edge_px, bool is_playing)
+[[nodiscard]] QIcon BuildFilmstripFrameIcon(
+    const State* state,
+    int tile_index,
+    int edge_px,
+    bool is_playing,
+    int bank_index = -1)
 {
-    QPixmap pix = RenderTileThumbnail(state, tile_index, edge_px);
+    QPixmap pix = RenderTileThumbnail(state, tile_index, edge_px, bank_index);
     QPainter painter(&pix);
     if (is_playing) {
         painter.setPen(QPen(QColor(255, 224, 92, 255), 2.0));
@@ -225,33 +253,43 @@ void ApplyMutedLabelPalette(QLabel* label)
 
 // Resolves an owning tile index for `char_index` in formulaic PER_TILE mode so
 // charset thumbnails reflect each tile's authentic Color RAM foreground color.
-[[nodiscard]] int ResolveOwningTileIndex(const State* state, int char_index) noexcept
+[[nodiscard]] int ResolveOwningTileIndex(
+    const State* state,
+    int char_index,
+    int bank_index = -1) noexcept
 {
     if (state == nullptr || char_index < 0) {
         return -1;
     }
+    const int resolved_bank = ResolveAnimationBankIndex(state, bank_index);
     const State::TileProperties props = state->tileProperties();
     const int chars_per_tile = std::max(1, props.size.width()) * std::max(1, props.size.height());
     if (props.layoutMode == State::TILE_LAYOUT_FORMULA && props.interleaved == 1 && chars_per_tile > 0) {
         const int candidate = char_index / chars_per_tile;
-        if (candidate < state->maxTiles()) {
+        if (candidate < state->maxTilesForBank(resolved_bank)) {
             return candidate;
         }
     }
     return -1;
 }
 
-// Rasterizes a single 8x8 character glyph from `state` scaled to `edge_px x edge_px`.
-[[nodiscard]] QPixmap RenderCharThumbnail(const State* state, int char_index, int edge_px)
+// Rasterizes a single 8x8 character glyph from `bank_index` of `state` scaled
+// to `edge_px x edge_px`.
+[[nodiscard]] QPixmap RenderCharThumbnail(
+    const State* state,
+    int char_index,
+    int edge_px,
+    int bank_index = -1)
 {
     QPixmap out(edge_px, edge_px);
     out.fill(QColor(22, 23, 27));
     if (state == nullptr || char_index < 0 || char_index >= state->activeCharCount()) {
         return out;
     }
+    const int resolved_bank = ResolveAnimationBankIndex(state, bank_index);
     QImage img(8, 8, QImage::Format_ARGB32);
-    const int owning_tile = ResolveOwningTileIndex(state, char_index);
-    DocumentImageRenderer::drawCharToImage(*state, img, 0, 0, char_index, owning_tile, false);
+    const int owning_tile = ResolveOwningTileIndex(state, char_index, resolved_bank);
+    DocumentImageRenderer::drawCharToImage(*state, img, 0, 0, char_index, owning_tile, false, -1, -1, -1, resolved_bank);
     const QPixmap scaled = QPixmap::fromImage(img.scaled(edge_px, edge_px, Qt::KeepAspectRatio, Qt::FastTransformation));
     QPainter painter(&out);
     painter.drawPixmap((edge_px - scaled.width()) / 2, (edge_px - scaled.height()) / 2, scaled);
@@ -277,11 +315,26 @@ public:
     explicit TileGridPickerWidget(const State* state, QWidget* parent = nullptr)
         : QWidget(parent)
         , _state(state)
+        , _bankIndex(ResolveAnimationBankIndex(state, -1))
     {
         setMouseTracking(true);
         setCursor(Qt::PointingHandCursor);
         rebuildCache();
     }
+
+    void setBankIndex(int bank_index)
+    {
+        const int resolved = ResolveAnimationBankIndex(_state, bank_index);
+        if (resolved == _bankIndex) {
+            return;
+        }
+        _bankIndex = resolved;
+        _hoverIndex = -1;
+        rebuildCache();
+        update();
+    }
+
+    [[nodiscard]] int bankIndex() const noexcept { return _bankIndex; }
 
     void setHighlights(int source_tile, int selected_frame_tile, const std::set<int>& used_frame_tiles)
     {
@@ -369,7 +422,7 @@ protected:
         if (hit != _hoverIndex) {
             _hoverIndex = hit;
             if (hit >= 0 && _state != nullptr) {
-                const QString name = _state->getTileName(hit);
+                const QString name = _state->getTileNameInBank(_bankIndex, hit);
                 setToolTip(name.isEmpty()
                         ? AnimationEditorDialog::tr("Tile #%1 (%2)").arg(hit).arg(FormatHexIndex(hit))
                         : AnimationEditorDialog::tr("Tile #%1 (%2) — %3").arg(hit).arg(FormatHexIndex(hit), name));
@@ -427,10 +480,10 @@ private:
     void rebuildCache()
     {
         _thumbnails.clear();
-        const int tile_count = (_state != nullptr) ? std::min(_state->maxTiles(), 256) : 0;
+        const int tile_count = (_state != nullptr) ? std::max(0, _state->maxTilesForBank(_bankIndex)) : 0;
         _thumbnails.reserve(static_cast<size_t>(tile_count));
         for (int idx = 0; idx < tile_count; ++idx) {
-            _thumbnails.push_back(RenderTileThumbnail(_state, idx, kTilePickerCellPx));
+            _thumbnails.push_back(RenderTileThumbnail(_state, idx, kTilePickerCellPx, _bankIndex));
         }
         const int rows = std::max(1, (tile_count + kTilePickerCols - 1) / kTilePickerCols);
         const int width = kGridPaddingPx * 2 + kTilePickerCols * (kTilePickerCellPx + kTilePickerGapPx) - kTilePickerGapPx;
@@ -468,6 +521,7 @@ private:
     }
 
     QPointer<const State> _state;
+    int _bankIndex = 0;
     std::vector<QPixmap> _thumbnails;
     int _sourceTile = -1;
     int _selectedFrameTile = -1;
@@ -485,11 +539,26 @@ public:
     explicit CharGridPickerWidget(const State* state, QWidget* parent = nullptr)
         : QWidget(parent)
         , _state(state)
+        , _bankIndex(ResolveAnimationBankIndex(state, -1))
     {
         setMouseTracking(true);
         setCursor(Qt::PointingHandCursor);
         rebuildCache();
     }
+
+    void setBankIndex(int bank_index)
+    {
+        const int resolved = ResolveAnimationBankIndex(_state, bank_index);
+        if (resolved == _bankIndex) {
+            return;
+        }
+        _bankIndex = resolved;
+        _hoverIndex = -1;
+        rebuildCache();
+        update();
+    }
+
+    [[nodiscard]] int bankIndex() const noexcept { return _bankIndex; }
 
     void setHighlights(int selected_char, const std::set<int>& cycling_chars)
     {
@@ -588,10 +657,10 @@ private:
     void rebuildCache()
     {
         _thumbnails.clear();
-        const int char_count = (_state != nullptr) ? std::min(_state->activeCharCount(), 256) : 0;
+        const int char_count = (_state != nullptr) ? std::max(0, _state->activeCharCount()) : 0;
         _thumbnails.reserve(static_cast<size_t>(char_count));
         for (int idx = 0; idx < char_count; ++idx) {
-            _thumbnails.push_back(RenderCharThumbnail(_state, idx, kCharPickerCellPx));
+            _thumbnails.push_back(RenderCharThumbnail(_state, idx, kCharPickerCellPx, _bankIndex));
         }
         const int rows = std::max(1, (char_count + kCharPickerCols - 1) / kCharPickerCols);
         const int width = kGridPaddingPx * 2 + kCharPickerCols * (kCharPickerCellPx + kCharPickerGapPx) - kCharPickerGapPx;
@@ -629,6 +698,7 @@ private:
     }
 
     QPointer<const State> _state;
+    int _bankIndex = 0;
     std::vector<QPixmap> _thumbnails;
     int _selectedChar = -1;
     std::set<int> _cyclingChars;
@@ -870,16 +940,13 @@ AnimationEditorDialog::AnimationEditorDialog(const State* state, QWidget* parent
     _tilePicker->setObjectName(QStringLiteral("animationTilePicker"));
     _tilePicker->setCallbacks(
         [this](int tile_idx) {
-            if (_frameTileSpin->isEnabled()) {
-                _frameTileSpin->setValue(tile_idx);
-            } else if (_tileAnimSourceSpin->isEnabled()) {
-                appendFrameWithTile(static_cast<uint16_t>(tile_idx));
-            }
+            handleTilePickerSingleClick(tile_idx);
         },
         [this](int tile_idx) {
-            appendFrameWithTile(static_cast<uint16_t>(tile_idx));
+            handleTilePickerDoubleClick(tile_idx);
         },
         [this](int tile_idx) {
+            _pendingTilePickerClick = { };
             if (_tileAnimSourceSpin->isEnabled()) {
                 _tileAnimSourceSpin->setValue(tile_idx);
             }
@@ -1068,7 +1135,8 @@ AnimationEditorDialog::AnimationEditorDialog(const State* state, QWidget* parent
     connect(add_animation_button, &QPushButton::clicked, this, &AnimationEditorDialog::onAddTileAnim);
     connect(_dupTileAnimBtn, &QPushButton::clicked, this, &AnimationEditorDialog::onDuplicateTileAnim);
     connect(_removeTileAnimBtn, &QPushButton::clicked, this, &AnimationEditorDialog::onRemoveTileAnim);
-    connect(_tileAnimNameEdit, &QLineEdit::textEdited, this, &AnimationEditorDialog::onTileAnimFieldEdited);
+    connect(_tileAnimNameEdit, &QLineEdit::textEdited, this, &AnimationEditorDialog::onTileAnimNameEdited);
+    connect(_tileAnimNameEdit, &QLineEdit::editingFinished, this, &AnimationEditorDialog::onTileAnimNameFinished);
     connect(_tileAnimSourceSpin, qOverload<int>(&QSpinBox::valueChanged), this, &AnimationEditorDialog::onTileAnimFieldEdited);
     connect(_tileAnimPingPongCheck, &QCheckBox::toggled, this, &AnimationEditorDialog::onTileAnimFieldEdited);
     connect(_addFrameBtn, &QPushButton::clicked, this, &AnimationEditorDialog::onAddFrame);
@@ -1086,7 +1154,8 @@ AnimationEditorDialog::AnimationEditorDialog(const State* state, QWidget* parent
     connect(add_cycle_button, &QPushButton::clicked, this, &AnimationEditorDialog::onAddCycle);
     connect(_dupCycleBtn, &QPushButton::clicked, this, &AnimationEditorDialog::onDuplicateCycle);
     connect(_removeCycleBtn, &QPushButton::clicked, this, &AnimationEditorDialog::onRemoveCycle);
-    connect(_cycleNameEdit, &QLineEdit::textEdited, this, &AnimationEditorDialog::onCycleFieldEdited);
+    connect(_cycleNameEdit, &QLineEdit::textEdited, this, &AnimationEditorDialog::onCycleNameEdited);
+    connect(_cycleNameEdit, &QLineEdit::editingFinished, this, &AnimationEditorDialog::onCycleNameFinished);
     connect(_cycleCharSpin, qOverload<int>(&QSpinBox::valueChanged), this, &AnimationEditorDialog::onCycleFieldEdited);
     connect(_cycleDirGroup, &QButtonGroup::idClicked, this, &AnimationEditorDialog::onCycleDirectionClicked);
     connect(_cycleIntervalSpin, qOverload<int>(&QSpinBox::valueChanged), this, &AnimationEditorDialog::onCycleFieldEdited);
@@ -1101,6 +1170,24 @@ AnimationEditorDialog::AnimationEditorDialog(const State* state, QWidget* parent
     ensureActiveTileVisible();
     ensureActiveCharVisible();
     updatePreviewPixmap();
+}
+
+AnimationEditorDialog::~AnimationEditorDialog()
+{
+    _updatingUi = true;
+    _previewTimer.stop();
+    if (_tileAnimNameEdit != nullptr) {
+        _tileAnimNameEdit->disconnect(this);
+    }
+    if (_cycleNameEdit != nullptr) {
+        _cycleNameEdit->disconnect(this);
+    }
+    if (_tilePicker != nullptr) {
+        _tilePicker->setCallbacks({ }, { }, { });
+    }
+    if (_charPicker != nullptr) {
+        _charPicker->setCallbacks({ }, { });
+    }
 }
 
 void AnimationEditorDialog::onVideoStandardChanged(int index)
@@ -1196,6 +1283,7 @@ void AnimationEditorDialog::onTileAnimSelected(int row)
     if (_updatingUi) {
         return;
     }
+    _pendingTilePickerClick = { };
     _lastPlayingFrameIndex = -1;
     syncTileAnimEditors();
     ensureActiveTileVisible();
@@ -1204,6 +1292,7 @@ void AnimationEditorDialog::onTileAnimSelected(int row)
 
 void AnimationEditorDialog::onAddTileAnim()
 {
+    _pendingTilePickerClick = { };
     if (_animSet.tileAnimations.size() >= vchar64::AnimationSet::kMaxTileAnimations) {
         return;
     }
@@ -1212,7 +1301,7 @@ void AnimationEditorDialog::onAddTileAnim()
     animation.name = tr("Anim %1").arg(static_cast<int>(_animSet.tileAnimations.size()) + 1);
     animation.sourceTile = 0U;
     animation.frames.push_back(vchar64::TileAnimationFrame { 0U, 8U });
-    if (_state != nullptr && _state->maxTiles() > 1) {
+    if (_state != nullptr && _state->maxTilesForBank(animation.bankIndex) > 1) {
         animation.frames.push_back(vchar64::TileAnimationFrame { 1U, 8U });
     }
     _animSet.tileAnimations.push_back(std::move(animation));
@@ -1222,6 +1311,7 @@ void AnimationEditorDialog::onAddTileAnim()
 
 void AnimationEditorDialog::onDuplicateTileAnim()
 {
+    _pendingTilePickerClick = { };
     const int row = _tileAnimList->currentRow();
     if (row < 0
         || static_cast<size_t>(row) >= _animSet.tileAnimations.size()
@@ -1237,6 +1327,7 @@ void AnimationEditorDialog::onDuplicateTileAnim()
 
 void AnimationEditorDialog::onRemoveTileAnim()
 {
+    _pendingTilePickerClick = { };
     const int row = _tileAnimList->currentRow();
     if (row < 0 || static_cast<size_t>(row) >= _animSet.tileAnimations.size()) {
         return;
@@ -1246,6 +1337,49 @@ void AnimationEditorDialog::onRemoveTileAnim()
     refreshTileAnimList(next_row);
     updateTabTitles();
     updatePreviewPixmap();
+}
+
+void AnimationEditorDialog::onTileAnimNameEdited(const QString& text)
+{
+    if (_updatingUi) {
+        return;
+    }
+    const int row = _tileAnimList->currentRow();
+    if (row < 0 || static_cast<size_t>(row) >= _animSet.tileAnimations.size()) {
+        return;
+    }
+    vchar64::TileAnimation& animation = _animSet.tileAnimations[static_cast<size_t>(row)];
+    animation.name = text;
+    if (QListWidgetItem* const item = _tileAnimList->item(row)) {
+        const uint64_t loop_frames = ComputeTileAnimLoopFrames(animation);
+        const QString display_name = animation.name.trimmed();
+        item->setText(tr("#%1 %2 (%3)")
+                .arg(animation.sourceTile)
+                .arg(display_name.isEmpty() ? tr("<unnamed>") : display_name, FormatFramesDuration(loop_frames, _animSet.videoStandard)));
+    }
+}
+
+void AnimationEditorDialog::onTileAnimNameFinished()
+{
+    if (_updatingUi) {
+        return;
+    }
+    const int row = _tileAnimList->currentRow();
+    if (row < 0 || static_cast<size_t>(row) >= _animSet.tileAnimations.size()) {
+        return;
+    }
+    vchar64::TileAnimation& animation = _animSet.tileAnimations[static_cast<size_t>(row)];
+    animation.name = _tileAnimNameEdit->text().trimmed();
+    if (_tileAnimNameEdit->text() != animation.name) {
+        const QSignalBlocker blocker(_tileAnimNameEdit);
+        _tileAnimNameEdit->setText(animation.name);
+    }
+    if (QListWidgetItem* const item = _tileAnimList->item(row)) {
+        const uint64_t loop_frames = ComputeTileAnimLoopFrames(animation);
+        item->setText(tr("#%1 %2 (%3)")
+                .arg(animation.sourceTile)
+                .arg(animation.name.isEmpty() ? tr("<unnamed>") : animation.name, FormatFramesDuration(loop_frames, _animSet.videoStandard)));
+    }
 }
 
 void AnimationEditorDialog::onTileAnimFieldEdited()
@@ -1263,7 +1397,7 @@ void AnimationEditorDialog::onTileAnimFieldEdited()
     animation.pingPong = _tileAnimPingPongCheck->isChecked();
     if (QListWidgetItem* const item = _tileAnimList->item(row)) {
         const uint64_t loop_frames = ComputeTileAnimLoopFrames(animation);
-        item->setIcon(QIcon(RenderTileThumbnail(_state, static_cast<int>(animation.sourceTile), kListTileIconPx)));
+        item->setIcon(QIcon(RenderTileThumbnail(_state, static_cast<int>(animation.sourceTile), kListTileIconPx, animation.bankIndex)));
         item->setText(tr("#%1 %2 (%3)")
                 .arg(animation.sourceTile)
                 .arg(animation.name.isEmpty() ? tr("<unnamed>") : animation.name, FormatFramesDuration(loop_frames, _animSet.videoStandard)));
@@ -1274,21 +1408,24 @@ void AnimationEditorDialog::onTileAnimFieldEdited()
 
 void AnimationEditorDialog::onAddFrame()
 {
+    _pendingTilePickerClick = { };
     const int row = _tileAnimList->currentRow();
     if (row < 0 || static_cast<size_t>(row) >= _animSet.tileAnimations.size()) {
         return;
     }
     const vchar64::TileAnimation& animation = _animSet.tileAnimations[static_cast<size_t>(row)];
+    const int bank_max_tile = maxTileIndexForBank(animation.bankIndex);
     const uint16_t next_tile = animation.frames.empty()
         ? animation.sourceTile
         : static_cast<uint16_t>(std::min(
               static_cast<int>(animation.frames.back().tileIndex) + 1,
-              _frameTileSpin->maximum()));
+              bank_max_tile));
     appendFrameWithTile(next_tile);
 }
 
 void AnimationEditorDialog::onDuplicateFrame()
 {
+    _pendingTilePickerClick = { };
     const int anim_row = _tileAnimList->currentRow();
     const int frame_row = _framesList->currentRow();
     if (anim_row < 0 || static_cast<size_t>(anim_row) >= _animSet.tileAnimations.size()) {
@@ -1308,6 +1445,7 @@ void AnimationEditorDialog::onDuplicateFrame()
 
 void AnimationEditorDialog::onRemoveFrame()
 {
+    _pendingTilePickerClick = { };
     const int anim_row = _tileAnimList->currentRow();
     if (anim_row < 0 || static_cast<size_t>(anim_row) >= _animSet.tileAnimations.size()) {
         return;
@@ -1325,6 +1463,7 @@ void AnimationEditorDialog::onRemoveFrame()
 
 void AnimationEditorDialog::onMoveFrameLeft()
 {
+    _pendingTilePickerClick = { };
     const int anim_row = _tileAnimList->currentRow();
     const int frame_row = _framesList->currentRow();
     if (anim_row < 0 || static_cast<size_t>(anim_row) >= _animSet.tileAnimations.size() || frame_row <= 0) {
@@ -1341,6 +1480,7 @@ void AnimationEditorDialog::onMoveFrameLeft()
 
 void AnimationEditorDialog::onMoveFrameRight()
 {
+    _pendingTilePickerClick = { };
     const int anim_row = _tileAnimList->currentRow();
     const int frame_row = _framesList->currentRow();
     if (anim_row < 0 || static_cast<size_t>(anim_row) >= _animSet.tileAnimations.size() || frame_row < 0) {
@@ -1357,6 +1497,7 @@ void AnimationEditorDialog::onMoveFrameRight()
 
 void AnimationEditorDialog::onApplyDurationToAllFrames()
 {
+    _pendingTilePickerClick = { };
     const int anim_row = _tileAnimList->currentRow();
     if (anim_row < 0 || static_cast<size_t>(anim_row) >= _animSet.tileAnimations.size()) {
         return;
@@ -1376,6 +1517,7 @@ void AnimationEditorDialog::onFrameSelected(int row)
     if (_updatingUi) {
         return;
     }
+    _pendingTilePickerClick = { };
     syncFrameEditors();
 }
 
@@ -1384,6 +1526,7 @@ void AnimationEditorDialog::onFrameFieldEdited()
     if (_updatingUi) {
         return;
     }
+    _pendingTilePickerClick = { };
     const int anim_row = _tileAnimList->currentRow();
     if (anim_row < 0 || static_cast<size_t>(anim_row) >= _animSet.tileAnimations.size()) {
         return;
@@ -1398,7 +1541,7 @@ void AnimationEditorDialog::onFrameFieldEdited()
     frame.durationFrames = static_cast<uint16_t>(_frameDurationSpin->value());
     if (QListWidgetItem* const item = _framesList->item(frame_row)) {
         const bool is_playing = (frame_row == _lastPlayingFrameIndex);
-        item->setIcon(BuildFilmstripFrameIcon(_state, static_cast<int>(frame.tileIndex), kFilmstripIconPx, is_playing));
+        item->setIcon(BuildFilmstripFrameIcon(_state, static_cast<int>(frame.tileIndex), kFilmstripIconPx, is_playing, animation.bankIndex));
         item->setText(tr("#%1 (%2f)").arg(frame.tileIndex).arg(frame.durationFrames));
     }
     onTileAnimFieldEdited();
@@ -1451,6 +1594,49 @@ void AnimationEditorDialog::onRemoveCycle()
     updatePreviewPixmap();
 }
 
+void AnimationEditorDialog::onCycleNameEdited(const QString& text)
+{
+    if (_updatingUi) {
+        return;
+    }
+    const int row = _cycleList->currentRow();
+    if (row < 0 || static_cast<size_t>(row) >= _animSet.charCycles.size()) {
+        return;
+    }
+    vchar64::CharCycleAnimation& cycle = _animSet.charCycles[static_cast<size_t>(row)];
+    cycle.name = text;
+    if (QListWidgetItem* const item = _cycleList->item(row)) {
+        const QString display_name = cycle.name.trimmed();
+        item->setText(tr("#%1 %2 %3 (%4f)")
+                .arg(cycle.charIndex)
+                .arg(DirectionArrow(cycle.direction), display_name.isEmpty() ? tr("<unnamed>") : display_name)
+                .arg(cycle.intervalFrames));
+    }
+}
+
+void AnimationEditorDialog::onCycleNameFinished()
+{
+    if (_updatingUi) {
+        return;
+    }
+    const int row = _cycleList->currentRow();
+    if (row < 0 || static_cast<size_t>(row) >= _animSet.charCycles.size()) {
+        return;
+    }
+    vchar64::CharCycleAnimation& cycle = _animSet.charCycles[static_cast<size_t>(row)];
+    cycle.name = _cycleNameEdit->text().trimmed();
+    if (_cycleNameEdit->text() != cycle.name) {
+        const QSignalBlocker blocker(_cycleNameEdit);
+        _cycleNameEdit->setText(cycle.name);
+    }
+    if (QListWidgetItem* const item = _cycleList->item(row)) {
+        item->setText(tr("#%1 %2 %3 (%4f)")
+                .arg(cycle.charIndex)
+                .arg(DirectionArrow(cycle.direction), cycle.name.isEmpty() ? tr("<unnamed>") : cycle.name)
+                .arg(cycle.intervalFrames));
+    }
+}
+
 void AnimationEditorDialog::onCycleFieldEdited()
 {
     if (_updatingUi) {
@@ -1470,7 +1656,7 @@ void AnimationEditorDialog::onCycleFieldEdited()
     cycle.intervalFrames = static_cast<uint16_t>(_cycleIntervalSpin->value());
     cycle.multicolor = _cycleMcCheck->isChecked();
     if (QListWidgetItem* const item = _cycleList->item(row)) {
-        item->setIcon(QIcon(RenderCharThumbnail(_state, static_cast<int>(cycle.charIndex), kListCharIconPx)));
+        item->setIcon(QIcon(RenderCharThumbnail(_state, static_cast<int>(cycle.charIndex), kListCharIconPx, cycle.bankIndex)));
         item->setText(tr("#%1 %2 %3 (%4f)")
                 .arg(cycle.charIndex)
                 .arg(DirectionArrow(cycle.direction), cycle.name.isEmpty() ? tr("<unnamed>") : cycle.name)
@@ -1486,6 +1672,17 @@ void AnimationEditorDialog::onCycleDirectionClicked(int dir_id)
     onCycleFieldEdited();
 }
 
+void AnimationEditorDialog::accept()
+{
+    for (vchar64::TileAnimation& animation : _animSet.tileAnimations) {
+        animation.name = animation.name.trimmed();
+    }
+    for (vchar64::CharCycleAnimation& cycle : _animSet.charCycles) {
+        cycle.name = cycle.name.trimmed();
+    }
+    QDialog::accept();
+}
+
 int AnimationEditorDialog::activeFrameIntervalMs() const noexcept
 {
     const double base_ms = (_animSet.videoStandard == vchar64::VideoStandard::kNtsc60Hz) ? (1000.0 / 60.0) : 20.0;
@@ -1493,6 +1690,15 @@ int AnimationEditorDialog::activeFrameIntervalMs() const noexcept
         ? _speedCombo->currentData().toDouble()
         : 1.0;
     return std::max(5, static_cast<int>(base_ms / std::max(0.25, speed) + 0.5));
+}
+
+int AnimationEditorDialog::maxTileIndexForBank(int bank_index) const noexcept
+{
+    if (_state == nullptr) {
+        return 255;
+    }
+    const int resolved_bank = ResolveAnimationBankIndex(_state, bank_index);
+    return std::max(0, _state->maxTilesForBank(resolved_bank) - 1);
 }
 
 void AnimationEditorDialog::restartPreviewTimer()
@@ -1518,7 +1724,7 @@ void AnimationEditorDialog::refreshTileAnimList(int select_row)
     for (const vchar64::TileAnimation& animation : _animSet.tileAnimations) {
         const uint64_t loop_frames = ComputeTileAnimLoopFrames(animation);
         QListWidgetItem* const item = new QListWidgetItem(
-            QIcon(RenderTileThumbnail(_state, static_cast<int>(animation.sourceTile), kListTileIconPx)),
+            QIcon(RenderTileThumbnail(_state, static_cast<int>(animation.sourceTile), kListTileIconPx, animation.bankIndex)),
             tr("#%1 %2 (%3)")
                 .arg(animation.sourceTile)
                 .arg(animation.name.isEmpty() ? tr("<unnamed>") : animation.name, FormatFramesDuration(loop_frames, _animSet.videoStandard)));
@@ -1547,6 +1753,15 @@ void AnimationEditorDialog::syncTileAnimEditors()
 
     if (is_valid) {
         const vchar64::TileAnimation& animation = _animSet.tileAnimations[static_cast<size_t>(row)];
+        const int anim_bank = ResolveAnimationBankIndex(_state, animation.bankIndex);
+        const int bank_max_tile = maxTileIndexForBank(anim_bank);
+        // Set bank-specific spinbox bounds BEFORE assigning values so opening the
+        // dialog on a smaller active bank never clamps another bank's tile indices.
+        _tileAnimSourceSpin->setRange(0, bank_max_tile);
+        _frameTileSpin->setRange(0, bank_max_tile);
+        if (_tilePicker != nullptr) {
+            _tilePicker->setBankIndex(anim_bank);
+        }
         if (_tileAnimNameEdit->text() != animation.name) {
             const int cursor_pos = _tileAnimNameEdit->cursorPosition();
             _tileAnimNameEdit->setText(animation.name);
@@ -1554,8 +1769,10 @@ void AnimationEditorDialog::syncTileAnimEditors()
         }
         _tileAnimSourceSpin->setValue(static_cast<int>(animation.sourceTile));
         _tileAnimPingPongCheck->setChecked(animation.pingPong);
-        _tileAnimSourceIcon->setPixmap(RenderTileThumbnail(_state, static_cast<int>(animation.sourceTile), 20));
-        const QString tile_name = (_state != nullptr) ? _state->getTileName(static_cast<int>(animation.sourceTile)) : QString();
+        _tileAnimSourceIcon->setPixmap(RenderTileThumbnail(_state, static_cast<int>(animation.sourceTile), 20, anim_bank));
+        const QString tile_name = (_state != nullptr)
+            ? _state->getTileNameInBank(anim_bank, static_cast<int>(animation.sourceTile))
+            : QString();
         _tileAnimSourceNameLabel->setText(
             tile_name.isEmpty()
                 ? FormatHexIndex(static_cast<int>(animation.sourceTile))
@@ -1564,6 +1781,13 @@ void AnimationEditorDialog::syncTileAnimEditors()
         _tileAnimLoopLabel->setText(
             loop_frames > 0ULL ? FormatFramesDuration(loop_frames, _animSet.videoStandard) : tr("Empty"));
     } else {
+        const int default_bank = ResolveAnimationBankIndex(_state, -1);
+        const int default_max_tile = maxTileIndexForBank(default_bank);
+        _tileAnimSourceSpin->setRange(0, default_max_tile);
+        _frameTileSpin->setRange(0, default_max_tile);
+        if (_tilePicker != nullptr) {
+            _tilePicker->setBankIndex(default_bank);
+        }
         _tileAnimNameEdit->clear();
         _tileAnimSourceSpin->setValue(0);
         _tileAnimPingPongCheck->setChecked(false);
@@ -1588,7 +1812,7 @@ void AnimationEditorDialog::refreshFramesList(int select_row)
         for (size_t i = 0U; i < animation.frames.size(); ++i) {
             const vchar64::TileAnimationFrame& frame = animation.frames[i];
             QListWidgetItem* const item = new QListWidgetItem(
-                BuildFilmstripFrameIcon(_state, static_cast<int>(frame.tileIndex), kFilmstripIconPx, static_cast<int>(i) == playing_idx),
+                BuildFilmstripFrameIcon(_state, static_cast<int>(frame.tileIndex), kFilmstripIconPx, static_cast<int>(i) == playing_idx, animation.bankIndex),
                 tr("#%1 (%2f)").arg(frame.tileIndex).arg(frame.durationFrames));
             item->setToolTip(tr("Frame %1: Tile #%2 — %3 frames")
                     .arg(static_cast<int>(i))
@@ -1623,7 +1847,9 @@ void AnimationEditorDialog::syncFrameEditors()
     _moveFrameRightBtn->setEnabled(is_valid && static_cast<size_t>(frame_row + 1) < frame_count);
 
     if (is_valid) {
-        const vchar64::TileAnimationFrame& frame = _animSet.tileAnimations[static_cast<size_t>(anim_row)].frames[static_cast<size_t>(frame_row)];
+        const vchar64::TileAnimation& animation = _animSet.tileAnimations[static_cast<size_t>(anim_row)];
+        _frameTileSpin->setRange(0, maxTileIndexForBank(animation.bankIndex));
+        const vchar64::TileAnimationFrame& frame = animation.frames[static_cast<size_t>(frame_row)];
         _frameTileSpin->setValue(static_cast<int>(frame.tileIndex));
         _frameDurationSpin->setValue(static_cast<int>(frame.durationFrames));
     }
@@ -1638,7 +1864,7 @@ void AnimationEditorDialog::refreshCycleList(int select_row)
     _cycleList->clear();
     for (const vchar64::CharCycleAnimation& cycle : _animSet.charCycles) {
         QListWidgetItem* const item = new QListWidgetItem(
-            QIcon(RenderCharThumbnail(_state, static_cast<int>(cycle.charIndex), kListCharIconPx)),
+            QIcon(RenderCharThumbnail(_state, static_cast<int>(cycle.charIndex), kListCharIconPx, cycle.bankIndex)),
             tr("#%1 %2 %3 (%4f)")
                 .arg(cycle.charIndex)
                 .arg(DirectionArrow(cycle.direction), cycle.name.isEmpty() ? tr("<unnamed>") : cycle.name)
@@ -1669,6 +1895,10 @@ void AnimationEditorDialog::syncCycleEditors()
 
     if (is_valid) {
         const vchar64::CharCycleAnimation& cycle = _animSet.charCycles[static_cast<size_t>(row)];
+        const int cycle_bank = ResolveAnimationBankIndex(_state, cycle.bankIndex);
+        if (_charPicker != nullptr) {
+            _charPicker->setBankIndex(cycle_bank);
+        }
         if (_cycleNameEdit->text() != cycle.name) {
             const int cursor_pos = _cycleNameEdit->cursorPosition();
             _cycleNameEdit->setText(cycle.name);
@@ -1676,7 +1906,7 @@ void AnimationEditorDialog::syncCycleEditors()
         }
         _cycleCharSpin->setValue(static_cast<int>(cycle.charIndex));
         _cycleCharHexLabel->setText(QStringLiteral("(%1)").arg(FormatHexIndex(static_cast<int>(cycle.charIndex))));
-        _cycleCharIcon->setPixmap(RenderCharThumbnail(_state, static_cast<int>(cycle.charIndex), 20));
+        _cycleCharIcon->setPixmap(RenderCharThumbnail(_state, static_cast<int>(cycle.charIndex), 20, cycle_bank));
         const int dir_idx = std::clamp(static_cast<int>(cycle.direction), 0, 3);
         _cycleDirButtons[dir_idx]->setChecked(true);
         _cycleIntervalSpin->setValue(static_cast<int>(cycle.intervalFrames));
@@ -1695,6 +1925,9 @@ void AnimationEditorDialog::syncCycleEditors()
         const int loop_ms = step_ms * steps;
         _cycleTimingLabel->setText(tr("%1 ms/step · %2 ms/loop (%3 steps)").arg(step_ms).arg(loop_ms).arg(steps));
     } else {
+        if (_charPicker != nullptr) {
+            _charPicker->setBankIndex(ResolveAnimationBankIndex(_state, -1));
+        }
         _cycleNameEdit->clear();
         _cycleCharSpin->setValue(0);
         _cycleCharHexLabel->clear();
@@ -1737,10 +1970,13 @@ void AnimationEditorDialog::updateCharPickerHighlights()
     if (_charPicker == nullptr) {
         return;
     }
+    const int displayed_bank = _charPicker->bankIndex();
     int selected_char = -1;
     std::set<int> cycling_chars;
     for (const vchar64::CharCycleAnimation& cycle : _animSet.charCycles) {
-        cycling_chars.insert(static_cast<int>(cycle.charIndex));
+        if (ResolveAnimationBankIndex(_state, cycle.bankIndex) == displayed_bank) {
+            cycling_chars.insert(static_cast<int>(cycle.charIndex));
+        }
     }
     const int row = _cycleList->currentRow();
     if (row >= 0 && static_cast<size_t>(row) < _animSet.charCycles.size()) {
@@ -1799,7 +2035,8 @@ void AnimationEditorDialog::updatePreviewPixmap()
                             _state,
                             static_cast<int>(animation.frames[static_cast<size_t>(old_idx)].tileIndex),
                             kFilmstripIconPx,
-                            false));
+                            false,
+                            animation.bankIndex));
                     }
                 }
                 if (active_frame >= 0 && static_cast<size_t>(active_frame) < animation.frames.size()) {
@@ -1808,7 +2045,8 @@ void AnimationEditorDialog::updatePreviewPixmap()
                             _state,
                             static_cast<int>(animation.frames[static_cast<size_t>(active_frame)].tileIndex),
                             kFilmstripIconPx,
-                            true));
+                            true,
+                            animation.bankIndex));
                     }
                 }
             }
@@ -1828,6 +2066,7 @@ void AnimationEditorDialog::updatePreviewPixmap()
                           .arg(animation.pingPong ? tr(" (Ping-Pong)") : QString())
                     : tr("No frames"));
 
+            const int anim_bank = ResolveAnimationBankIndex(_state, animation.bankIndex);
             const State::TileProperties tile_properties = _state->tileProperties();
             const int tile_width = std::max(1, tile_properties.size.width());
             const int tile_height = std::max(1, tile_properties.size.height());
@@ -1841,7 +2080,11 @@ void AnimationEditorDialog::updatePreviewPixmap()
                     static_cast<int>(resolved_tile),
                     tile_width,
                     tile_height,
-                    false);
+                    false,
+                    -1,
+                    -1,
+                    -1,
+                    anim_bank);
             }
         } else {
             _previewTitleLabel->setText(tr("No Tile Animation Selected"));
@@ -1851,13 +2094,15 @@ void AnimationEditorDialog::updatePreviewPixmap()
         const int row = _cycleList->currentRow();
         if (row >= 0 && static_cast<size_t>(row) < _animSet.charCycles.size()) {
             const vchar64::CharCycleAnimation& cycle = _animSet.charCycles[static_cast<size_t>(row)];
+            const int cycle_bank = ResolveAnimationBankIndex(_state, cycle.bankIndex);
             const int char_index = static_cast<int>(cycle.charIndex);
             const int physical_char = _state->effectiveCharIndex(char_index);
+            const State::CharsetBuffer& bank_charset = _state->getCharsetBufferForBank(cycle_bank);
             std::array<uint8_t, 8> source_glyph { };
             if (physical_char >= 0) {
                 const size_t offset = static_cast<size_t>(physical_char) * 8U;
-                if (offset + 8U <= _state->charset().size()) {
-                    std::copy_n(_state->charset().data() + offset, 8U, source_glyph.data());
+                if (offset + 8U <= bank_charset.size()) {
+                    std::copy_n(bank_charset.data() + offset, 8U, source_glyph.data());
                 }
             }
             const std::array<uint8_t, 8> cycled_glyph = vchar64::EvaluateCycledCharGlyph(
@@ -1873,7 +2118,10 @@ void AnimationEditorDialog::updatePreviewPixmap()
                     0,
                     cycled_glyph.data(),
                     char_index,
-                    ResolveOwningTileIndex(_state, char_index));
+                    ResolveOwningTileIndex(_state, char_index, cycle_bank),
+                    -1,
+                    QPoint(-1, -1),
+                    cycle_bank);
             }
 
             const int steps = CycleStepsPerLoop(cycle);
@@ -1904,6 +2152,81 @@ void AnimationEditorDialog::updatePreviewPixmap()
         preview_image.scaled(60, 60, Qt::KeepAspectRatio, Qt::FastTransformation)));
 }
 
+void AnimationEditorDialog::handleTilePickerSingleClick(int tile_index)
+{
+    _pendingTilePickerClick = { };
+    const int anim_row = _tileAnimList->currentRow();
+    if (anim_row < 0 || static_cast<size_t>(anim_row) >= _animSet.tileAnimations.size()) {
+        return;
+    }
+
+    const vchar64::TileAnimation& animation = _animSet.tileAnimations[static_cast<size_t>(anim_row)];
+    if (_frameTileSpin->isEnabled()) {
+        const int frame_row = _framesList->currentRow();
+        const bool has_valid_frame = (frame_row >= 0 && static_cast<size_t>(frame_row) < animation.frames.size());
+        const uint16_t previous_tile = has_valid_frame
+            ? animation.frames[static_cast<size_t>(frame_row)].tileIndex
+            : 0U;
+        _frameTileSpin->setValue(tile_index);
+        if (has_valid_frame) {
+            _pendingTilePickerClick = PendingTilePickerClick {
+                /*valid=*/true,
+                anim_row,
+                frame_row,
+                tile_index,
+                previous_tile,
+                /*wasAppended=*/false,
+            };
+        }
+        return;
+    }
+
+    if (_tileAnimSourceSpin->isEnabled()) {
+        const size_t before_count = animation.frames.size();
+        appendFrameWithTile(static_cast<uint16_t>(tile_index));
+        if (_animSet.tileAnimations[static_cast<size_t>(anim_row)].frames.size() > before_count) {
+            _pendingTilePickerClick = PendingTilePickerClick {
+                /*valid=*/true,
+                anim_row,
+                static_cast<int>(_animSet.tileAnimations[static_cast<size_t>(anim_row)].frames.size()) - 1,
+                tile_index,
+                0U,
+                /*wasAppended=*/true,
+            };
+        }
+    }
+}
+
+void AnimationEditorDialog::handleTilePickerDoubleClick(int tile_index)
+{
+    const PendingTilePickerClick pending = _pendingTilePickerClick;
+    _pendingTilePickerClick = { };
+
+    const int anim_row = _tileAnimList->currentRow();
+    if (anim_row < 0 || static_cast<size_t>(anim_row) >= _animSet.tileAnimations.size()) {
+        return;
+    }
+
+    vchar64::TileAnimation& animation = _animSet.tileAnimations[static_cast<size_t>(anim_row)];
+    if (pending.valid && pending.animRow == anim_row && pending.clickedTile == tile_index) {
+        if (pending.wasAppended) {
+            // The preceding mousePressEvent on an empty animation already appended
+            // `tile_index`; do not append a second duplicate frame.
+            return;
+        }
+        if (pending.frameRow >= 0 && static_cast<size_t>(pending.frameRow) < animation.frames.size()) {
+            animation.frames[static_cast<size_t>(pending.frameRow)].tileIndex = pending.previousTile;
+            if (animation.frames.size() >= vchar64::AnimationSet::kMaxFramesPerAnim) {
+                refreshFramesList(pending.frameRow);
+                onTileAnimFieldEdited();
+                return;
+            }
+        }
+    }
+
+    appendFrameWithTile(static_cast<uint16_t>(tile_index));
+}
+
 void AnimationEditorDialog::appendFrameWithTile(uint16_t tile_index)
 {
     const int row = _tileAnimList->currentRow();
@@ -1928,7 +2251,9 @@ void AnimationEditorDialog::addCycleForChar(uint16_t char_index)
         return;
     }
     vchar64::CharCycleAnimation cycle;
-    cycle.bankIndex = (_state != nullptr) ? _state->activeBankIndex() : 0;
+    cycle.bankIndex = (_charPicker != nullptr)
+        ? _charPicker->bankIndex()
+        : ResolveAnimationBankIndex(_state, -1);
     cycle.name = tr("Cycle %1").arg(static_cast<int>(_animSet.charCycles.size()) + 1);
     cycle.charIndex = char_index;
     cycle.direction = vchar64::CycleDirection::kDown;

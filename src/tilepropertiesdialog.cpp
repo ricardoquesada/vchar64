@@ -97,6 +97,7 @@ TilePropertiesDialog::TilePropertiesDialog(State* state, QWidget* parent)
     ui->spinBoxSizeY->setMaximum(State::MAX_TILE_HEIGHT);
 
     const State::TileProperties properties = _state->getTileProperties();
+    _lastLayoutMode = properties.layoutMode;
     const int mode_index = ui->comboBoxLayoutMode->findData(QVariant(static_cast<int>(properties.layoutMode)));
     if (mode_index >= 0) {
         ui->comboBoxLayoutMode->setCurrentIndex(mode_index);
@@ -120,12 +121,17 @@ TilePropertiesDialog::TilePropertiesDialog(State* state, QWidget* parent)
         updateModeControls();
     });
     connect(ui->comboBoxLayoutMode, &QComboBox::currentIndexChanged, this, [this](int) {
+        const State::TileLayoutMode prev_mode = _lastLayoutMode;
+        const int prev_interleaved = ui->spinBoxInterleaved->value();
         const State::TileLayoutMode next_mode = SelectedTileLayoutMode(ui->comboBoxLayoutMode);
+        _lastLayoutMode = next_mode;
         updateInterleavedMax();
         if (next_mode == State::TILE_LAYOUT_FORMULA_SHEET && ui->spinBoxInterleaved->value() < 16) {
             const int default_cols = std::clamp(16, ui->spinBoxInterleaved->minimum(), ui->spinBoxInterleaved->maximum());
             ui->spinBoxInterleaved->setValue(default_cols);
-        } else if (next_mode == State::TILE_LAYOUT_FORMULA && ui->spinBoxInterleaved->value() > ui->spinBoxInterleaved->maximum()) {
+        } else if (next_mode == State::TILE_LAYOUT_FORMULA
+            && (prev_mode == State::TILE_LAYOUT_FORMULA_SHEET
+                || prev_interleaved > ui->spinBoxInterleaved->maximum())) {
             ui->spinBoxInterleaved->setValue(1);
         }
         updateModeControls();
