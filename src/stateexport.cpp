@@ -1111,8 +1111,8 @@ template <typename ElementT>
         }
 
         if (is_arbitrary) {
-            const uint8_t tt_cell_width = 1U;
-            payload.append(static_cast<char>(tt_cell_width));
+            const uint8_t tile_table_cell_width = 1U;
+            payload.append(static_cast<char>(tile_table_cell_width));
             const std::vector<uint16_t>& tile_table = state.getTileTableForBank(b);
             const size_t entries = static_cast<size_t>(num_tiles) * tile_area;
             for (size_t i = 0U; i < entries; ++i) {
@@ -1126,53 +1126,53 @@ template <typename ElementT>
         const std::vector<uint8_t>& tile_tags = state.getTileTagsForBank(b);
         const std::vector<QString>& tile_names = state.getTileNamesForBank(b);
 
-        const bool has_cc = (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF)
+        const bool has_char_colors = (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF)
             || std::any_of(char_colors.begin(), char_colors.end(), [](uint8_t c) {
                    return (c & 0x0FU) != (State::TILE_COLORS_DEFAULT & 0x0FU);
                });
-        const bool has_cm = std::any_of(char_materials.begin(), char_materials.end(), [](uint8_t m) {
+        const bool has_char_materials = std::any_of(char_materials.begin(), char_materials.end(), [](uint8_t m) {
             return (m & State::kMaxCharMaterial) != 0U;
         });
-        const bool has_tt = std::any_of(tile_tags.begin(), tile_tags.end(), [](uint8_t t) { return t != 0U; });
-        const bool has_tn = std::any_of(tile_names.begin(), tile_names.end(), [](const QString& s) {
+        const bool has_tile_tags = std::any_of(tile_tags.begin(), tile_tags.end(), [](uint8_t t) { return t != 0U; });
+        const bool has_tile_names = std::any_of(tile_names.begin(), tile_names.end(), [](const QString& s) {
             return !s.isEmpty();
         });
 
         const uint8_t flags = static_cast<uint8_t>(
-            (has_cc ? 0x01U : 0U)
-            | (has_cm ? 0x02U : 0U)
-            | (has_tt ? 0x04U : 0U)
-            | (has_tn ? 0x08U : 0U));
+            (has_char_colors ? 0x01U : 0U)
+            | (has_char_materials ? 0x02U : 0U)
+            | (has_tile_tags ? 0x04U : 0U)
+            | (has_tile_names ? 0x08U : 0U));
         payload.append(static_cast<char>(flags));
 
-        if (has_cc) {
-            const uint16_t cc_count = static_cast<uint16_t>(std::min(active_chars, 256));
-            append_u16(cc_count);
-            for (size_t i = 0U; i < static_cast<size_t>(cc_count); ++i) {
+        if (has_char_colors) {
+            const uint16_t char_colors_count = static_cast<uint16_t>(std::min(active_chars, 256));
+            append_u16(char_colors_count);
+            for (size_t i = 0U; i < static_cast<size_t>(char_colors_count); ++i) {
                 const uint8_t c = (i < char_colors.size()) ? char_colors[i] : State::TILE_COLORS_DEFAULT;
                 payload.append(static_cast<char>(c & 0x0FU));
             }
         }
-        if (has_cm) {
-            const uint16_t cm_count = static_cast<uint16_t>(std::min<size_t>(char_materials.size(), 256U));
-            append_u16(cm_count);
-            for (size_t i = 0U; i < static_cast<size_t>(cm_count); ++i) {
+        if (has_char_materials) {
+            const uint16_t char_materials_count = static_cast<uint16_t>(std::min<size_t>(char_materials.size(), 256U));
+            append_u16(char_materials_count);
+            for (size_t i = 0U; i < static_cast<size_t>(char_materials_count); ++i) {
                 payload.append(static_cast<char>(char_materials[i] & State::kMaxCharMaterial));
             }
         }
-        if (has_tt) {
-            const uint16_t tt_count = static_cast<uint16_t>(
+        if (has_tile_tags) {
+            const uint16_t tile_tags_count = static_cast<uint16_t>(
                 std::min<size_t>(tile_tags.size(), static_cast<size_t>(num_tiles)));
-            append_u16(tt_count);
-            for (size_t i = 0U; i < static_cast<size_t>(tt_count); ++i) {
+            append_u16(tile_tags_count);
+            for (size_t i = 0U; i < static_cast<size_t>(tile_tags_count); ++i) {
                 payload.append(static_cast<char>(tile_tags[i]));
             }
         }
-        if (has_tn) {
-            const uint16_t tn_count = static_cast<uint16_t>(
+        if (has_tile_names) {
+            const uint16_t tile_names_count = static_cast<uint16_t>(
                 std::min<size_t>(tile_names.size(), static_cast<size_t>(num_tiles)));
-            append_u16(tn_count);
-            for (size_t i = 0U; i < static_cast<size_t>(tn_count); ++i) {
+            append_u16(tile_names_count);
+            for (size_t i = 0U; i < static_cast<size_t>(tile_names_count); ++i) {
                 const QByteArray ascii = State::sanitizeTileName(tile_names[i]).toLatin1();
                 append_u16(static_cast<uint16_t>(ascii.size()));
                 if (!ascii.isEmpty()) {
@@ -1916,17 +1916,17 @@ template <typename BufferT>
                 map_banks.push_back(static_cast<uint8_t>(state.mapBankIndex(i)));
             }
             const QString base_map_path = State::filenameFixSuffix(filename, State::EXPORT_FEATURE_MAP);
-            const QString mb_file = FileUtils::appendSuffixBeforeExtension(base_map_path, QStringLiteral("_banks"));
-            const vchar64::Result<void> mb_status = WriteSection8(
+            const QString map_banks_file = FileUtils::appendSuffixBeforeExtension(base_map_path, QStringLiteral("_banks"));
+            const vchar64::Result<void> map_banks_status = WriteSection8(
                 format,
-                mb_file,
+                map_banks_file,
                 map_banks.data(),
                 map_banks.size(),
                 QStringLiteral("map_banks"),
                 properties.addresses[1],
                 properties.asmDialect);
-            if (!mb_status.isOk()) {
-                return mb_status;
+            if (!map_banks_status.isOk()) {
+                return map_banks_status;
             }
         }
     }
@@ -2484,27 +2484,27 @@ vchar64::Result<qint64> StateExport::saveVChar64(
     // chunk completely and remain byte-identical v5/v6 files.
     const bool has_kerning_chunk = state.hasFontKerning();
     const State::CharColorsBuffer& bank0_char_colors = state.getCharColorsForBank(0);
-    const bool bank0_has_non_default_cc = std::any_of(
+    const bool bank0_has_non_default_char_colors = std::any_of(
         bank0_char_colors.begin(),
         bank0_char_colors.end(),
         [](uint8_t c) { return (c & 0x0FU) != (State::TILE_COLORS_DEFAULT & 0x0FU); });
     const bool has_char_colors_chunk = (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF)
-        || bank0_has_non_default_cc
+        || bank0_has_non_default_char_colors
         || (state.isBitmapMode() && state.hasNonDefaultCharColors());
     const std::vector<uint8_t>& bank0_char_materials = state.getCharMaterialsForBank(0);
-    const bool bank0_has_non_default_cm = std::any_of(
+    const bool bank0_has_non_default_char_materials = std::any_of(
         bank0_char_materials.begin(),
         bank0_char_materials.end(),
         [](uint8_t m) { return (m & State::kMaxCharMaterial) != 0U; });
-    const bool has_char_materials_chunk = bank0_has_non_default_cm
+    const bool has_char_materials_chunk = bank0_has_non_default_char_materials
         || ((export_properties.features & State::EXPORT_FEATURE_CHAR_MATERIALS) != 0U)
         || (export_properties.addresses[6] != 0x5400U);
     const std::vector<uint8_t>& bank0_tile_tags = state.getTileTagsForBank(0);
-    const bool bank0_has_non_default_tt = std::any_of(
+    const bool bank0_has_non_default_tile_tags = std::any_of(
         bank0_tile_tags.begin(),
         bank0_tile_tags.end(),
         [](uint8_t t) { return t != 0U; });
-    const bool has_tile_tags_chunk = bank0_has_non_default_tt
+    const bool has_tile_tags_chunk = bank0_has_non_default_tile_tags
         || ((export_properties.features & State::EXPORT_FEATURE_TILE_TAGS) != 0U)
         || (export_properties.addresses[7] != 0x5800U);
     const std::vector<QString>& bank0_tile_names = state.getTileNamesForBank(0);

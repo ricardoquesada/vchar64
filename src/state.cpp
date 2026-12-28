@@ -23,12 +23,12 @@ limitations under the License.
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <type_traits>
 #include <utility>
 #include <vector>
 
 #include <QChar>
-#include <QDebug>
 #include <QFile>
 #include <QFileInfo>
 #include <QIODevice>
@@ -42,6 +42,7 @@ limitations under the License.
 #include <QRect>
 #include <QSize>
 #include <QString>
+#include <QStringList>
 #include <QStringView>
 #include <QTime>
 #include <QUndoStack>
@@ -50,7 +51,6 @@ limitations under the License.
 #include "commands.h"
 #include "core/animation.h"
 #include "core/assetoptimizer.h"
-#include "core/clipboardcodec.h"
 #include "core/documentimagerenderer.h"
 #include "core/entitylayer.h"
 #include "core/fontkerning.h"
@@ -2086,7 +2086,7 @@ bool State::hasRoomColorOverrides(int map_index) const noexcept
 {
     const auto map_has_enabled = [](const RoomColorMap& room_map) noexcept {
         for (const auto& [room_id, override_entry] : room_map) {
-            (void)room_id;
+            static_cast<void>(room_id);
             if (override_entry.enabled) {
                 return true;
             }
@@ -2211,6 +2211,120 @@ void State::setActiveRoomIndex(int room_index)
     _activeRoomIndex = next_room;
     _syncActiveBankToContext();
     emit activeRoomChanged(_activeRoomIndex);
+}
+
+bool State::isRoomRegisterPen(int pen) const noexcept
+{
+    if (pen < 0 || pen >= PEN_MAX) {
+        return false;
+    }
+    if (pen == PEN_BACKGROUND || pen == PEN_BACKGROUND3) {
+        return true;
+    }
+    if (pen == PEN_FOREGROUND) {
+        return (_foregroundColorMode == FOREGROUND_COLOR_GLOBAL);
+    }
+    // PEN_MULTICOLOR1 / PEN_MULTICOLOR2 are global VIC-II registers ($D022/$D023)
+    // in Text/ECM modes, and global fallback Screen RAM in Bitmap GLOBAL mode.
+    if (isBitmapMode()) {
+        return (_foregroundColorMode == FOREGROUND_COLOR_GLOBAL);
+    }
+    return true;
+}
+
+int State::getDisplayColorForPen(int pen, int tile_index) const noexcept
+{
+    if (pen < 0 || pen >= PEN_MAX) {
+        return 0;
+    }
+    const int active_room = activeRoomIndex();
+    if (active_room >= 0 && isRoomRegisterPen(pen)) {
+        return static_cast<int>(effectivePenColorForRoom(pen, active_room));
+    }
+    return getColorForPen(pen, tile_index);
+}
+
+int State::getDisplayColorForPenForChar(int pen, int char_index) const noexcept
+{
+    if (pen < 0 || pen >= PEN_MAX) {
+        return 0;
+    }
+    const int active_room = activeRoomIndex();
+    if (active_room >= 0 && isRoomRegisterPen(pen)) {
+        return static_cast<int>(effectivePenColorForRoom(pen, active_room));
+    }
+    return getColorForPenForChar(pen, char_index);
+}
+
+bool State::shouldBeDisplayedInMulticolorInActiveRoom(int tile_index) const noexcept
+{
+    if (_characterMode == CHARACTER_MODE_BITMAP_MULTICOLOR) {
+        return true;
+    }
+    if (_characterMode != CHARACTER_MODE_MULTICOLOR) {
+        return false;
+    }
+    if (_foregroundColorMode == FOREGROUND_COLOR_GLOBAL) {
+        const int active_room = activeRoomIndex();
+        if (active_room >= 0) {
+            return effectivePenColorForRoom(PEN_FOREGROUND, active_room) >= 8U;
+        }
+    }
+    return shouldBeDisplayedInMulticolor2(tile_index);
+}
+
+bool State::shouldBeDisplayedInMulticolorForCharInActiveRoom(int char_index) const noexcept
+{
+    if (_characterMode == CHARACTER_MODE_BITMAP_MULTICOLOR) {
+        return true;
+    }
+    if (_characterMode != CHARACTER_MODE_MULTICOLOR) {
+        return false;
+    }
+    if (_foregroundColorMode == FOREGROUND_COLOR_GLOBAL) {
+        const int active_room = activeRoomIndex();
+        if (active_room >= 0) {
+            return effectivePenColorForRoom(PEN_FOREGROUND, active_room) >= 8U;
+        }
+    }
+    return shouldBeDisplayedInMulticolorForChar(char_index);
+}
+
+void State::setRoomGrid(const RoomGridConfig& config)
+{
+    RoomGridConfig normalized = config;
+    normalized.roomSize.setWidth(std::clamp(normalized.roomSize.width(), 1, kMaxMapDim));
+    normalized.roomSize.setHeight(std::clamp(normalized.roomSize.height(), 1, kMaxMapDim));
+    if (_roomGrid == normalized) {
+        return;
+    }
+    _undoStack->push(new SetRoomGridCommand(this, normalized));
+}
+
+void State::setRoomGridDirect(const RoomGridConfig& config) noexcept
+{
+    _roomGrid = config;
+    _roomGrid.roomSize.setWidth(std::clamp(_roomGrid.roomSize.width(), 1, kMaxMapDim));
+    _roomGrid.roomSize.setHeight(std::clamp(_roomGrid.roomSize.height(), 1, kMaxMapDim));
+}
+
+const vchar64::EntityType* State::findEntityType(uint8_t type_id) const noexcept
+{
+    for (const vchar64::EntityType& type : _entityTypes) {
+        if (type.typeId == type_id) {
+            return &type;
+        }
+    }
+    return nullptr;
+}
+
+const vchar64::MapEntityLayer& State::entityLayer(int map_index) const noexcept
+{
+    const int resolved = (map_index < 0) ? _mapIndex : map_index;
+    if (resolved < 0 || static_cast<size_t>(resolved) >= _mapEntityLayers.size()) {
+        return _emptyEntityLayer;
+    }
+    return _mapEntityLayers[static_cast<size_t>(resolved)];
 }
 
 void State::setActiveBankIndex(int bank_index)
@@ -2363,11 +2477,11 @@ int State::bankReferenceCount(int bank_index) const noexcept
         return 0;
     }
     int refs = 0;
-    for (int map_idx = 0; map_idx < getMapCount(); ++map_idx) {
-        if (mapBankIndex(map_idx) == bank_index) {
+    for (int map_index = 0; map_index < getMapCount(); ++map_index) {
+        if (mapBankIndex(map_index) == bank_index) {
             ++refs;
         }
-        for (const auto& [room_id, room_bank] : roomBankOverridesForMap(map_idx)) {
+        for (const auto& [room_id, room_bank] : roomBankOverridesForMap(map_index)) {
             Q_UNUSED(room_id)
             if (room_bank == bank_index) {
                 ++refs;
@@ -2837,24 +2951,24 @@ void State::setCharsetBanksDirect(
         }
     }
     if (raw_maps != nullptr && raw_maps->size() == _maps.size()) {
-        for (size_t map_idx = 0U; map_idx < _maps.size(); ++map_idx) {
-            if ((*raw_maps)[map_idx].size() != _maps[map_idx].size()) {
+        for (size_t map_index = 0U; map_index < _maps.size(); ++map_index) {
+            if ((*raw_maps)[map_index].size() != _maps[map_index].size()) {
                 continue;
             }
-            const QSize map_dim = getMapSize(static_cast<int>(map_idx));
-            const int map_w = std::max(1, map_dim.width());
-            const int map_h = std::max(1, map_dim.height());
-            for (int y = 0; y < map_h; ++y) {
-                const size_t row_base = static_cast<size_t>(y) * static_cast<size_t>(map_w);
-                for (int x = 0; x < map_w; ++x) {
+            const QSize map_dim = getMapSize(static_cast<int>(map_index));
+            const int map_width = std::max(1, map_dim.width());
+            const int map_height = std::max(1, map_dim.height());
+            for (int y = 0; y < map_height; ++y) {
+                const size_t row_base = static_cast<size_t>(y) * static_cast<size_t>(map_width);
+                for (int x = 0; x < map_width; ++x) {
                     const size_t offset = row_base + static_cast<size_t>(x);
-                    if (offset >= _maps[map_idx].size()) {
+                    if (offset >= _maps[map_index].size()) {
                         continue;
                     }
-                    const int bank_idx = effectiveBankForCell(QPoint(x, y), static_cast<int>(map_idx));
+                    const int bank_index = effectiveBankForCell(QPoint(x, y), static_cast<int>(map_index));
                     const uint16_t max_tile = static_cast<uint16_t>(
-                        std::max(1, maxTilesForBank(bank_idx)) - 1);
-                    _maps[map_idx][offset] = std::min((*raw_maps)[map_idx][offset], max_tile);
+                        std::max(1, maxTilesForBank(bank_index)) - 1);
+                    _maps[map_index][offset] = std::min((*raw_maps)[map_index][offset], max_tile);
                 }
             }
         }
@@ -2865,120 +2979,6 @@ void State::setCharsetBanksDirect(
     }
     _tileIndex = std::clamp(_tileIndex, 0, std::max(1, maxTiles()) - 1);
     _charIndex = std::clamp(_charIndex, 0, std::max(1, activeCharCount()) - 1);
-}
-
-bool State::isRoomRegisterPen(int pen) const noexcept
-{
-    if (pen < 0 || pen >= PEN_MAX) {
-        return false;
-    }
-    if (pen == PEN_BACKGROUND || pen == PEN_BACKGROUND3) {
-        return true;
-    }
-    if (pen == PEN_FOREGROUND) {
-        return (_foregroundColorMode == FOREGROUND_COLOR_GLOBAL);
-    }
-    // PEN_MULTICOLOR1 / PEN_MULTICOLOR2 are global VIC-II registers ($D022/$D023)
-    // in Text/ECM modes, and global fallback Screen RAM in Bitmap GLOBAL mode.
-    if (isBitmapMode()) {
-        return (_foregroundColorMode == FOREGROUND_COLOR_GLOBAL);
-    }
-    return true;
-}
-
-int State::getDisplayColorForPen(int pen, int tile_index) const noexcept
-{
-    if (pen < 0 || pen >= PEN_MAX) {
-        return 0;
-    }
-    const int active_room = activeRoomIndex();
-    if (active_room >= 0 && isRoomRegisterPen(pen)) {
-        return static_cast<int>(effectivePenColorForRoom(pen, active_room));
-    }
-    return getColorForPen(pen, tile_index);
-}
-
-int State::getDisplayColorForPenForChar(int pen, int char_index) const noexcept
-{
-    if (pen < 0 || pen >= PEN_MAX) {
-        return 0;
-    }
-    const int active_room = activeRoomIndex();
-    if (active_room >= 0 && isRoomRegisterPen(pen)) {
-        return static_cast<int>(effectivePenColorForRoom(pen, active_room));
-    }
-    return getColorForPenForChar(pen, char_index);
-}
-
-bool State::shouldBeDisplayedInMulticolorInActiveRoom(int tile_index) const noexcept
-{
-    if (_characterMode == CHARACTER_MODE_BITMAP_MULTICOLOR) {
-        return true;
-    }
-    if (_characterMode != CHARACTER_MODE_MULTICOLOR) {
-        return false;
-    }
-    if (_foregroundColorMode == FOREGROUND_COLOR_GLOBAL) {
-        const int active_room = activeRoomIndex();
-        if (active_room >= 0) {
-            return effectivePenColorForRoom(PEN_FOREGROUND, active_room) >= 8U;
-        }
-    }
-    return shouldBeDisplayedInMulticolor2(tile_index);
-}
-
-bool State::shouldBeDisplayedInMulticolorForCharInActiveRoom(int char_index) const noexcept
-{
-    if (_characterMode == CHARACTER_MODE_BITMAP_MULTICOLOR) {
-        return true;
-    }
-    if (_characterMode != CHARACTER_MODE_MULTICOLOR) {
-        return false;
-    }
-    if (_foregroundColorMode == FOREGROUND_COLOR_GLOBAL) {
-        const int active_room = activeRoomIndex();
-        if (active_room >= 0) {
-            return effectivePenColorForRoom(PEN_FOREGROUND, active_room) >= 8U;
-        }
-    }
-    return shouldBeDisplayedInMulticolorForChar(char_index);
-}
-
-void State::setRoomGrid(const RoomGridConfig& config)
-{
-    RoomGridConfig normalized = config;
-    normalized.roomSize.setWidth(std::clamp(normalized.roomSize.width(), 1, kMaxMapDim));
-    normalized.roomSize.setHeight(std::clamp(normalized.roomSize.height(), 1, kMaxMapDim));
-    if (_roomGrid == normalized) {
-        return;
-    }
-    _undoStack->push(new SetRoomGridCommand(this, normalized));
-}
-
-void State::setRoomGridDirect(const RoomGridConfig& config) noexcept
-{
-    _roomGrid = config;
-    _roomGrid.roomSize.setWidth(std::clamp(_roomGrid.roomSize.width(), 1, kMaxMapDim));
-    _roomGrid.roomSize.setHeight(std::clamp(_roomGrid.roomSize.height(), 1, kMaxMapDim));
-}
-
-const vchar64::EntityType* State::findEntityType(uint8_t type_id) const noexcept
-{
-    for (const vchar64::EntityType& type : _entityTypes) {
-        if (type.typeId == type_id) {
-            return &type;
-        }
-    }
-    return nullptr;
-}
-
-const vchar64::MapEntityLayer& State::entityLayer(int map_index) const noexcept
-{
-    const int resolved = (map_index < 0) ? _mapIndex : map_index;
-    if (resolved < 0 || static_cast<size_t>(resolved) >= _mapEntityLayers.size()) {
-        return _emptyEntityLayer;
-    }
-    return _mapEntityLayers[static_cast<size_t>(resolved)];
 }
 
 bool State::hasEntityData() const noexcept
@@ -3515,10 +3515,10 @@ int State::countTileUsagesAcrossMaps(int tile_index) const noexcept
     const uint16_t needle = static_cast<uint16_t>(tile_index);
     const bool multi_bank = (bankCount() > 1);
     int total = 0;
-    for (int map_idx = 0; map_idx < static_cast<int>(_maps.size()); ++map_idx) {
-        const MapBuffer& map_buffer = _maps[static_cast<size_t>(map_idx)];
-        if (!multi_bank || !hasRoomBankOverrides(map_idx)) {
-            if (multi_bank && mapBankIndex(map_idx) != _activeBankIndex) {
+    for (int map_index = 0; map_index < static_cast<int>(_maps.size()); ++map_index) {
+        const MapBuffer& map_buffer = _maps[static_cast<size_t>(map_index)];
+        if (!multi_bank || !hasRoomBankOverrides(map_index)) {
+            if (multi_bank && mapBankIndex(map_index) != _activeBankIndex) {
                 continue;
             }
             for (const uint16_t cell : map_buffer) {
@@ -3528,14 +3528,14 @@ int State::countTileUsagesAcrossMaps(int tile_index) const noexcept
             }
             continue;
         }
-        const QSize size = getMapSize(map_idx);
+        const QSize size = getMapSize(map_index);
         const int width = size.width();
         const int height = size.height();
         for (int y = 0; y < height; ++y) {
             const size_t row_base = static_cast<size_t>(y) * static_cast<size_t>(width);
             for (int x = 0; x < width; ++x) {
                 if (map_buffer[row_base + static_cast<size_t>(x)] == needle
-                    && effectiveBankForCell(QPoint(x, y), map_idx) == _activeBankIndex) {
+                    && effectiveBankForCell(QPoint(x, y), map_index) == _activeBankIndex) {
                     ++total;
                 }
             }
@@ -5545,15 +5545,15 @@ void State::replaceTileset(
                 continue;
             }
             _switchActiveBankBuffers(bank_index);
-            TileProperties bank_props = new_tile_properties;
+            TileProperties bank_properties = new_tile_properties;
             if (was_arbitrary && new_tile_properties.layoutMode == TILE_LAYOUT_ARBITRARY) {
-                bank_props.tileCount = _tileProperties.tileCount;
+                bank_properties.tileCount = _tileProperties.tileCount;
             }
             CharsetBank& bank_after = after.banks[static_cast<size_t>(bank_index)];
-            bank_after.tileCount = bank_props.tileCount;
-            bank_after.tileTable = vchar64::materializeArbitraryTileTable(*this, bank_props);
+            bank_after.tileCount = bank_properties.tileCount;
+            bank_after.tileTable = vchar64::materializeArbitraryTileTable(*this, bank_properties);
             const int bank_limit = (new_tile_properties.layoutMode == TILE_LAYOUT_ARBITRARY)
-                ? std::clamp(bank_props.tileCount, 1, maxAllowedTiles(_characterMode))
+                ? std::clamp(bank_properties.tileCount, 1, maxAllowedTiles(_characterMode))
                 : new_max_tiles;
             if (bank_after.tileTags.size() > static_cast<size_t>(bank_limit)) {
                 bank_after.tileTags.resize(static_cast<size_t>(bank_limit));
@@ -7266,14 +7266,14 @@ void State::_applyOptimizationSnapshot(const AssetOptimizationSnapshot& snapshot
                 continue;
             }
             _switchActiveBankBuffers(bank_index);
-            TileProperties bank_props = snapshot.tileProperties;
+            TileProperties bank_properties = snapshot.tileProperties;
             if (snapshot.tileProperties.layoutMode == TILE_LAYOUT_ARBITRARY) {
                 const int preserved_count = was_arbitrary ? _tileProperties.tileCount : maxTiles();
-                bank_props.tileCount = std::clamp(preserved_count, 1, maxAllowedTiles());
+                bank_properties.tileCount = std::clamp(preserved_count, 1, maxAllowedTiles());
                 inactive_bank_tables[static_cast<size_t>(bank_index)]
-                    = vchar64::materializeArbitraryTileTable(*this, bank_props);
+                    = vchar64::materializeArbitraryTileTable(*this, bank_properties);
             }
-            inactive_bank_counts[static_cast<size_t>(bank_index)] = bank_props.tileCount;
+            inactive_bank_counts[static_cast<size_t>(bank_index)] = bank_properties.tileCount;
         }
         _switchActiveBankBuffers(original_bank);
     }
@@ -8243,27 +8243,27 @@ void State::_removeCharsetBank(int bank_index, int next_active_bank_index)
     // Track which maps or room overrides referenced `bank_index` before remapping
     // them to Bank 0 so out-of-range tile IDs can be clamped cleanly.
     std::vector<bool> map_remapped_to_bank0(_maps.size(), false);
-    for (size_t map_idx = 0U; map_idx < _maps.size(); ++map_idx) {
-        if (map_idx < _mapBankIndices.size() && _mapBankIndices[map_idx] == bank_index) {
-            map_remapped_to_bank0[map_idx] = true;
+    for (size_t map_index = 0U; map_index < _maps.size(); ++map_index) {
+        if (map_index < _mapBankIndices.size() && _mapBankIndices[map_index] == bank_index) {
+            map_remapped_to_bank0[map_index] = true;
             continue;
         }
-        if (map_idx < _roomBankOverrides.size()) {
-            for (const auto& [room_id, room_bank] : _roomBankOverrides[map_idx]) {
+        if (map_index < _roomBankOverrides.size()) {
+            for (const auto& [room_id, room_bank] : _roomBankOverrides[map_index]) {
                 Q_UNUSED(room_id)
                 if (room_bank == bank_index) {
-                    map_remapped_to_bank0[map_idx] = true;
+                    map_remapped_to_bank0[map_index] = true;
                     break;
                 }
             }
         }
     }
 
-    auto remap_after_delete = [bank_index](int idx) -> int {
-        if (idx == bank_index) {
+    auto remap_after_delete = [bank_index](int candidate_bank_index) -> int {
+        if (candidate_bank_index == bank_index) {
             return 0;
         }
-        return (idx > bank_index) ? (idx - 1) : idx;
+        return (candidate_bank_index > bank_index) ? (candidate_bank_index - 1) : candidate_bank_index;
     };
 
     for (int& map_bank : _mapBankIndices) {
@@ -8278,24 +8278,24 @@ void State::_removeCharsetBank(int bank_index, int next_active_bank_index)
     for (vchar64::TerrainSet& terrain_set : _terrainSets) {
         terrain_set.bankIndex = remap_after_delete(terrain_set.bankIndex);
     }
-    for (vchar64::TileAnimation& tile_anim : _animationSet.tileAnimations) {
-        tile_anim.bankIndex = remap_after_delete(tile_anim.bankIndex);
+    for (vchar64::TileAnimation& tile_animation : _animationSet.tileAnimations) {
+        tile_animation.bankIndex = remap_after_delete(tile_animation.bankIndex);
     }
-    for (vchar64::CharCycleAnimation& cycle_anim : _animationSet.charCycles) {
-        cycle_anim.bankIndex = remap_after_delete(cycle_anim.bankIndex);
+    for (vchar64::CharCycleAnimation& cycle_animation : _animationSet.charCycles) {
+        cycle_animation.bankIndex = remap_after_delete(cycle_animation.bankIndex);
     }
 
     // Clamp map cells remapped onto Bank 0 against Bank 0's tile count so maps
     // never retain tile IDs beyond Bank 0's bounds.
     const uint16_t bank0_max_tile = static_cast<uint16_t>(std::max(0, maxTilesForBank(0) - 1));
-    for (size_t map_idx = 0U; map_idx < _maps.size(); ++map_idx) {
-        if (!map_remapped_to_bank0[map_idx]) {
+    for (size_t map_index = 0U; map_index < _maps.size(); ++map_index) {
+        if (!map_remapped_to_bank0[map_index]) {
             continue;
         }
-        MapBuffer& map_buf = _maps[map_idx];
-        const int map_index_int = static_cast<int>(map_idx);
+        MapBuffer& map_buffer = _maps[map_index];
+        const int map_index_int = static_cast<int>(map_index);
         if (!hasRoomBankOverrides(map_index_int)) {
-            for (uint16_t& cell : map_buf) {
+            for (uint16_t& cell : map_buffer) {
                 cell = std::min(cell, bank0_max_tile);
             }
             continue;
@@ -8307,8 +8307,8 @@ void State::_removeCharsetBank(int bank_index, int next_active_bank_index)
             const size_t row_base = MapLinearIndex(0, y, width);
             for (int x = 0; x < width; ++x) {
                 const size_t linear = row_base + static_cast<size_t>(x);
-                if (linear < map_buf.size() && effectiveBankForCell(QPoint(x, y), map_index_int) == 0) {
-                    map_buf[linear] = std::min(map_buf[linear], bank0_max_tile);
+                if (linear < map_buffer.size() && effectiveBankForCell(QPoint(x, y), map_index_int) == 0) {
+                    map_buffer[linear] = std::min(map_buffer[linear], bank0_max_tile);
                 }
             }
         }
@@ -8367,17 +8367,17 @@ void State::_moveCharsetBank(int from_index, int to_index)
     }
     MoveVectorElement(_banks, from_index, to_index);
 
-    auto remap_moved = [from_index, to_index](int idx) -> int {
-        if (idx == from_index) {
+    auto remap_moved = [from_index, to_index](int candidate_bank_index) -> int {
+        if (candidate_bank_index == from_index) {
             return to_index;
         }
-        if (from_index < idx && idx <= to_index) {
-            return idx - 1;
+        if (from_index < candidate_bank_index && candidate_bank_index <= to_index) {
+            return candidate_bank_index - 1;
         }
-        if (to_index <= idx && idx < from_index) {
-            return idx + 1;
+        if (to_index <= candidate_bank_index && candidate_bank_index < from_index) {
+            return candidate_bank_index + 1;
         }
-        return idx;
+        return candidate_bank_index;
     };
 
     _activeBankIndex = remap_moved(_activeBankIndex);
@@ -8393,11 +8393,11 @@ void State::_moveCharsetBank(int from_index, int to_index)
     for (vchar64::TerrainSet& terrain_set : _terrainSets) {
         terrain_set.bankIndex = remap_moved(terrain_set.bankIndex);
     }
-    for (vchar64::TileAnimation& tile_anim : _animationSet.tileAnimations) {
-        tile_anim.bankIndex = remap_moved(tile_anim.bankIndex);
+    for (vchar64::TileAnimation& tile_animation : _animationSet.tileAnimations) {
+        tile_animation.bankIndex = remap_moved(tile_animation.bankIndex);
     }
-    for (vchar64::CharCycleAnimation& cycle_anim : _animationSet.charCycles) {
-        cycle_anim.bankIndex = remap_moved(cycle_anim.bankIndex);
+    for (vchar64::CharCycleAnimation& cycle_animation : _animationSet.charCycles) {
+        cycle_animation.bankIndex = remap_moved(cycle_animation.bankIndex);
     }
 
     emit charsetBanksUpdated();
@@ -8921,15 +8921,15 @@ void State::_setCharacterMode(CharacterMode mode)
                     terrains_changed = true;
                 }
             }
-            for (vchar64::TileAnimation& tile_anim : _animationSet.tileAnimations) {
-                if (tile_anim.bankIndex != 0) {
-                    tile_anim.bankIndex = 0;
+            for (vchar64::TileAnimation& tile_animation : _animationSet.tileAnimations) {
+                if (tile_animation.bankIndex != 0) {
+                    tile_animation.bankIndex = 0;
                     animations_changed = true;
                 }
             }
-            for (vchar64::CharCycleAnimation& cycle_anim : _animationSet.charCycles) {
-                if (cycle_anim.bankIndex != 0) {
-                    cycle_anim.bankIndex = 0;
+            for (vchar64::CharCycleAnimation& cycle_animation : _animationSet.charCycles) {
+                if (cycle_animation.bankIndex != 0) {
+                    cycle_animation.bankIndex = 0;
                     animations_changed = true;
                 }
             }
@@ -9362,12 +9362,12 @@ void State::_precomputeInactiveBankTileTables(
             continue;
         }
         _switchActiveBankBuffers(bank_index);
-        TileProperties bank_props = properties;
+        TileProperties bank_properties = properties;
         if (was_arbitrary && properties.layoutMode == TILE_LAYOUT_ARBITRARY) {
-            bank_props.tileCount = _tileProperties.tileCount;
+            bank_properties.tileCount = _tileProperties.tileCount;
         }
-        out_counts[static_cast<size_t>(bank_index)] = bank_props.tileCount;
-        out_tables[static_cast<size_t>(bank_index)] = vchar64::materializeArbitraryTileTable(*this, bank_props);
+        out_counts[static_cast<size_t>(bank_index)] = bank_properties.tileCount;
+        out_tables[static_cast<size_t>(bank_index)] = vchar64::materializeArbitraryTileTable(*this, bank_properties);
     }
     _switchActiveBankBuffers(original_bank);
 }
@@ -9996,8 +9996,8 @@ void State::_editMapAxis(
     const size_t end_map = uniform_maps ? _maps.size() : (active + 1U);
 
     const auto edit_plane = [&](auto& planes, const auto* restore_slices, auto fill_value) {
-        for (size_t map_i = first_map; map_i < end_map && map_i < planes.size(); ++map_i) {
-            auto& plane = planes[map_i];
+        for (size_t map_index = first_map; map_index < end_map && map_index < planes.size(); ++map_index) {
+            auto& plane = planes[map_index];
             if (is_row) {
                 if (is_insert) {
                     InsertPlaneRow(plane, old_width, clamped_index, fill_value);
@@ -10015,11 +10015,11 @@ void State::_editMapAxis(
             if (!is_insert || restore_slices == nullptr) {
                 continue;
             }
-            const size_t slice_idx = uniform_maps ? map_i : 0U;
-            if (slice_idx >= restore_slices->size()) {
+            const size_t slice_index = uniform_maps ? map_index : 0U;
+            if (slice_index >= restore_slices->size()) {
                 continue;
             }
-            const auto& slice = (*restore_slices)[slice_idx];
+            const auto& slice = (*restore_slices)[slice_index];
             if (is_row) {
                 if (slice.size() == static_cast<size_t>(old_width)) {
                     const size_t row_offset = static_cast<size_t>(clamped_index) * static_cast<size_t>(old_width);
@@ -10028,9 +10028,9 @@ void State::_editMapAxis(
             } else {
                 if (slice.size() == static_cast<size_t>(old_height)) {
                     const size_t new_stride = static_cast<size_t>(new_size.width());
-                    for (int r = 0; r < old_height; ++r) {
-                        plane[static_cast<size_t>(r) * new_stride + static_cast<size_t>(clamped_index)]
-                            = slice[static_cast<size_t>(r)];
+                    for (int row = 0; row < old_height; ++row) {
+                        plane[static_cast<size_t>(row) * new_stride + static_cast<size_t>(clamped_index)]
+                            = slice[static_cast<size_t>(row)];
                     }
                 }
             }

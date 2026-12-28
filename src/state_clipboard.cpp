@@ -25,6 +25,7 @@ limitations under the License.
 #include <cstring>
 
 #include <QDebug>
+#include <QPoint>
 #include <QUndoStack>
 
 #include "commands.h"

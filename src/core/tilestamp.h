@@ -28,7 +28,6 @@ limitations under the License.
 
 #include <QPoint>
 #include <QRect>
-#include <QSize>
 
 namespace vchar64 {
 

@@ -19,9 +19,11 @@ limitations under the License.
 // Makefiles, CI pipelines, and External Commands.
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <iostream>
 #include <iterator>
+#include <string>
 
 #include <QChar>
 #include <QCommandLineOption>
@@ -48,7 +50,6 @@ limitations under the License.
 #include "core/result.h"
 #include "state.h"
 #include "stateexport.h"
-#include "stateimport.h"
 
 namespace {
 

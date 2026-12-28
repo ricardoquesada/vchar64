@@ -22,6 +22,7 @@ limitations under the License.
 #include <QPointF>
 #include <QRectF>
 #include <QSizeF>
+#include <QtTypes>
 
 // Headless free 2D pan/zoom camera shared by the map and tile editor canvases,
 // mapping viewport pixels to content pixels (measured in C64 pixels) and back.

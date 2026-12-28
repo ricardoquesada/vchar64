@@ -67,81 +67,6 @@ class StateImport {
 public:
     using KoalaBitmap = KoalaBitmapData;
 
-    StateImport() = delete;
-
-    // Loads up to 2,048 raw glyph bytes from `device` (or `filename`) into
-    // `state`. Payloads smaller than 2,048 bytes zero-pad the remaining glyphs;
-    // payloads larger than 2,048 bytes clamp to 256 characters and record a
-    // non-fatal warning in `ImportReport::warnings`.
-    [[nodiscard]] static vchar64::Result<vchar64::ImportReport> loadRaw(
-        State& state,
-        QIODevice& device);
-    [[nodiscard]] static vchar64::Result<vchar64::ImportReport> loadRaw(
-        State& state,
-        const QString& filename);
-
-    // Loads a C64 `.prg` or `.64c` file (2-byte little-endian load address +
-    // raw glyph payload) into `state`, mutating `state` only on success.
-    // `device` must be an open, readable `QIODevice` containing at least 3
-    // bytes (2-byte address and at least 1 glyph byte). When non-null,
-    // `outAddress` receives the decoded 16-bit little-endian load address.
-    [[nodiscard]] static vchar64::Result<vchar64::ImportReport> loadPRG(
-        State& state,
-        QIODevice& device,
-        quint16* outAddress = nullptr);
-    [[nodiscard]] static vchar64::Result<vchar64::ImportReport> loadPRG(
-        State& state,
-        const QString& filename,
-        quint16* outAddress = nullptr);
-
-    // Loads a CharPad `.ctm` v4 (24-byte header), v5 (20-byte header), v6
-    // (10-byte header), v7 (12-byte header), v8 (14-byte header, version 8 or
-    // prototype 82), or v9 (19-byte header) project.
-    //
-    // Peeks only the 4-byte `"CTM"` + version prefix before dispatching to the
-    // matching version loader, avoiding cross-struct reinterpret-cast UB across
-    // differently sized headers. CTM v4 and v5 preserve high-nybble character
-    // materials (`State::charMaterials()`) and per-character colors
-    // (`FOREGROUND_COLOR_PER_CHAR_DEF`); CTM v5 supports both expanded
-    // (`Formulaic`) and unexpanded Tile System (`Arbitrary`, 1..1,024 tiles)
-    // files. CTM v6 (Hi-Res/Multicolor) and v7 (adding ECM) parse block-framed
-    // `$DA $Bn` payloads with combined `CHARATTS` (`MMMMCCCC`), `TILETAGS`, and
-    // `TILENAMES`. CTM v8 and v9 support all five CharPad Pro display modes
-    // (`Text_HR`, `Text_MC`, `Text_EC`, `Bitmap_HR`, and `Bitmap_MC`) with up
-    // to 4,096 Bitmap cells/tiles, separate `CHARMATRS`, `MTRXCOLRS_*`,
-    // `TILETAGS`, and `TILENAMES` (plus CharPad Pro Flexi-Grid settings mapped
-    // to Room Grid in v9).
-    [[nodiscard]] static vchar64::Result<vchar64::ImportReport> loadCTM(
-        State& state,
-        QIODevice& device);
-    [[nodiscard]] static vchar64::Result<vchar64::ImportReport> loadCTM(
-        State& state,
-        const QString& filename);
-
-    // Loads a native `.vchar64proj` v1 through v6 file into `state`.
-    //
-    // Enforces explicit `qFromLittleEndian` conversion on all 16-bit header
-    // fields, validates tile geometry, reads the v5/v6 16-byte
-    // `VChar64V5ExtHeader` (layout mode, 1..1,024 tiles in v5 or 1..4,096 in v6
-    // Bitmap modes, 8-bit/16-bit Arbitrary `State::tileTable()`, 8-bit/16-bit
-    // LE map cells, optional v6 Screen RAM color planes, and optional trailing
-    // v6 FourCC metadata chunks `"MNAM"`, `"KERN"`, `"CHCL"`, `"CHMT"`,
-    // `"TLTG"`, `"TLNM"`, `"MTNM"`, `"TRRN"`, `"ENTY"`, `"MCOL"`, `"ROOM"`,
-    // `"XOPT"`, `"ANIM"`, `"HWP0"`, and `"KMAP"`), and validates `num_maps`
-    // (1..255), `color_mode` (0..3), and aggregate `kMaxTotalMapCells` bounds
-    // before allocating buffers.
-    [[nodiscard]] static vchar64::Result<vchar64::ImportReport> loadVChar64(
-        State& state,
-        QIODevice& device);
-    [[nodiscard]] static vchar64::Result<vchar64::ImportReport> loadVChar64(
-        State& state,
-        const QString& filename);
-
-    // Parses and validates a 10,002-byte or 10,003-byte Koala Painter
-    // multicolor bitmap.
-    [[nodiscard]] static vchar64::Result<KoalaBitmapData> loadKoala(QIODevice& device);
-    [[nodiscard]] static vchar64::Result<KoalaBitmapData> loadKoala(const QString& filename);
-
 #pragma pack(push, 1)
     // Packed 24-byte CharPad v4 file header (`"CTM\x04"`).
     struct CTMHeader4 {
@@ -290,6 +215,81 @@ public:
     // Maximum number of trailing v6 FourCC metadata chunks permitted in a
     // single `.vchar64proj` file to prevent untrusted chunk-flooding DoS.
     static constexpr size_t kMaxMetadataChunks = 256U;
+
+    StateImport() = delete;
+
+    // Loads up to 2,048 raw glyph bytes from `device` (or `filename`) into
+    // `state`. Payloads smaller than 2,048 bytes zero-pad the remaining glyphs;
+    // payloads larger than 2,048 bytes clamp to 256 characters and record a
+    // non-fatal warning in `ImportReport::warnings`.
+    [[nodiscard]] static vchar64::Result<vchar64::ImportReport> loadRaw(
+        State& state,
+        QIODevice& device);
+    [[nodiscard]] static vchar64::Result<vchar64::ImportReport> loadRaw(
+        State& state,
+        const QString& filename);
+
+    // Loads a C64 `.prg` or `.64c` file (2-byte little-endian load address +
+    // raw glyph payload) into `state`, mutating `state` only on success.
+    // `device` must be an open, readable `QIODevice` containing at least 3
+    // bytes (2-byte address and at least 1 glyph byte). When non-null,
+    // `outAddress` receives the decoded 16-bit little-endian load address.
+    [[nodiscard]] static vchar64::Result<vchar64::ImportReport> loadPRG(
+        State& state,
+        QIODevice& device,
+        quint16* outAddress = nullptr);
+    [[nodiscard]] static vchar64::Result<vchar64::ImportReport> loadPRG(
+        State& state,
+        const QString& filename,
+        quint16* outAddress = nullptr);
+
+    // Loads a CharPad `.ctm` v4 (24-byte header), v5 (20-byte header), v6
+    // (10-byte header), v7 (12-byte header), v8 (14-byte header, version 8 or
+    // prototype 82), or v9 (19-byte header) project.
+    //
+    // Peeks only the 4-byte `"CTM"` + version prefix before dispatching to the
+    // matching version loader, avoiding cross-struct reinterpret-cast UB across
+    // differently sized headers. CTM v4 and v5 preserve high-nybble character
+    // materials (`State::charMaterials()`) and per-character colors
+    // (`FOREGROUND_COLOR_PER_CHAR_DEF`); CTM v5 supports both expanded
+    // (`Formulaic`) and unexpanded Tile System (`Arbitrary`, 1..1,024 tiles)
+    // files. CTM v6 (Hi-Res/Multicolor) and v7 (adding ECM) parse block-framed
+    // `$DA $Bn` payloads with combined `CHARATTS` (`MMMMCCCC`), `TILETAGS`, and
+    // `TILENAMES`. CTM v8 and v9 support all five CharPad Pro display modes
+    // (`Text_HR`, `Text_MC`, `Text_EC`, `Bitmap_HR`, and `Bitmap_MC`) with up
+    // to 4,096 Bitmap cells/tiles, separate `CHARMATRS`, `MTRXCOLRS_*`,
+    // `TILETAGS`, and `TILENAMES` (plus CharPad Pro Flexi-Grid settings mapped
+    // to Room Grid in v9).
+    [[nodiscard]] static vchar64::Result<vchar64::ImportReport> loadCTM(
+        State& state,
+        QIODevice& device);
+    [[nodiscard]] static vchar64::Result<vchar64::ImportReport> loadCTM(
+        State& state,
+        const QString& filename);
+
+    // Loads a native `.vchar64proj` v1 through v6 file into `state`.
+    //
+    // Enforces explicit `qFromLittleEndian` conversion on all 16-bit header
+    // fields, validates tile geometry, reads the v5/v6 16-byte
+    // `VChar64V5ExtHeader` (layout mode, 1..1,024 tiles in v5 or 1..4,096 in v6
+    // Bitmap modes, 8-bit/16-bit Arbitrary `State::tileTable()`, 8-bit/16-bit
+    // LE map cells, optional v6 Screen RAM color planes, and optional trailing
+    // v6 FourCC metadata chunks `"MNAM"`, `"KERN"`, `"CHCL"`, `"CHMT"`,
+    // `"TLTG"`, `"TLNM"`, `"MTNM"`, `"TRRN"`, `"ENTY"`, `"MCOL"`, `"ROOM"`,
+    // `"XOPT"`, `"ANIM"`, `"HWP0"`, and `"KMAP"`), and validates `num_maps`
+    // (1..255), `color_mode` (0..3), and aggregate `kMaxTotalMapCells` bounds
+    // before allocating buffers.
+    [[nodiscard]] static vchar64::Result<vchar64::ImportReport> loadVChar64(
+        State& state,
+        QIODevice& device);
+    [[nodiscard]] static vchar64::Result<vchar64::ImportReport> loadVChar64(
+        State& state,
+        const QString& filename);
+
+    // Parses and validates a 10,002-byte or 10,003-byte Koala Painter
+    // multicolor bitmap.
+    [[nodiscard]] static vchar64::Result<KoalaBitmapData> loadKoala(QIODevice& device);
+    [[nodiscard]] static vchar64::Result<KoalaBitmapData> loadKoala(const QString& filename);
 
     // Returns the authoritative maximum payload byte size for trailing v6
     // metadata chunk `fourcc`, enforced symmetrically by both `StateExport` and

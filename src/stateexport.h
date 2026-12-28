@@ -25,7 +25,10 @@ limitations under the License.
 #include <QSize>
 #include <QString>
 
+#include "core/asmdialect.h"
+#include "core/entitylayer.h"
 #include "core/fontkerning.h"
+#include "core/materialpalette.h"
 #include "core/result.h"
 #include "state.h"
 

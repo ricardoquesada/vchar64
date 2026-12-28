@@ -25,6 +25,7 @@ limitations under the License.
 #include <vector>
 
 #include <QList>
+#include <QSize>
 #include <QString>
 #include <QtEndian>
 #include <QtGlobal>
@@ -1029,8 +1030,8 @@ std::vector<uint8_t> serializeKerningBinary(
     }
 
     const uint8_t flags = static_cast<uint8_t>(
-        (index_width_16 ? kBinaryFlagIndexWidth16 : 0U)
-        | (metric_width_16 ? kBinaryFlagMetricWidth16 : 0U));
+        (index_width_16 ? kBinaryFlagIndexWidth16 : uint8_t { 0U })
+        | (metric_width_16 ? kBinaryFlagMetricWidth16 : uint8_t { 0U }));
 
     const size_t num_glyphs = normalized.glyphs.size();
     const size_t num_pairs = normalized.pairs.size();

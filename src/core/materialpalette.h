@@ -22,7 +22,6 @@ limitations under the License.
 // for the 16 4-bit character material IDs (0..15) stored on `State`.
 
 #include <array>
-#include <cstdint>
 
 #include <QByteArray>
 #include <QColor>

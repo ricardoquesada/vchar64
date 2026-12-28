@@ -49,7 +49,6 @@ limitations under the License.
 #include <cstdint>
 #include <map>
 #include <memory>
-#include <utility>
 #include <vector>
 
 #include <QList>
@@ -219,73 +218,6 @@ class State : public QObject {
     friend class SetRoomBankOverrideCommand;
 
 public:
-    // Size in bytes of one 256-glyph C64 character set (256 * 8 = 2,048).
-    static constexpr int CHAR_BUFFER_SIZE = 8 * 256;
-    // Number of unique 8x8 glyphs addressable in VIC-II Extended Color Mode (64).
-    static constexpr int ECM_CHAR_COUNT = 64;
-    // Size in bytes of an ECM 64-glyph character set (64 * 8 = 512).
-    static constexpr int ECM_CHAR_BUFFER_SIZE = 8 * ECM_CHAR_COUNT;
-    // Maximum number of tiles supported in Arbitrary Composition mode for
-    // Text/ECM (1,024).
-    static constexpr int kMaxArbitraryTiles = 1024;
-    // Maximum number of unique 8x8 cells supported in Bitmap modes
-    // (4,096 = 32 KiB).
-    static constexpr int kMaxBitmapChars = 4096;
-    // Maximum number of tiles supported in Bitmap modes (4,096).
-    static constexpr int kMaxBitmapTiles = 4096;
-    // Legacy 256-entry tile-color table length used by Formulaic exports and
-    // .vchar64proj v2-v4.
-    static constexpr int kLegacyTileColorsCount = 256;
-    // Maximum number of per-tile Color RAM entries in Text/ECM (1,024).
-    static constexpr int TILE_COLORS_BUFFER_SIZE = kMaxArbitraryTiles;
-    // Default 4-bit C64 foreground color index (11 = Dark Grey, Multicolor
-    // bit 3 set).
-    static constexpr uint8_t TILE_COLORS_DEFAULT = 11U;
-    // Default packed VIC-II Screen RAM byte ((VmxHi << 4) | VmxLo: white 1 on
-    // black 0).
-    static constexpr uint8_t kDefaultScreenColor = 0x10U;
-
-    // Packs upper (VmxHi) and lower (VmxLo) 4-bit C64 colors into one Screen
-    // RAM byte.
-    [[nodiscard]] static constexpr uint8_t packScreenColor(int vmxHi, int vmxLo) noexcept
-    {
-        return static_cast<uint8_t>(
-            ((static_cast<unsigned int>(vmxHi) & 0x0FU) << 4U)
-            | (static_cast<unsigned int>(vmxLo) & 0x0FU));
-    }
-
-    // Maximum tile width in 8x8 characters (32).
-    static constexpr int MAX_TILE_WIDTH = 32;
-    // Maximum tile height in 8x8 characters (32).
-    static constexpr int MAX_TILE_HEIGHT = 32;
-    // Maximum sub-character area of a single tile (32 * 32 = 1,024).
-    static constexpr int kMaxTileArea = MAX_TILE_WIDTH * MAX_TILE_HEIGHT;
-    // Maximum Formulaic character interleave stride (255, bounded by
-    // VChar64Header::char_interleaved).
-    static constexpr int kMaxInterleaved = 255;
-
-    // Hard upper bound on map width or height (4,096 cells) to prevent OOM
-    // allocations.
-    static constexpr int kMaxMapDim = 4096;
-    // Maximum total cell count per single map (4,096 * 4,096 = 16,777,216 bytes).
-    static constexpr size_t kMaxMapCells = 4096ULL * 4096ULL;
-    // Maximum number of maps (levels/rooms) per project (255).
-    static constexpr int kMaxMaps = 255;
-    // Maximum number of shared Charset/Tileset banks per Character-mode project
-    // (64 banks = 128 KiB max charset data).
-    static constexpr int kMaxCharsetBanks = 64;
-    // Maximum UTF-16 character length stored for a custom Charset Bank name.
-    static constexpr int kMaxBankNameLength = 64;
-    // Maximum aggregate map cells across all maps (64 MiB = 67,108,864 bytes).
-    static constexpr size_t kMaxTotalMapCells = 64ULL * 1024ULL * 1024ULL;
-    // Maximum depth of _undoStack (128 commands) to bound snapshot memory per
-    // document.
-    static constexpr int kDefaultUndoLimit = 128;
-    // Maximum printable ASCII character length stored for a tile name (32).
-    static constexpr int kMaxTileNameLength = 32;
-    // Maximum 4-bit character material / collision ID (15).
-    static constexpr uint8_t kMaxCharMaterial = 15U;
-
     // charCount * 8 bytes (2,048 in Text/ECM, up to 32,768 in Bitmap modes).
     using CharsetBuffer = std::vector<uint8_t>;
     // Per-tile 4-bit $D800 Color RAM entries (1,024 in Text/ECM, up to 4,096
@@ -306,25 +238,6 @@ public:
     // Per-map-cell packed VIC-II Screen RAM bytes (VmxHi << 4) | VmxLo.
     using ScreenColorMapBuffer = std::vector<uint8_t>;
     using CharGlyph = std::array<uint8_t, 8>;
-
-    // Creates a zero-filled CharsetBuffer sized for `charCount` 8x8 cells
-    // (clamped to 1..kMaxBitmapChars).
-    [[nodiscard]] static CharsetBuffer makeDefaultCharsetBuffer(int charCount = 256);
-    // Creates a TileColorsBuffer filled with TILE_COLORS_DEFAULT (clamped to
-    // 1..kMaxBitmapTiles).
-    [[nodiscard]] static TileColorsBuffer makeDefaultTileColorsBuffer(int tileCount = kMaxArbitraryTiles);
-    // Creates a TileScreenColorsBuffer filled with kDefaultScreenColor (clamped
-    // to 1..kMaxBitmapTiles).
-    [[nodiscard]] static TileScreenColorsBuffer makeDefaultTileScreenColorsBuffer(int tileCount = kMaxArbitraryTiles);
-    // Creates a CharColorsBuffer filled with TILE_COLORS_DEFAULT (clamped to
-    // 1..kMaxBitmapChars).
-    [[nodiscard]] static CharColorsBuffer makeDefaultCharColorsBuffer(int charCount = 256);
-    // Creates a CharScreenColorsBuffer filled with kDefaultScreenColor (clamped
-    // to 1..kMaxBitmapChars).
-    [[nodiscard]] static CharScreenColorsBuffer makeDefaultCharScreenColorsBuffer(int charCount = 256);
-    // Sanitizes a tile name to at most kMaxTileNameLength printable ASCII
-    // characters (0x20..0x7E), trimmed.
-    [[nodiscard]] static QString sanitizeTileName(const QString& name);
 
     // VIC-II character and bitmap display mode ($D011 bits 5..6 / $D016 bit 4).
     //
@@ -446,6 +359,16 @@ public:
     enum KeyboardMapping {
         KEYBOARD_MAPPING_C64 = 0, // Commodore 8-bit screen code (not PETSCII).
         KEYBOARD_MAPPING_ATARI8 = 1, // Atari 8-bit internal screen code.
+    };
+
+    // Region transform operation supported by TransformMapRegionCommand.
+    enum class MapRegionTransform : uint8_t {
+        kFlipH = 0,
+        kFlipV = 1,
+        kScrollLeft = 2,
+        kScrollRight = 3,
+        kScrollUp = 4,
+        kScrollDown = 5,
     };
 
     // Multi-character tile dimensions (1..32 x 1..32), interleave stride, and
@@ -631,17 +554,6 @@ public:
         std::vector<uint16_t> tileTable;
     };
 
-    // Per-slot glyph and metadata update applied by
-    // DetachSharedTileCharsCommand.
-    struct DetachSlotUpdate {
-        uint16_t physicalChar = 0U;
-        uint16_t logicalChar = 0U;
-        CharGlyph glyph { };
-        uint8_t charColor = TILE_COLORS_DEFAULT;
-        uint8_t charScreenColor = kDefaultScreenColor;
-        uint8_t charMaterial = 0U;
-    };
-
     // Bounded rectangular map snapshot used by map undo commands.
     //
     // Stores the original 16-bit tile indices and optional per-cell $D800 and
@@ -653,40 +565,6 @@ public:
         MapBuffer cells;
         ColorMapBuffer colorCells;
         ScreenColorMapBuffer screenColorCells;
-    };
-
-    // Sparse pre-stroke map cell snapshot used by PaintMapCommand.
-    //
-    // Records a single map cell's original tile index, $D800 color nibble, and
-    // Screen RAM color byte keyed by `linearIndex` so long diagonal brush drags
-    // stay O(1) per step and O(N) in memory instead of allocating dense
-    // bounding rectangles.
-    struct SparseMapCell {
-        uint32_t linearIndex = 0U;
-        uint16_t tile = 0U;
-        uint8_t color = TILE_COLORS_DEFAULT;
-        uint8_t screenColor = kDefaultScreenColor;
-    };
-
-    // Single cell write specification for batch map painting
-    // (PaintMapCellsCommand).
-    struct MapCellEdit {
-        QPoint coord;
-        uint16_t tile = 0U;
-        bool applyColor = false;
-        uint8_t color = TILE_COLORS_DEFAULT;
-        bool applyScreenColor = false;
-        uint8_t screenColor = kDefaultScreenColor;
-    };
-
-    // Region transform operation supported by TransformMapRegionCommand.
-    enum class MapRegionTransform : uint8_t {
-        kFlipH = 0,
-        kFlipV = 1,
-        kScrollLeft = 2,
-        kScrollRight = 3,
-        kScrollUp = 4,
-        kScrollDown = 5,
     };
 
     // Atomic pre-/post-operation snapshot for reference-corrected char/tile
@@ -759,6 +637,130 @@ public:
         std::vector<CharsetBank> banks;
         int activeBankIndex = 0;
     };
+
+    // Size in bytes of one 256-glyph C64 character set (256 * 8 = 2,048).
+    static constexpr int CHAR_BUFFER_SIZE = 8 * 256;
+    // Number of unique 8x8 glyphs addressable in VIC-II Extended Color Mode (64).
+    static constexpr int ECM_CHAR_COUNT = 64;
+    // Size in bytes of an ECM 64-glyph character set (64 * 8 = 512).
+    static constexpr int ECM_CHAR_BUFFER_SIZE = 8 * ECM_CHAR_COUNT;
+    // Maximum number of tiles supported in Arbitrary Composition mode for
+    // Text/ECM (1,024).
+    static constexpr int kMaxArbitraryTiles = 1024;
+    // Maximum number of unique 8x8 cells supported in Bitmap modes
+    // (4,096 = 32 KiB).
+    static constexpr int kMaxBitmapChars = 4096;
+    // Maximum number of tiles supported in Bitmap modes (4,096).
+    static constexpr int kMaxBitmapTiles = 4096;
+    // Legacy 256-entry tile-color table length used by Formulaic exports and
+    // .vchar64proj v2-v4.
+    static constexpr int kLegacyTileColorsCount = 256;
+    // Maximum number of per-tile Color RAM entries in Text/ECM (1,024).
+    static constexpr int TILE_COLORS_BUFFER_SIZE = kMaxArbitraryTiles;
+    // Default 4-bit C64 foreground color index (11 = Dark Grey, Multicolor
+    // bit 3 set).
+    static constexpr uint8_t TILE_COLORS_DEFAULT = 11U;
+    // Default packed VIC-II Screen RAM byte ((VmxHi << 4) | VmxLo: white 1 on
+    // black 0).
+    static constexpr uint8_t kDefaultScreenColor = 0x10U;
+    // Maximum tile width in 8x8 characters (32).
+    static constexpr int MAX_TILE_WIDTH = 32;
+    // Maximum tile height in 8x8 characters (32).
+    static constexpr int MAX_TILE_HEIGHT = 32;
+    // Maximum sub-character area of a single tile (32 * 32 = 1,024).
+    static constexpr int kMaxTileArea = MAX_TILE_WIDTH * MAX_TILE_HEIGHT;
+    // Maximum Formulaic character interleave stride (255, bounded by
+    // VChar64Header::char_interleaved).
+    static constexpr int kMaxInterleaved = 255;
+    // Hard upper bound on map width or height (4,096 cells) to prevent OOM
+    // allocations.
+    static constexpr int kMaxMapDim = 4096;
+    // Maximum total cell count per single map (4,096 * 4,096 = 16,777,216 bytes).
+    static constexpr size_t kMaxMapCells = 4096ULL * 4096ULL;
+    // Maximum number of maps (levels/rooms) per project (255).
+    static constexpr int kMaxMaps = 255;
+    // Maximum number of shared Charset/Tileset banks per Character-mode project
+    // (64 banks = 128 KiB max charset data).
+    static constexpr int kMaxCharsetBanks = 64;
+    // Maximum UTF-16 character length stored for a custom Charset Bank name.
+    static constexpr int kMaxBankNameLength = 64;
+    // Maximum UTF-16 character length stored for a custom map name.
+    static constexpr int kMaxMapNameLength = 64;
+    // Maximum aggregate map cells across all maps (64 MiB = 67,108,864 bytes).
+    static constexpr size_t kMaxTotalMapCells = 64ULL * 1024ULL * 1024ULL;
+    // Maximum depth of _undoStack (128 commands) to bound snapshot memory per
+    // document.
+    static constexpr int kDefaultUndoLimit = 128;
+    // Maximum printable ASCII character length stored for a tile name (32).
+    static constexpr int kMaxTileNameLength = 32;
+    // Maximum 4-bit character material / collision ID (15).
+    static constexpr uint8_t kMaxCharMaterial = 15U;
+
+    // Structs below reference TILE_COLORS_DEFAULT / kDefaultScreenColor in
+    // default member initializers, so they follow the static constants block.
+
+    // Per-slot glyph and metadata update applied by
+    // DetachSharedTileCharsCommand.
+    struct DetachSlotUpdate {
+        uint16_t physicalChar = 0U;
+        uint16_t logicalChar = 0U;
+        CharGlyph glyph { };
+        uint8_t charColor = TILE_COLORS_DEFAULT;
+        uint8_t charScreenColor = kDefaultScreenColor;
+        uint8_t charMaterial = 0U;
+    };
+
+    // Sparse pre-stroke map cell snapshot used by PaintMapCommand.
+    //
+    // Records a single map cell's original tile index, $D800 color nibble, and
+    // Screen RAM color byte keyed by `linearIndex` so long diagonal brush drags
+    // stay O(1) per step and O(N) in memory instead of allocating dense
+    // bounding rectangles.
+    struct SparseMapCell {
+        uint32_t linearIndex = 0U;
+        uint16_t tile = 0U;
+        uint8_t color = TILE_COLORS_DEFAULT;
+        uint8_t screenColor = kDefaultScreenColor;
+    };
+
+    // Single cell write specification for batch map painting
+    // (PaintMapCellsCommand).
+    struct MapCellEdit {
+        QPoint coord;
+        uint16_t tile = 0U;
+        bool applyColor = false;
+        uint8_t color = TILE_COLORS_DEFAULT;
+        bool applyScreenColor = false;
+        uint8_t screenColor = kDefaultScreenColor;
+    };
+
+    // Packs upper (VmxHi) and lower (VmxLo) 4-bit C64 colors into one Screen
+    // RAM byte.
+    [[nodiscard]] static constexpr uint8_t packScreenColor(int vmxHi, int vmxLo) noexcept
+    {
+        return static_cast<uint8_t>(
+            ((static_cast<unsigned int>(vmxHi) & 0x0FU) << 4U)
+            | (static_cast<unsigned int>(vmxLo) & 0x0FU));
+    }
+
+    // Creates a zero-filled CharsetBuffer sized for `charCount` 8x8 cells
+    // (clamped to 1..kMaxBitmapChars).
+    [[nodiscard]] static CharsetBuffer makeDefaultCharsetBuffer(int charCount = 256);
+    // Creates a TileColorsBuffer filled with TILE_COLORS_DEFAULT (clamped to
+    // 1..kMaxBitmapTiles).
+    [[nodiscard]] static TileColorsBuffer makeDefaultTileColorsBuffer(int tileCount = kMaxArbitraryTiles);
+    // Creates a TileScreenColorsBuffer filled with kDefaultScreenColor (clamped
+    // to 1..kMaxBitmapTiles).
+    [[nodiscard]] static TileScreenColorsBuffer makeDefaultTileScreenColorsBuffer(int tileCount = kMaxArbitraryTiles);
+    // Creates a CharColorsBuffer filled with TILE_COLORS_DEFAULT (clamped to
+    // 1..kMaxBitmapChars).
+    [[nodiscard]] static CharColorsBuffer makeDefaultCharColorsBuffer(int charCount = 256);
+    // Creates a CharScreenColorsBuffer filled with kDefaultScreenColor (clamped
+    // to 1..kMaxBitmapChars).
+    [[nodiscard]] static CharScreenColorsBuffer makeDefaultCharScreenColorsBuffer(int charCount = 256);
+    // Sanitizes a tile name to at most kMaxTileNameLength printable ASCII
+    // characters (0x20..0x7E), trimmed.
+    [[nodiscard]] static QString sanitizeTileName(const QString& name);
 
     State(const QString& filename, const QSize& mapSize);
     explicit State(const QString& filename);
@@ -1302,9 +1304,6 @@ public:
     // Returns the 4-bit C64 $D800 color at `mapCoord` in the active map
     // (TILE_COLORS_DEFAULT if `mapCoord` is out of bounds).
     [[nodiscard]] int getColorFromMap(const QPoint& mapCoord) const;
-
-    // Maximum UTF-16 character length stored for a custom map name.
-    static constexpr int kMaxMapNameLength = 64;
 
     // Pushes an undoable command appending a zero-filled map and selecting it.
     void mapAdd();

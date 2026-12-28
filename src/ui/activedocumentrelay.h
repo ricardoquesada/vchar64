@@ -22,6 +22,7 @@ limitations under the License.
 #include <QMetaObject>
 #include <QObject>
 #include <QPointer>
+#include <QString>
 
 #include "state.h"
 
@@ -94,7 +95,7 @@ signals:
     void undoCleanChanged(bool clean);
     void canUndoChanged(bool canUndo);
     void canRedoChanged(bool canRedo);
-    void undoIndexChanged(int idx);
+    void undoIndexChanged(int index);
     void undoTextChanged(const QString& undoText);
     void redoTextChanged(const QString& redoText);
 

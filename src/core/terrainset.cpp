@@ -192,7 +192,7 @@ namespace {
         uint8_t target_terrain,
         bool erase)
     {
-        const uint8_t new_center_terrain = erase ? 0U : target_terrain;
+        const uint8_t new_center_terrain = erase ? uint8_t { 0U } : target_terrain;
         const uint16_t safe_empty_tile = static_cast<uint16_t>(
             std::clamp(static_cast<int>(set.emptyTile), 0, std::max(0, max_tiles - 1)));
 
@@ -265,7 +265,7 @@ namespace {
         uint8_t target_terrain,
         bool erase)
     {
-        const uint8_t fill_id = erase ? 0U : target_terrain;
+        const uint8_t fill_id = erase ? uint8_t { 0U } : target_terrain;
 
         // Painting `center` sets all four of its corners to `fill_id` and updates the
         // touching corners of its 8 neighbors:

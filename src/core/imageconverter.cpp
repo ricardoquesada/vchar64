@@ -33,7 +33,6 @@ limitations under the License.
 
 #include <QByteArray>
 #include <QColor>
-#include <QDir>
 #include <QFile>
 #include <QIODevice>
 #include <QImage>

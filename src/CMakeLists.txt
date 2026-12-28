@@ -38,6 +38,7 @@ set(VCHAR64_CORE_SOURCES
     core/fontimporter.h
     core/fontkerning.cpp
     core/fontkerning.h
+    core/gridselection.cpp
     core/gridselection.h
     core/hardwareprofile.cpp
     core/hardwareprofile.h

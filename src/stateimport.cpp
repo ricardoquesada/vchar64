@@ -1115,7 +1115,7 @@ vchar64::Result<ResultT> OpenAndParseFile(const QString& filename, ParserFn&& pa
     }
 
     std::vector<State::CharsetBank> parsed(static_cast<size_t>(bank_count));
-    for (size_t b = 0U; b < static_cast<size_t>(bank_count); ++b) {
+    for (size_t bank_index = 0U; bank_index < static_cast<size_t>(bank_count); ++bank_index) {
         uint16_t name_bytes = 0U;
         if (!read_u16(&name_bytes)
             || name_bytes > 256U
@@ -1123,11 +1123,11 @@ vchar64::Result<ResultT> OpenAndParseFile(const QString& filename, ParserFn&& pa
             return false;
         }
         if (name_bytes > 0U) {
-            parsed[b].name = QString::fromUtf8(
+            parsed[bank_index].name = QString::fromUtf8(
                 payload.constData() + static_cast<qsizetype>(offset),
                 static_cast<qsizetype>(name_bytes))
-                                 .trimmed()
-                                 .left(State::kMaxBankNameLength);
+                                          .trimmed()
+                                          .left(State::kMaxBankNameLength);
             offset += static_cast<size_t>(name_bytes);
         }
     }
@@ -1135,8 +1135,8 @@ vchar64::Result<ResultT> OpenAndParseFile(const QString& filename, ParserFn&& pa
     const size_t tile_area = static_cast<size_t>(std::max(1, tile_width))
         * static_cast<size_t>(std::max(1, tile_height));
 
-    for (size_t b = 1U; b < static_cast<size_t>(bank_count); ++b) {
-        State::CharsetBank& bank = parsed[b];
+    for (size_t bank_index = 1U; bank_index < static_cast<size_t>(bank_count); ++bank_index) {
+        State::CharsetBank& bank = parsed[bank_index];
         uint16_t char_count = 0U;
         if (!read_u16(&char_count)
             || char_count < 1U
@@ -1171,17 +1171,18 @@ vchar64::Result<ResultT> OpenAndParseFile(const QString& filename, ParserFn&& pa
         bank.charColors.assign(256U, State::TILE_COLORS_DEFAULT);
 
         if (is_arbitrary) {
-            uint8_t tt_cell_width = 0U;
-            if (!read_u8(&tt_cell_width) || (tt_cell_width != 1U && tt_cell_width != 2U)) {
+            uint8_t tile_table_cell_width = 0U;
+            if (!read_u8(&tile_table_cell_width)
+                || (tile_table_cell_width != 1U && tile_table_cell_width != 2U)) {
                 return false;
             }
             const size_t entries = static_cast<size_t>(tile_count) * tile_area;
-            const size_t table_bytes = entries * static_cast<size_t>(tt_cell_width);
+            const size_t table_bytes = entries * static_cast<size_t>(tile_table_cell_width);
             if (total_size - offset < table_bytes) {
                 return false;
             }
             bank.tileTable.resize(entries);
-            if (tt_cell_width == 1U) {
+            if (tile_table_cell_width == 1U) {
                 for (size_t i = 0U; i < entries; ++i) {
                     bank.tileTable[i] = static_cast<uint16_t>(data[offset + i]);
                 }
@@ -1199,25 +1200,29 @@ vchar64::Result<ResultT> OpenAndParseFile(const QString& filename, ParserFn&& pa
             return false;
         }
         if ((flags & 0x01U) != 0U) {
-            uint16_t cc_count = 0U;
-            if (!read_u16(&cc_count) || cc_count > 256U || total_size - offset < static_cast<size_t>(cc_count)) {
+            uint16_t char_color_count = 0U;
+            if (!read_u16(&char_color_count)
+                || char_color_count > 256U
+                || total_size - offset < static_cast<size_t>(char_color_count)) {
                 return false;
             }
-            for (size_t i = 0U; i < static_cast<size_t>(cc_count); ++i) {
+            for (size_t i = 0U; i < static_cast<size_t>(char_color_count); ++i) {
                 bank.charColors[i] = static_cast<uint8_t>(data[offset + i] & 0x0FU);
             }
-            offset += static_cast<size_t>(cc_count);
+            offset += static_cast<size_t>(char_color_count);
         }
         if ((flags & 0x02U) != 0U) {
-            uint16_t cm_count = 0U;
-            if (!read_u16(&cm_count) || cm_count > 256U || total_size - offset < static_cast<size_t>(cm_count)) {
+            uint16_t char_material_count = 0U;
+            if (!read_u16(&char_material_count)
+                || char_material_count > 256U
+                || total_size - offset < static_cast<size_t>(char_material_count)) {
                 return false;
             }
-            bank.charMaterials.resize(static_cast<size_t>(cm_count));
-            for (size_t i = 0U; i < static_cast<size_t>(cm_count); ++i) {
+            bank.charMaterials.resize(static_cast<size_t>(char_material_count));
+            for (size_t i = 0U; i < static_cast<size_t>(char_material_count); ++i) {
                 bank.charMaterials[i] = static_cast<uint8_t>(data[offset + i] & State::kMaxCharMaterial);
             }
-            offset += static_cast<size_t>(cm_count);
+            offset += static_cast<size_t>(char_material_count);
         }
         if ((flags & 0x04U) != 0U) {
             uint16_t tag_count = 0U;
@@ -1230,21 +1235,23 @@ vchar64::Result<ResultT> OpenAndParseFile(const QString& filename, ParserFn&& pa
             offset += static_cast<size_t>(tag_count);
         }
         if ((flags & 0x08U) != 0U) {
-            uint16_t tn_count = 0U;
-            if (!read_u16(&tn_count) || tn_count > static_cast<uint16_t>(State::kMaxArbitraryTiles)) {
+            uint16_t tile_name_count = 0U;
+            if (!read_u16(&tile_name_count) || tile_name_count > static_cast<uint16_t>(State::kMaxArbitraryTiles)) {
                 return false;
             }
-            bank.tileNames.resize(static_cast<size_t>(tn_count));
-            for (size_t i = 0U; i < static_cast<size_t>(tn_count); ++i) {
-                uint16_t len = 0U;
-                if (!read_u16(&len) || len > 128U || total_size - offset < static_cast<size_t>(len)) {
+            bank.tileNames.resize(static_cast<size_t>(tile_name_count));
+            for (size_t i = 0U; i < static_cast<size_t>(tile_name_count); ++i) {
+                uint16_t name_length = 0U;
+                if (!read_u16(&name_length)
+                    || name_length > 128U
+                    || total_size - offset < static_cast<size_t>(name_length)) {
                     return false;
                 }
-                if (len > 0U) {
+                if (name_length > 0U) {
                     bank.tileNames[i] = State::sanitizeTileName(QString::fromLatin1(
                         payload.constData() + static_cast<qsizetype>(offset),
-                        static_cast<qsizetype>(len)));
-                    offset += static_cast<size_t>(len);
+                        static_cast<qsizetype>(name_length)));
+                    offset += static_cast<size_t>(name_length);
                 }
             }
         }

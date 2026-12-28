@@ -17,6 +17,7 @@ limitations under the License.
 #include "core/charsetimagecache.h"
 
 #include <algorithm>
+#include <array>
 #include <bitset>
 #include <cstddef>
 #include <cstdint>

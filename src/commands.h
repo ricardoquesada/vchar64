@@ -26,13 +26,13 @@ limitations under the License.
 #ifndef VCHAR64_COMMANDS_H_
 #define VCHAR64_COMMANDS_H_
 
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <unordered_set>
 #include <vector>
 
 #include <QList>
-#include <QObject>
 #include <QPoint>
 #include <QRect>
 #include <QSize>

@@ -26,7 +26,6 @@ limitations under the License.
 
 #include <QByteArray>
 #include <QColor>
-#include <QPoint>
 #include <QRect>
 #include <QSize>
 #include <QString>

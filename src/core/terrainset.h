@@ -27,7 +27,6 @@ limitations under the License.
 #include <cstddef>
 #include <cstdint>
 #include <map>
-#include <utility>
 #include <vector>
 
 #include <QByteArray>

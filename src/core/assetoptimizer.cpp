@@ -30,6 +30,7 @@ limitations under the License.
 #include <vector>
 
 #include <QColor>
+#include <QPoint>
 #include <QSize>
 #include <QString>
 
@@ -1790,12 +1791,7 @@ void ApplySortTilesStage(
     }
 }
 
-// Plans single-bank optimization for `bank_index` without mutating `state`.
-// Isolates only map cells, terrain sets, and animations belonging to
-// `bank_index` so cells and assets in other banks are never read or mutated.
-// When optimization produces changes, updates `running_maps`,
-// `running_animations`, and `running_terrains` directly in place so multi-bank
-// passes avoid copying untouched maps across every bank iteration.
+// Result of planning optimization for a single charset bank.
 struct SingleBankPlanResult {
     State::CharsetBank after_bank;
     State::TileProperties after_tile_properties { };
@@ -1805,6 +1801,12 @@ struct SingleBankPlanResult {
     vchar64::AssetOptimizationStats stats;
 };
 
+// Plans single-bank optimization for `bank_index` without mutating `state`.
+// Isolates only map cells, terrain sets, and animations belonging to
+// `bank_index` so cells and assets in other banks are never read or mutated.
+// When optimization produces changes, updates `running_maps`,
+// `running_animations`, and `running_terrains` directly in place so multi-bank
+// passes avoid copying untouched maps across every bank iteration.
 [[nodiscard]] SingleBankPlanResult PlanSingleBankOptimization(
     const State& state,
     int bank_index,
@@ -1869,28 +1871,28 @@ struct SingleBankPlanResult {
         work.animation_set = running_animations;
     } else {
         State::MapBuffer override_bank_cells;
-        for (size_t map_idx = 0U; map_idx < running_maps.size(); ++map_idx) {
-            const int map_index_int = static_cast<int>(map_idx);
+        for (size_t map_index = 0U; map_index < running_maps.size(); ++map_index) {
+            const int map_index_int = static_cast<int>(map_index);
             if (!state.hasRoomBankOverrides(map_index_int)) {
                 if (state.mapBankIndex(map_index_int) != bank_index) {
                     continue;
                 }
-                whole_map_indices.push_back(map_idx);
-                work.maps.push_back(running_maps[map_idx]);
+                whole_map_indices.push_back(map_index);
+                work.maps.push_back(running_maps[map_index]);
                 continue;
             }
             const QSize map_size = state.getMapSize(map_index_int);
             const int width = map_size.width();
             const int height = map_size.height();
-            const State::MapBuffer& map_buf = running_maps[map_idx];
+            const State::MapBuffer& map_buffer = running_maps[map_index];
             for (int y = 0; y < height; ++y) {
                 const size_t row_base = static_cast<size_t>(y) * static_cast<size_t>(width);
                 for (int x = 0; x < width; ++x) {
                     const size_t linear = row_base + static_cast<size_t>(x);
-                    if (linear < map_buf.size()
+                    if (linear < map_buffer.size()
                         && state.effectiveBankForCell(QPoint(x, y), map_index_int) == bank_index) {
-                        extracted_cell_positions.emplace_back(map_idx, linear);
-                        override_bank_cells.push_back(map_buf[linear]);
+                        extracted_cell_positions.emplace_back(map_index, linear);
+                        override_bank_cells.push_back(map_buffer[linear]);
                     }
                 }
             }
@@ -2040,8 +2042,8 @@ struct SingleBankPlanResult {
             if (!extracted_cell_positions.empty()) {
                 const State::MapBuffer& remapped_cells = work.maps[whole_map_indices.size()];
                 for (size_t i = 0U; i < extracted_cell_positions.size(); ++i) {
-                    const auto [map_idx, linear] = extracted_cell_positions[i];
-                    running_maps[map_idx][linear] = remapped_cells[i];
+                    const auto [map_index, linear] = extracted_cell_positions[i];
+                    running_maps[map_index][linear] = remapped_cells[i];
                 }
             }
             for (size_t i = 0U; i < extracted_terrain_indices.size(); ++i) {
@@ -2128,75 +2130,75 @@ AssetOptimizationPlan planAssetOptimization(
         std::vector<State::MapBuffer> running_maps = state.maps();
         std::vector<vchar64::TerrainSet> running_terrains = state.terrainSets();
         vchar64::AnimationSet running_animations = state.animationSet();
-        const State::TileProperties original_props = state.tileProperties();
-        State::TileProperties final_props = original_props;
+        const State::TileProperties original_properties = state.tileProperties();
+        State::TileProperties final_properties = original_properties;
         vchar64::FontKerningTable final_kerning = state.fontKerning();
         int final_char_index = state.getCharIndex();
         int final_tile_index = state.getTileIndex();
 
-        for (int b = 0; b < bank_count; ++b) {
-            SingleBankPlanResult bank_res = PlanSingleBankOptimization(
+        for (int bank_index = 0; bank_index < bank_count; ++bank_index) {
+            SingleBankPlanResult bank_result = PlanSingleBankOptimization(
                 state,
-                b,
+                bank_index,
                 running_maps,
                 running_animations,
                 running_terrains,
                 options);
-            plan.stats.activeCharsBefore += bank_res.stats.activeCharsBefore;
-            plan.stats.activeCharsAfter += bank_res.stats.activeCharsAfter;
-            plan.stats.tilesBefore += bank_res.stats.tilesBefore;
-            plan.stats.tilesAfter += bank_res.stats.tilesAfter;
-            plan.stats.duplicateCharsRemoved += bank_res.stats.duplicateCharsRemoved;
-            plan.stats.unusedCharsRemoved += bank_res.stats.unusedCharsRemoved;
-            plan.stats.duplicateTilesRemoved += bank_res.stats.duplicateTilesRemoved;
-            plan.stats.unusedTilesRemoved += bank_res.stats.unusedTilesRemoved;
-            plan.stats.convertedToArbitrary = plan.stats.convertedToArbitrary || bank_res.stats.convertedToArbitrary;
-            plan.stats.tilesReordered = plan.stats.tilesReordered || bank_res.stats.tilesReordered;
-            plan.stats.changed = plan.stats.changed || bank_res.stats.changed;
-            bank_converted[static_cast<size_t>(b)] = bank_res.stats.convertedToArbitrary;
+            plan.stats.activeCharsBefore += bank_result.stats.activeCharsBefore;
+            plan.stats.activeCharsAfter += bank_result.stats.activeCharsAfter;
+            plan.stats.tilesBefore += bank_result.stats.tilesBefore;
+            plan.stats.tilesAfter += bank_result.stats.tilesAfter;
+            plan.stats.duplicateCharsRemoved += bank_result.stats.duplicateCharsRemoved;
+            plan.stats.unusedCharsRemoved += bank_result.stats.unusedCharsRemoved;
+            plan.stats.duplicateTilesRemoved += bank_result.stats.duplicateTilesRemoved;
+            plan.stats.unusedTilesRemoved += bank_result.stats.unusedTilesRemoved;
+            plan.stats.convertedToArbitrary = plan.stats.convertedToArbitrary || bank_result.stats.convertedToArbitrary;
+            plan.stats.tilesReordered = plan.stats.tilesReordered || bank_result.stats.tilesReordered;
+            plan.stats.changed = plan.stats.changed || bank_result.stats.changed;
+            bank_converted[static_cast<size_t>(bank_index)] = bank_result.stats.convertedToArbitrary;
 
-            all_banks[static_cast<size_t>(b)] = std::move(bank_res.after_bank);
-            if (b == state.activeBankIndex()) {
-                final_char_index = bank_res.after_char_index;
-                final_tile_index = bank_res.after_tile_index;
-                final_kerning = std::move(bank_res.after_kerning);
+            all_banks[static_cast<size_t>(bank_index)] = std::move(bank_result.after_bank);
+            if (bank_index == state.activeBankIndex()) {
+                final_char_index = bank_result.after_char_index;
+                final_tile_index = bank_result.after_tile_index;
+                final_kerning = std::move(bank_result.after_kerning);
             }
         }
         // If any bank converted to Arbitrary, materialize any remaining Formulaic banks
         // from their canonical Formulaic tile counts so project-global layoutMode stays
         // consistent across all banks without reading stale `bank.tileCount` values.
-        if (plan.stats.convertedToArbitrary && final_props.layoutMode != State::TILE_LAYOUT_ARBITRARY) {
-            final_props.layoutMode = State::TILE_LAYOUT_ARBITRARY;
-            final_props.interleaved = 1;
-            for (int b = 0; b < bank_count; ++b) {
-                if (!bank_converted[static_cast<size_t>(b)]) {
+        if (plan.stats.convertedToArbitrary && final_properties.layoutMode != State::TILE_LAYOUT_ARBITRARY) {
+            final_properties.layoutMode = State::TILE_LAYOUT_ARBITRARY;
+            final_properties.interleaved = 1;
+            for (int bank_index = 0; bank_index < bank_count; ++bank_index) {
+                if (!bank_converted[static_cast<size_t>(bank_index)]) {
                     MaterializeFormulaicBankToArbitrary(
                         state,
-                        b,
-                        original_props,
-                        all_banks[static_cast<size_t>(b)]);
+                        bank_index,
+                        original_properties,
+                        all_banks[static_cast<size_t>(bank_index)]);
                 }
             }
         }
-        if (final_props.layoutMode == State::TILE_LAYOUT_ARBITRARY) {
-            final_props.tileCount = all_banks[static_cast<size_t>(state.activeBankIndex())].tileCount;
+        if (final_properties.layoutMode == State::TILE_LAYOUT_ARBITRARY) {
+            final_properties.tileCount = all_banks[static_cast<size_t>(state.activeBankIndex())].tileCount;
         }
         if (final_kerning.enabled) {
-            int max_after_tiles = (final_props.layoutMode == State::TILE_LAYOUT_ARBITRARY)
-                ? final_props.tileCount
+            int max_after_tiles = (final_properties.layoutMode == State::TILE_LAYOUT_ARBITRARY)
+                ? final_properties.tileCount
                 : state.maxTiles();
-            if (final_props.layoutMode == State::TILE_LAYOUT_ARBITRARY) {
+            if (final_properties.layoutMode == State::TILE_LAYOUT_ARBITRARY) {
                 for (const State::CharsetBank& bank : all_banks) {
                     max_after_tiles = std::max(max_after_tiles, bank.tileCount);
                 }
             }
-            final_kerning.normalize(max_after_tiles, std::max(1, final_props.size.width()) * 8);
+            final_kerning.normalize(max_after_tiles, std::max(1, final_properties.size.width()) * 8);
         }
 
         plan.afterSnapshot.optimizeAllBanks = true;
         plan.afterSnapshot.activeBankIndex = state.activeBankIndex();
         plan.afterSnapshot.banks = std::move(all_banks);
-        plan.afterSnapshot.tileProperties = final_props;
+        plan.afterSnapshot.tileProperties = final_properties;
         plan.afterSnapshot.maps = std::move(running_maps);
         plan.afterSnapshot.fontKerning = std::move(final_kerning);
         plan.afterSnapshot.animationSet = std::move(running_animations);
@@ -2223,16 +2225,16 @@ AssetOptimizationPlan planAssetOptimization(
     // project-global layout mode, so promote the plan to an all-banks snapshot
     // and materialize every inactive Formulaic bank before applying.
     if (bank_count > 1 && state.supportsCharsetBanks() && single.stats.convertedToArbitrary) {
-        const State::TileProperties original_props = state.tileProperties();
+        const State::TileProperties original_properties = state.tileProperties();
         std::vector<State::CharsetBank> all_banks = state.captureAllCharsetBanks();
         all_banks[static_cast<size_t>(active_bank)] = std::move(single.after_bank);
-        for (int b = 0; b < bank_count; ++b) {
-            if (b != active_bank) {
+        for (int bank_index = 0; bank_index < bank_count; ++bank_index) {
+            if (bank_index != active_bank) {
                 MaterializeFormulaicBankToArbitrary(
                     state,
-                    b,
-                    original_props,
-                    all_banks[static_cast<size_t>(b)]);
+                    bank_index,
+                    original_properties,
+                    all_banks[static_cast<size_t>(bank_index)]);
             }
         }
         plan.afterSnapshot.optimizeAllBanks = true;
