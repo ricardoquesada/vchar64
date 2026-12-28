@@ -49,6 +49,7 @@ limitations under the License.
 
 #include "core/animation.h"
 #include "core/asmdialect.h"
+#include "core/binaryio.h"
 #include "core/entitylayer.h"
 #include "core/fontkerning.h"
 #include "core/hardwareprofile.h"
@@ -150,10 +151,11 @@ constexpr size_t kMaxKerningGlyphCount = 65535U;
 //   pair_count * (uint16 LE leftTile, uint16 LE rightTile, int16 LE deltaPx).
 [[nodiscard]] QByteArray BuildFontKerningChunkPayload(
     const State& state,
-    const State::ExportProperties& export_properties)
+    const State::ExportProperties& export_properties,
+    int tile_count_bound)
 {
     vchar64::FontKerningTable normalized = state.fontKerning();
-    normalized.normalize(state.maxTiles(), state.tileProperties().size.width() * 8);
+    normalized.normalize(std::max(1, tile_count_bound), state.tileProperties().size.width() * 8);
 
     const bool kerning_enabled = normalized.enabled && !normalized.glyphs.empty();
     const bool export_checked = (export_properties.features & State::EXPORT_FEATURE_KERNING) != 0U;
@@ -561,6 +563,23 @@ template <typename ElementT>
 [[nodiscard]] QString SanitizeTileNameForComment(const QString& raw_name, bool is_c_comment)
 {
     QString clean = State::sanitizeTileName(raw_name);
+    if (!is_c_comment || clean.isEmpty()) {
+        return clean;
+    }
+    while (clean.contains(QStringLiteral("*/")) || clean.contains(QStringLiteral("/*"))) {
+        clean.replace(QStringLiteral("*/"), QStringLiteral("_"));
+        clean.replace(QStringLiteral("/*"), QStringLiteral("_"));
+    }
+    return clean;
+}
+
+// Sanitizes a charset bank name for single-line 6502 ASM or ISO C block
+// comments. Strips non-printable ASCII (including newlines) and neutralizes
+// C comment delimiters ("/*" and "*/") so bank names can never break out of
+// generated comments.
+[[nodiscard]] QString SanitizeBankNameForComment(const QString& raw_name, bool is_c_comment)
+{
+    QString clean = vchar64::SanitizePrintableAsciiName(raw_name, State::kMaxBankNameLength);
     if (!is_c_comment || clean.isEmpty()) {
         return clean;
     }
@@ -992,14 +1011,12 @@ template <typename ElementT>
     return payload;
 }
 
-// Appends a 5-byte-per-room (BG, MC1, MC2, FG, BG3) palette table to an
-// already-written room-sliced ASM or C map export file when `map_index` has
-// per-room color overrides. Returns an error if the target file cannot be
-// reopened for appending.
-[[nodiscard]] vchar64::Result<void> AppendRoomColorsTableIfNeeded(
+// Formats a 5-byte-per-room (BG, MC1, MC2, FG, BG3) palette table for a
+// room-sliced ASM or C map export file when `map_index` has per-room color
+// overrides. Returns an empty string when no table is needed.
+[[nodiscard]] QString BuildRoomColorsTableText(
     const State& state,
     State::ExportFormat format,
-    const QString& target_filename,
     const QString& base_label,
     int map_index,
     vchar64::AsmDialect dialect)
@@ -1007,22 +1024,16 @@ template <typename ElementT>
     if ((format != State::EXPORT_FORMAT_ASM && format != State::EXPORT_FORMAT_C)
         || !state.roomGrid().enabled
         || !state.hasRoomColorOverrides(map_index)) {
-        return vchar64::Result<void>::ok();
+        return { };
     }
 
     const int room_count = state.roomCountForMap(map_index);
     if (room_count <= 0) {
-        return vchar64::Result<void>::ok();
+        return { };
     }
 
-    QFile file(target_filename);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text)) {
-        return vchar64::Result<void>::err(
-            vchar64::ErrorCode::FileOpenFailed,
-            target_filename);
-    }
-
-    QTextStream out(&file);
+    QString text;
+    QTextStream out(&text);
     const QString table_label = base_label + QStringLiteral("_room_colors");
     if (format == State::EXPORT_FORMAT_ASM) {
         const vchar64::AsmDialectSpec& spec = vchar64::GetAsmDialectSpec(dialect);
@@ -1056,22 +1067,35 @@ template <typename ElementT>
         }
         out << "};\n";
     }
-    return vchar64::Result<void>::ok();
+    return text;
+}
+
+// Inserts `suffix` immediately before the final file extension of `path`
+// (preserving multi-dot stems and root `/` paths), or appends it when `path`
+// has no extension.
+[[nodiscard]] QString AppendSuffixBeforeExtension(const QString& path, const QString& suffix)
+{
+    const QFileInfo info(path);
+    const QString ext = info.suffix();
+    if (ext.isEmpty()) {
+        return path + suffix;
+    }
+    const QString dir = info.path();
+    const QString file_name = info.completeBaseName() + suffix + QLatin1Char('.') + ext;
+    if (dir.isEmpty() || dir == QStringLiteral(".")) {
+        return file_name;
+    }
+    if (dir.endsWith(QLatin1Char('/'))) {
+        return dir + file_name;
+    }
+    return dir + QLatin1Char('/') + file_name;
 }
 
 // Inserts `_b<bank_index>` immediately before the file extension of `path`
 // (or appends it when `path` has no extension).
 [[nodiscard]] QString AppendBankSuffixToPath(const QString& path, int bank_index)
 {
-    const QFileInfo info(path);
-    const QString suffix = QStringLiteral("_b%1").arg(bank_index);
-    const QString ext = info.completeSuffix();
-    if (ext.isEmpty()) {
-        return path + suffix;
-    }
-    const QString dir = info.path();
-    const QString file_name = info.baseName() + suffix + QLatin1Char('.') + ext;
-    return (dir.isEmpty() || dir == QStringLiteral(".")) ? file_name : (dir + QLatin1Char('/') + file_name);
+    return AppendSuffixBeforeExtension(path, QStringLiteral("_b%1").arg(bank_index));
 }
 
 // Builds and returns the v6 "BNKS" multi-bank Charset/Tileset chunk payload.
@@ -1248,13 +1272,12 @@ template <typename ElementT>
     return payload;
 }
 
-// Appends a 1-byte-per-room bank index table (`<label>_room_banks`) to a
+// Formats a 1-byte-per-room bank index table (`<label>_room_banks`) for a
 // room-sliced ASM or C map export file when `map_index` has room bank overrides
-// or the project uses multiple banks.
-[[nodiscard]] vchar64::Result<void> AppendRoomBanksTableIfNeeded(
+// or the project uses multiple banks. Returns an empty string when not needed.
+[[nodiscard]] QString BuildRoomBanksTableText(
     const State& state,
     State::ExportFormat format,
-    const QString& target_filename,
     const QString& base_label,
     int map_index,
     vchar64::AsmDialect dialect)
@@ -1262,17 +1285,14 @@ template <typename ElementT>
     if ((format != State::EXPORT_FORMAT_ASM && format != State::EXPORT_FORMAT_C)
         || !state.roomGrid().enabled
         || (!state.hasRoomBankOverrides(map_index) && state.bankCount() <= 1)) {
-        return vchar64::Result<void>::ok();
+        return { };
     }
     const int room_count = state.roomCountForMap(map_index);
     if (room_count <= 0) {
-        return vchar64::Result<void>::ok();
+        return { };
     }
-    QFile file(target_filename);
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text)) {
-        return vchar64::Result<void>::err(vchar64::ErrorCode::FileOpenFailed, target_filename);
-    }
-    QTextStream out(&file);
+    QString text;
+    QTextStream out(&text);
     const QString table_label = base_label + QStringLiteral("_room_banks");
     if (format == State::EXPORT_FORMAT_ASM) {
         const vchar64::AsmDialectSpec& spec = vchar64::GetAsmDialectSpec(dialect);
@@ -1281,20 +1301,83 @@ template <typename ElementT>
         out << vchar64::FormatAsmLabel(dialect, table_label) << "\n";
         for (int room_index = 0; room_index < room_count; ++room_index) {
             const int bank = state.effectiveBankForRoom(room_index, map_index);
+            const QString safe_bank_name = SanitizeBankNameForComment(state.bankName(bank), false);
             out << "    " << spec.byteDirective << "$"
                 << QStringLiteral("%1").arg(bank, 2, 16, QLatin1Char('0'))
-                << " " << spec.commentPrefix << "R" << room_index << " (" << state.bankName(bank) << ")\n";
+                << " " << spec.commentPrefix << "R" << room_index << " (" << safe_bank_name << ")\n";
         }
     } else {
         out << "\n/* Per-room Charset/Tileset bank indices: 1 byte per room */\n";
         out << "const unsigned char " << table_label << "[" << room_count << "] = {\n";
         for (int room_index = 0; room_index < room_count; ++room_index) {
             const int bank = state.effectiveBankForRoom(room_index, map_index);
+            const QString safe_bank_name = SanitizeBankNameForComment(state.bankName(bank), true);
             out << "    0x" << QStringLiteral("%1").arg(bank, 2, 16, QLatin1Char('0'))
                 << ((room_index + 1 < room_count) ? "," : "")
-                << " /* R" << room_index << " (" << state.bankName(bank) << ") */\n";
+                << " /* R" << room_index << " (" << safe_bank_name << ") */\n";
         }
         out << "};\n";
+    }
+    return text;
+}
+
+// Atomically appends room color and/or room bank metadata tables (using pure LF
+// line endings) to an already-written room-sliced ASM or C map export file via
+// `QSaveFile`. Returns an error on read, write, flush, or commit failure.
+[[nodiscard]] vchar64::Result<void> AppendRoomMetadataTablesIfNeeded(
+    const State& state,
+    State::ExportFormat format,
+    const QString& target_filename,
+    const QString& base_label,
+    int map_index,
+    vchar64::AsmDialect dialect)
+{
+    const QString combined_tables = BuildRoomColorsTableText(state, format, base_label, map_index, dialect)
+        + BuildRoomBanksTableText(state, format, base_label, map_index, dialect);
+    if (combined_tables.isEmpty()) {
+        return vchar64::Result<void>::ok();
+    }
+
+    QFile existing_file(target_filename);
+    if (!existing_file.open(QIODevice::ReadOnly)) {
+        return vchar64::Result<void>::err(
+            vchar64::ErrorCode::FileOpenFailed,
+            QStringLiteral("Failed to open '%1' for room metadata append: %2")
+                .arg(target_filename, existing_file.errorString()));
+    }
+    const QByteArray existing_bytes = existing_file.readAll();
+    if (existing_file.error() != QFileDevice::NoError) {
+        return vchar64::Result<void>::err(
+            vchar64::ErrorCode::FileReadFailed,
+            QStringLiteral("Failed to read '%1' for room metadata append: %2")
+                .arg(target_filename, existing_file.errorString()));
+    }
+    existing_file.close();
+
+    const QByteArray suffix_bytes = combined_tables.toUtf8();
+    QSaveFile save_file(target_filename);
+    if (!save_file.open(QIODevice::WriteOnly)) {
+        return vchar64::Result<void>::err(
+            vchar64::ErrorCode::FileOpenFailed,
+            QStringLiteral("Failed to open '%1' for atomic room metadata write: %2")
+                .arg(target_filename, save_file.errorString()));
+    }
+    const bool write_ok = (save_file.write(existing_bytes) == existing_bytes.size())
+        && (save_file.write(suffix_bytes) == suffix_bytes.size())
+        && save_file.flush();
+    if (!write_ok) {
+        const QString error_message = save_file.errorString();
+        save_file.cancelWriting();
+        return vchar64::Result<void>::err(
+            vchar64::ErrorCode::FileWriteFailed,
+            QStringLiteral("Failed while writing room metadata to '%1': %2")
+                .arg(target_filename, error_message));
+    }
+    if (!save_file.commit()) {
+        return vchar64::Result<void>::err(
+            vchar64::ErrorCode::FileCommitFailed,
+            QStringLiteral("Failed to commit room metadata to '%1': %2")
+                .arg(target_filename, save_file.errorString()));
     }
     return vchar64::Result<void>::ok();
 }
@@ -1791,17 +1874,7 @@ template <typename BufferT>
         if (!status.isOk() || !emit_room_colors) {
             return status;
         }
-        const vchar64::Result<void> room_colors_status = AppendRoomColorsTableIfNeeded(
-            state,
-            format,
-            target_file,
-            label,
-            state.getMapIndex(),
-            properties.asmDialect);
-        if (!room_colors_status.isOk()) {
-            return room_colors_status;
-        }
-        return AppendRoomBanksTableIfNeeded(
+        return AppendRoomMetadataTablesIfNeeded(
             state,
             format,
             target_file,
@@ -1823,25 +1896,15 @@ template <typename BufferT>
             return status;
         }
         if (emit_room_colors) {
-            const vchar64::Result<void> room_colors_status = AppendRoomColorsTableIfNeeded(
+            const vchar64::Result<void> room_meta_status = AppendRoomMetadataTablesIfNeeded(
                 state,
                 format,
                 target_file,
                 label,
                 map_index,
                 properties.asmDialect);
-            if (!room_colors_status.isOk()) {
-                return room_colors_status;
-            }
-            const vchar64::Result<void> room_banks_status = AppendRoomBanksTableIfNeeded(
-                state,
-                format,
-                target_file,
-                label,
-                map_index,
-                properties.asmDialect);
-            if (!room_banks_status.isOk()) {
-                return room_banks_status;
+            if (!room_meta_status.isOk()) {
+                return room_meta_status;
             }
         }
     }
@@ -1919,13 +1982,7 @@ template <typename BufferT>
                 map_banks.push_back(static_cast<uint8_t>(state.mapBankIndex(i)));
             }
             const QString base_map_path = State::filenameFixSuffix(filename, State::EXPORT_FEATURE_MAP);
-            const QFileInfo info(base_map_path);
-            const QString ext = info.completeSuffix();
-            const QString dir = info.path();
-            const QString mb_file = ext.isEmpty()
-                ? (base_map_path + QStringLiteral("_banks"))
-                : (((dir.isEmpty() || dir == QStringLiteral(".")) ? QString() : (dir + QLatin1Char('/')))
-                      + info.baseName() + QStringLiteral("_banks.") + ext);
+            const QString mb_file = AppendSuffixBeforeExtension(base_map_path, QStringLiteral("_banks"));
             const vchar64::Result<void> mb_status = WriteSection8(
                 format,
                 mb_file,
@@ -2170,62 +2227,86 @@ template <typename BufferT>
     }
 
     if ((properties.features & State::EXPORT_FEATURE_CHAR_MATERIALS) != 0U) {
-        const size_t char_count = static_cast<size_t>(state.activeCharCount());
-        std::vector<uint8_t> materials_bytes(char_count, 0U);
-        for (size_t i = 0U; i < char_count; ++i) {
-            materials_bytes[i] = static_cast<uint8_t>(
-                state.getCharMaterial(static_cast<int>(i)) & State::kMaxCharMaterial);
-        }
-        const QString materials_filename = State::filenameFixSuffix(
+        const QString base_materials_path = State::filenameFixSuffix(
             filename,
             State::EXPORT_FEATURE_CHAR_MATERIALS);
-        vchar64::Result<void> status = vchar64::Result<void>::ok();
-        if (format == State::EXPORT_FORMAT_ASM && state.materialPalette().hasAnyNamedMaterial()) {
-            status = ToVoidResult(StateExport::saveMaterialsAsm(
-                materials_filename,
-                materials_bytes.data(),
-                materials_bytes.size(),
-                state.materialPalette(),
-                QStringLiteral("materials"),
-                properties.asmDialect));
-        } else if (format == State::EXPORT_FORMAT_C && state.materialPalette().hasAnyNamedMaterial()) {
-            status = ToVoidResult(StateExport::saveMaterialsC(
-                materials_filename,
-                materials_bytes.data(),
-                materials_bytes.size(),
-                state.materialPalette(),
-                QStringLiteral("materials")));
-        } else {
-            status = WriteSection8(
-                format,
-                materials_filename,
-                materials_bytes.data(),
-                materials_bytes.size(),
-                QStringLiteral("materials"),
-                properties.addresses[6],
-                properties.asmDialect);
-        }
-        if (!status.isOk()) {
-            return status;
+        const size_t char_count = static_cast<size_t>(state.activeCharCount());
+        const bool has_named_materials = state.materialPalette().hasAnyNamedMaterial();
+        for (int b = 0; b < bank_count; ++b) {
+            std::vector<uint8_t> materials_bytes(char_count, 0U);
+            for (size_t i = 0U; i < char_count; ++i) {
+                materials_bytes[i] = static_cast<uint8_t>(
+                    state.getCharMaterialInBank(b, static_cast<int>(i)) & State::kMaxCharMaterial);
+            }
+            const QString materials_filename = multi_bank
+                ? AppendBankSuffixToPath(base_materials_path, b)
+                : base_materials_path;
+            const QString materials_label = multi_bank
+                ? QStringLiteral("materials_b%1").arg(b)
+                : QStringLiteral("materials");
+            // In single-file ASM/C bundles, emit `MAT_*` constant definitions only
+            // for Bank 0 so subsequent banks never emit duplicate macro/symbol
+            // redefinitions.
+            const bool emit_material_constants = has_named_materials && (!bundling_active || b == 0);
+            vchar64::Result<void> status = vchar64::Result<void>::ok();
+            if (format == State::EXPORT_FORMAT_ASM && emit_material_constants) {
+                status = ToVoidResult(StateExport::saveMaterialsAsm(
+                    materials_filename,
+                    materials_bytes.data(),
+                    materials_bytes.size(),
+                    state.materialPalette(),
+                    materials_label,
+                    properties.asmDialect));
+            } else if (format == State::EXPORT_FORMAT_C && emit_material_constants) {
+                status = ToVoidResult(StateExport::saveMaterialsC(
+                    materials_filename,
+                    materials_bytes.data(),
+                    materials_bytes.size(),
+                    state.materialPalette(),
+                    materials_label));
+            } else {
+                status = WriteSection8(
+                    format,
+                    materials_filename,
+                    materials_bytes.data(),
+                    materials_bytes.size(),
+                    materials_label,
+                    properties.addresses[6],
+                    properties.asmDialect);
+            }
+            if (!status.isOk()) {
+                return status;
+            }
         }
     }
 
     if ((properties.features & State::EXPORT_FEATURE_TILE_TAGS) != 0U) {
-        const size_t tile_count = static_cast<size_t>(state.maxTiles());
-        std::vector<uint8_t> tags_bytes(tile_count, 0U);
-        for (size_t i = 0U; i < tile_count; ++i) {
-            tags_bytes[i] = state.getTileTag(static_cast<int>(i));
-        }
-        const vchar64::Result<void> status = WriteSection8(
-            format,
-            State::filenameFixSuffix(filename, State::EXPORT_FEATURE_TILE_TAGS),
-            tags_bytes.data(),
-            tags_bytes.size(),
-            QStringLiteral("tile_tags"),
-            properties.addresses[7],
-            properties.asmDialect);
-        if (!status.isOk()) {
-            return status;
+        const QString base_tags_path = State::filenameFixSuffix(
+            filename,
+            State::EXPORT_FEATURE_TILE_TAGS);
+        for (int b = 0; b < bank_count; ++b) {
+            const size_t tile_count = static_cast<size_t>(state.maxTilesForBank(b));
+            std::vector<uint8_t> tags_bytes(tile_count, 0U);
+            for (size_t i = 0U; i < tile_count; ++i) {
+                tags_bytes[i] = state.getTileTagInBank(b, static_cast<int>(i));
+            }
+            const QString tags_filename = multi_bank
+                ? AppendBankSuffixToPath(base_tags_path, b)
+                : base_tags_path;
+            const QString tags_label = multi_bank
+                ? QStringLiteral("tile_tags_b%1").arg(b)
+                : QStringLiteral("tile_tags");
+            const vchar64::Result<void> status = WriteSection8(
+                format,
+                tags_filename,
+                tags_bytes.data(),
+                tags_bytes.size(),
+                tags_label,
+                properties.addresses[7],
+                properties.asmDialect);
+            if (!status.isOk()) {
+                return status;
+            }
         }
     }
 
@@ -2726,7 +2807,10 @@ vchar64::Result<qint64> StateExport::saveVChar64(
         metadata_bytes += 8ULL + static_cast<uint64_t>(map_names_payload.size());
     }
     if (write_ok && has_kerning_chunk) {
-        const QByteArray kerning_payload = BuildFontKerningChunkPayload(state, export_properties);
+        const QByteArray kerning_payload = BuildFontKerningChunkPayload(
+            state,
+            export_properties,
+            max_tiles_across_banks);
         write_ok = WriteMetadataChunk(save_file, "KERN", kerning_payload, &metadata_chunk_oversized);
         metadata_bytes += 8ULL + static_cast<uint64_t>(kerning_payload.size());
     }

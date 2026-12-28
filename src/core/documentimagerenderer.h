@@ -85,7 +85,8 @@ public:
         bool transparentBackground = false,
         int forcedForegroundColor = -1,
         int forcedScreenColor = -1,
-        int roomIndex = -1);
+        int roomIndex = -1,
+        int bankIndex = -1);
 
     // Rasterizes a caller-supplied 8-byte glyph (`glyphBytes`, such as an
     // evaluated pixel-cycled animation frame) into `target` at `(destX, destY)`
@@ -105,7 +106,8 @@ public:
         int charIndex,
         int tileIndex = -1,
         int mapIndex = -1,
-        const QPoint& mapCoord = QPoint(-1, -1));
+        const QPoint& mapCoord = QPoint(-1, -1),
+        int bankIndex = -1);
 
     // Rasterizes all `tileWidth x tileHeight` sub-characters of `tileIndex`
     // into `image` starting at pixel coordinates `(destPixelX, destPixelY)`.

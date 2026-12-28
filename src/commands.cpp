@@ -1275,7 +1275,8 @@ void SetCharacterModeCommand::undo()
                 _oldMapBankIndices,
                 _oldRoomBankOverrides,
                 &_oldTerrainSets,
-                &_oldAnimationSet);
+                &_oldAnimationSet,
+                &_oldFontKerning);
         }
         return;
     }
@@ -1537,7 +1538,8 @@ PaintMapCommand::PaintMapCommand(
     : QUndoCommand(parent)
     , _state(state)
     , _mapIndex(state->getMapIndex())
-    , _tileIdx(static_cast<uint16_t>(std::clamp(tile_index, 0, state->maxTiles() - 1)))
+    , _tileIdx(static_cast<uint16_t>(
+          std::clamp(tile_index, 0, std::max(0, state->maxTilesForCell(position) - 1))))
     , _mergeable(mergeable)
     , _mapSize(state->getMapSize())
 {
@@ -1686,7 +1688,8 @@ FillMapRectCommand::FillMapRectCommand(
     , _state(state)
     , _mapIndex(state->getMapIndex())
     , _region(region.normalized())
-    , _tileIdx(static_cast<uint16_t>(std::clamp(tile_index, 0, state->maxTiles() - 1)))
+    , _tileIdx(static_cast<uint16_t>(
+          std::clamp(tile_index, 0, std::max(0, state->maxTilesAcrossBanks() - 1))))
 {
     setText(QObject::tr("Clear Map Region"));
 }
@@ -1730,7 +1733,8 @@ FillMapRectIncrementalCommand::FillMapRectIncrementalCommand(
     , _state(state)
     , _mapIndex(state->getMapIndex())
     , _region(region.normalized())
-    , _startTileIdx(static_cast<uint16_t>(std::clamp(start_tile_index, 0, state->maxTiles() - 1)))
+    , _startTileIdx(static_cast<uint16_t>(
+          std::clamp(start_tile_index, 0, std::max(0, state->maxTilesAcrossBanks() - 1))))
 {
     setText(QObject::tr("Incremental Fill Map Region"));
 }
@@ -2066,7 +2070,9 @@ AddMapCommand::AddMapCommand(
     const QString& initial_map_name,
     std::optional<State::MapColorOverride> initial_color_override,
     std::optional<vchar64::MapEntityLayer> initial_entity_layer,
-    std::optional<State::RoomColorMap> initial_room_color_overrides)
+    std::optional<State::RoomColorMap> initial_room_color_overrides,
+    int initial_map_bank_index,
+    std::optional<State::RoomBankMap> initial_room_bank_overrides)
     : QUndoCommand(parent)
     , _state(state)
     , _insertIndex(insert_index)
@@ -2078,6 +2084,8 @@ AddMapCommand::AddMapCommand(
     , _initialColorOverride(std::move(initial_color_override))
     , _initialEntityLayer(std::move(initial_entity_layer))
     , _initialRoomColorOverrides(std::move(initial_room_color_overrides))
+    , _initialMapBankIndex(initial_map_bank_index)
+    , _initialRoomBankOverrides(std::move(initial_room_bank_overrides))
     , _isDuplicate(true)
 {
     setText(text);
@@ -2127,7 +2135,9 @@ void AddMapCommand::redo()
         _initialMapSize,
         _initialColorOverride.has_value() ? &(*_initialColorOverride) : nullptr,
         _initialEntityLayer.has_value() ? &(*_initialEntityLayer) : nullptr,
-        _initialRoomColorOverrides.has_value() ? &(*_initialRoomColorOverrides) : nullptr);
+        _initialRoomColorOverrides.has_value() ? &(*_initialRoomColorOverrides) : nullptr,
+        _initialMapBankIndex,
+        _initialRoomBankOverrides.has_value() ? &(*_initialRoomBankOverrides) : nullptr);
 }
 
 DeleteMapCommand::DeleteMapCommand(State* state, QUndoCommand* parent)
@@ -2251,10 +2261,18 @@ void OptimizeAssetsCommand::redo()
     // Lazily snapshot `_before` on first execution, then replay immutable `_after`
     // deterministically on initial push and every subsequent `redo()`.
     if (!_captured) {
-        _before.optimizeAllBanks = _after.optimizeAllBanks;
+        const State::TileProperties current_props = _state->tileProperties();
+        const bool multi_bank_layout_change = !_after.optimizeAllBanks
+            && _state->supportsCharsetBanks()
+            && _state->bankCount() > 1
+            && (_after.tileProperties.layoutMode != current_props.layoutMode
+                || _after.tileProperties.size != current_props.size
+                || _after.tileProperties.interleaved != current_props.interleaved);
+        const bool capture_all_banks = _after.optimizeAllBanks || multi_bank_layout_change;
+        _before.optimizeAllBanks = capture_all_banks;
         _before.targetBankIndex = _after.targetBankIndex;
         _before.activeBankIndex = _state->activeBankIndex();
-        if (_after.optimizeAllBanks) {
+        if (capture_all_banks) {
             _before.banks = _state->captureAllCharsetBanks();
         } else {
             EnsureActiveBank(_state, _after.targetBankIndex);
@@ -2573,9 +2591,9 @@ void SwapCharsCommand::redo()
     EnsureActiveBank(_state, _bankIndex);
     if (!_captured) {
         const State::TileProperties tile_properties = _state->getTileProperties();
-        const bool modifies_maps = !_state->isArbitraryTileLayout()
-            && tile_properties.size == QSize(1, 1)
-            && tile_properties.interleaved == 1;
+        const bool modifies_maps = (tile_properties.size == QSize(1, 1))
+            && ((tile_properties.layoutMode == State::TILE_LAYOUT_FORMULA && tile_properties.interleaved == 1)
+                || tile_properties.layoutMode == State::TILE_LAYOUT_FORMULA_SHEET);
         _before = _state->_captureFullAssetSnapshot(modifies_maps);
         _captured = true;
     }
@@ -2637,9 +2655,9 @@ void ModifyCharSlotCommand::redo()
     EnsureActiveBank(_state, _bankIndex);
     if (!_captured) {
         const State::TileProperties tile_properties = _state->getTileProperties();
-        const bool modifies_maps = !_state->isArbitraryTileLayout()
-            && tile_properties.size == QSize(1, 1)
-            && tile_properties.interleaved == 1;
+        const bool modifies_maps = (tile_properties.size == QSize(1, 1))
+            && ((tile_properties.layoutMode == State::TILE_LAYOUT_FORMULA && tile_properties.interleaved == 1)
+                || tile_properties.layoutMode == State::TILE_LAYOUT_FORMULA_SHEET);
         _before = _state->_captureFullAssetSnapshot(modifies_maps);
         _captured = true;
     }

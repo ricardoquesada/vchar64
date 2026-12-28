@@ -14,8 +14,9 @@ import sys
 _MAGIC_HEADER = b'VChar'
 _PROJECT_VERSION = 3
 _DEFAULT_COLORS = (9, 0, 15, 13)
-_VIC_MODE_MULTICOLOR = 3
-_DEFAULT_CHAR_COUNT = 256
+_VIC_MODE_MULTICOLOR = 1
+_MAX_CHAR_COUNT = 256
+_CHAR_BYTES = 8
 _DEFAULT_TILE_WIDTH = 1
 _DEFAULT_TILE_HEIGHT = 1
 _CHAR_INTERLEAVED = 1
@@ -27,7 +28,8 @@ _DEFAULT_EXPORT_FEATURES = 0
 _EXPORT_FORMAT_RAW = 0
 _RESERVED_HEADER_BYTES = 3
 _COLOR_TABLE_BYTES = 256
-_MAX_UINT16 = 0xFFFF
+_MIN_MAP_DIM = 1
+_MAX_MAP_DIM = 4096
 
 
 def generate_project(
@@ -40,24 +42,47 @@ def generate_project(
   """Writes a v3 VChar64 project file from raw charset and map binaries.
 
   Args:
-    charset_path: Path to the raw charset binary file.
-    map_path: Path to the raw map binary file.
-    map_width: Map width in tiles (0..65535).
-    map_height: Map height in tiles (0..65535).
+    charset_path: Path to the raw charset binary file (non-empty multiple of 8
+      bytes, up to 2,048 bytes).
+    map_path: Path to the raw map binary file (exact size `map_width *
+      map_height`).
+    map_width: Map width in tiles (1..4096).
+    map_height: Map height in tiles (1..4096).
     output_path: Destination `.vchar64proj` file path.
 
   Raises:
-    ValueError: If `map_width` or `map_height` is outside `0..65535`.
+    ValueError: If dimensions or binary payload sizes are out of range.
   """
-  if not 0 <= map_width <= _MAX_UINT16:
-    raise ValueError(f'map_width must be in 0..{_MAX_UINT16}, got {map_width}')
-  if not 0 <= map_height <= _MAX_UINT16:
+  if not _MIN_MAP_DIM <= map_width <= _MAX_MAP_DIM:
     raise ValueError(
-        f'map_height must be in 0..{_MAX_UINT16}, got {map_height}'
+        f'map_width must be in {_MIN_MAP_DIM}..{_MAX_MAP_DIM}, got {map_width}'
+    )
+  if not _MIN_MAP_DIM <= map_height <= _MAX_MAP_DIM:
+    raise ValueError(
+        f'map_height must be in {_MIN_MAP_DIM}..{_MAX_MAP_DIM}, got'
+        f' {map_height}'
     )
 
   charset_bytes = charset_path.read_bytes()
+  max_charset_bytes = _MAX_CHAR_COUNT * _CHAR_BYTES
+  if (
+      not charset_bytes
+      or len(charset_bytes) % _CHAR_BYTES != 0
+      or len(charset_bytes) > max_charset_bytes
+  ):
+    raise ValueError(
+        f'charset size must be a non-empty multiple of {_CHAR_BYTES} up to'
+        f' {max_charset_bytes} bytes, got {len(charset_bytes)}'
+    )
+  num_chars = len(charset_bytes) // _CHAR_BYTES
+
   map_bytes = map_path.read_bytes()
+  expected_map_bytes = map_width * map_height
+  if len(map_bytes) != expected_map_bytes:
+    raise ValueError(
+        f'map size must be {expected_map_bytes} bytes for'
+        f' {map_width}x{map_height}, got {len(map_bytes)}'
+    )
 
   header = struct.pack(
       '<5sB4BBHBBBBHHHHHBB',
@@ -65,7 +90,7 @@ def generate_project(
       _PROJECT_VERSION,
       *_DEFAULT_COLORS,
       _VIC_MODE_MULTICOLOR,
-      _DEFAULT_CHAR_COUNT,
+      num_chars,
       _DEFAULT_TILE_WIDTH,
       _DEFAULT_TILE_HEIGHT,
       _CHAR_INTERLEAVED,

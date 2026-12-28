@@ -53,11 +53,13 @@ public:
     TileAtlasCache(const TileAtlasCache&) = delete;
     TileAtlasCache& operator=(const TileAtlasCache&) = delete;
 
-    // Returns true when the contiguous tile sheet fits within `kMaxAtlasPixels`
-    // (or `kMaxColorLayerPixels` when `forColorLayer` is true).
+    // Returns true when the contiguous tile sheet for `bankIndex` (or the active
+    // bank when `bankIndex < 0`) fits within `kMaxAtlasPixels` (or
+    // `kMaxColorLayerPixels` when `forColorLayer` is true).
     [[nodiscard]] static bool canCacheAtlas(
         const State& state,
-        bool forColorLayer = false) noexcept;
+        bool forColorLayer = false,
+        int bankIndex = -1) noexcept;
 
     // Marks a single tile slot (`0..kMaxTiles - 1`) for re-rasterization on the
     // next `sync()`.

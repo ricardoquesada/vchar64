@@ -134,6 +134,9 @@ private slots:
     void testCollidingMaterialAndEntityMacrosAndEmptyMaterialsC();
     void testRoomSlicedExportEmitsRoomColorsTable();
     void testMultiBankExportRawAsmCPngAndRoomBanksTable();
+    void testWave1RoomBanksCommentSanitization();
+    void testWave2MultiBankCharMaterialsAndTileTagsExport();
+    void testWave3RoomTableAtomicityLfAndMultiDotBankPaths();
 };
 
 void TestStateExport::initTestCase()
@@ -3017,6 +3020,196 @@ void TestStateExport::testMultiBankExportRawAsmCPngAndRoomBanksTable()
     QVERIFY(QFileInfo::exists(temp_dir.filePath(QStringLiteral("world-charset_b0.png"))));
     QVERIFY(QFileInfo::exists(temp_dir.filePath(QStringLiteral("world-charset_b1.png"))));
     QVERIFY(QFileInfo::exists(temp_dir.filePath(QStringLiteral("world-map.png"))));
+}
+
+void TestStateExport::testWave1RoomBanksCommentSanitization()
+{
+    QTemporaryDir temp_dir;
+    QVERIFY(temp_dir.isValid());
+
+    State state;
+    state.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
+    state.setMapSize(QSize(4, 2));
+    state.setTileProperties(State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 4 });
+
+    State::RoomGridConfig grid;
+    grid.enabled = true;
+    grid.roomSize = QSize(2, 2);
+    state.setRoomGridDirect(grid);
+
+    // Crafted bank name attempting both ASM newline injection and C comment breakout.
+    const QString hostile_name = QStringLiteral("A*/\nint pwned=1;/*");
+    const int bank1 = state.addCharsetBank(hostile_name, 0, nullptr, 0, 1);
+    QCOMPARE(bank1, 1);
+
+    State::ExportProperties props = state.exportProperties();
+    props.features = static_cast<uint8_t>(State::EXPORT_FEATURE_MAP);
+    props.mapExportOrder = vchar64::MapExportOrder::kRoomSliced;
+    props.asmDialect = vchar64::AsmDialect::k64tass;
+
+    // ASM export must not emit any injected lines inside `_room_banks`.
+    const QString asm_base = temp_dir.filePath(QStringLiteral("hostile.asm"));
+    QVERIFY(StateExport::exportProjectAssets(state, asm_base, props, State::EXPORT_FORMAT_ASM).isOk());
+    const QString asm_map = QString::fromUtf8(ReadWholeFile(temp_dir.filePath(QStringLiteral("hostile-map.asm"))));
+    const qsizetype asm_rb_pos = asm_map.indexOf(QStringLiteral("_room_banks"));
+    QVERIFY(asm_rb_pos >= 0);
+    const QStringList asm_rb_lines = asm_map.mid(asm_rb_pos).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+    // Header label + exactly 2 room rows (R0 and R1); no extra injected lines.
+    QCOMPARE(asm_rb_lines.size(), 3);
+    QVERIFY(asm_rb_lines[1].trimmed().startsWith(QStringLiteral(".byte $00")));
+    QVERIFY(asm_rb_lines[2].trimmed().startsWith(QStringLiteral(".byte $01")));
+
+    // C export must strip newlines and `*/` / `/*` delimiters so the generated
+    // file cannot break out of comments and compiles cleanly under strict C17.
+    const QString c_base = temp_dir.filePath(QStringLiteral("hostile.c"));
+    QVERIFY(StateExport::exportProjectAssets(state, c_base, props, State::EXPORT_FORMAT_C).isOk());
+    const QString c_map_path = temp_dir.filePath(QStringLiteral("hostile-map.c"));
+    const QString c_map = QString::fromUtf8(ReadWholeFile(c_map_path));
+    const qsizetype c_rb_pos = c_map.indexOf(QStringLiteral("_room_banks"));
+    QVERIFY(c_rb_pos >= 0);
+    const QString c_rb_section = c_map.mid(c_rb_pos);
+    QVERIFY(!c_rb_section.contains(QStringLiteral("*/int")));
+    QVERIFY(!c_rb_section.contains(QStringLiteral("*/\nint")));
+    VerifyC17SyntaxWithHostCompiler(FindC17Compiler(), c_map_path);
+}
+
+void TestStateExport::testWave2MultiBankCharMaterialsAndTileTagsExport()
+{
+    QTemporaryDir temp_dir;
+    QVERIFY(temp_dir.isValid());
+
+    State state;
+    state.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
+    state.setTileProperties(State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 8 });
+    vchar64::MaterialPalette palette = vchar64::MaterialPalette::makeDefault();
+    state.setMaterialPaletteDirect(palette);
+    state.setCharMaterial(0, 3U);
+    state.setTileTag(5, 0x11U);
+
+    const int bank1 = state.addCharsetBank(QStringLiteral("Underground"), -1, nullptr, -1, -1);
+    QCOMPARE(bank1, 1);
+    state.setTileProperties(State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 16 });
+    state.setCharMaterial(0, 9U);
+    state.setTileTag(12, 0x22U);
+
+    // Keep Bank 0 active to verify inactive Bank 1 is NOT dropped during export.
+    state.setActiveBankIndex(0);
+    QCOMPARE(state.getCharMaterialInBank(0, 0), uint8_t { 3U });
+    QCOMPARE(state.getCharMaterialInBank(1, 0), uint8_t { 9U });
+    QCOMPARE(state.getTileTagInBank(0, 5), uint8_t { 0x11U });
+    QCOMPARE(state.getTileTagInBank(1, 12), uint8_t { 0x22U });
+
+    State::ExportProperties props = state.exportProperties();
+    props.features = static_cast<uint16_t>(
+        State::EXPORT_FEATURE_CHAR_MATERIALS | State::EXPORT_FEATURE_TILE_TAGS);
+    props.asmDialect = vchar64::AsmDialect::k64tass;
+
+    // 1. Unbundled RAW writes per-bank `_b0` and `_b1` files with bank-exact sizes and bytes.
+    const QString raw_base = temp_dir.filePath(QStringLiteral("meta.raw"));
+    QVERIFY(StateExport::exportProjectAssets(state, raw_base, props, State::EXPORT_FORMAT_RAW).isOk());
+    const QByteArray mat_b0 = ReadWholeFile(temp_dir.filePath(QStringLiteral("meta-materials_b0.raw")));
+    const QByteArray mat_b1 = ReadWholeFile(temp_dir.filePath(QStringLiteral("meta-materials_b1.raw")));
+    QCOMPARE(mat_b0.size(), 256);
+    QCOMPARE(mat_b1.size(), 256);
+    QCOMPARE(static_cast<uint8_t>(mat_b0[0]), uint8_t { 3U });
+    QCOMPARE(static_cast<uint8_t>(mat_b1[0]), uint8_t { 9U });
+
+    const QByteArray tags_b0 = ReadWholeFile(temp_dir.filePath(QStringLiteral("meta-tile-tags_b0.raw")));
+    const QByteArray tags_b1 = ReadWholeFile(temp_dir.filePath(QStringLiteral("meta-tile-tags_b1.raw")));
+    QCOMPARE(tags_b0.size(), 8);
+    QCOMPARE(tags_b1.size(), 16);
+    QCOMPARE(static_cast<uint8_t>(tags_b0[5]), uint8_t { 0x11U });
+    QCOMPARE(static_cast<uint8_t>(tags_b1[12]), uint8_t { 0x22U });
+
+    // 2. Unbundled ASM & C emit per-bank labels and standalone C files compile cleanly.
+    const QString asm_base = temp_dir.filePath(QStringLiteral("meta.asm"));
+    QVERIFY(StateExport::exportProjectAssets(state, asm_base, props, State::EXPORT_FORMAT_ASM).isOk());
+    QVERIFY(QString::fromUtf8(ReadWholeFile(temp_dir.filePath(QStringLiteral("meta-materials_b0.asm")))).contains(QStringLiteral("materials_b0")));
+    QVERIFY(QString::fromUtf8(ReadWholeFile(temp_dir.filePath(QStringLiteral("meta-materials_b1.asm")))).contains(QStringLiteral("materials_b1")));
+    QVERIFY(QString::fromUtf8(ReadWholeFile(temp_dir.filePath(QStringLiteral("meta-tile-tags_b0.asm")))).contains(QStringLiteral("tile_tags_b0")));
+    QVERIFY(QString::fromUtf8(ReadWholeFile(temp_dir.filePath(QStringLiteral("meta-tile-tags_b1.asm")))).contains(QStringLiteral("tile_tags_b1")));
+
+    const QString c_base = temp_dir.filePath(QStringLiteral("meta.c"));
+    QVERIFY(StateExport::exportProjectAssets(state, c_base, props, State::EXPORT_FORMAT_C).isOk());
+    VerifyC17SyntaxWithHostCompiler(FindC17Compiler(), temp_dir.filePath(QStringLiteral("meta-materials_b0.c")));
+    VerifyC17SyntaxWithHostCompiler(FindC17Compiler(), temp_dir.filePath(QStringLiteral("meta-materials_b1.c")));
+    VerifyC17SyntaxWithHostCompiler(FindC17Compiler(), temp_dir.filePath(QStringLiteral("meta-tile-tags_b0.c")));
+    VerifyC17SyntaxWithHostCompiler(FindC17Compiler(), temp_dir.filePath(QStringLiteral("meta-tile-tags_b1.c")));
+
+    // 3. Bundled single-file ASM & C emit `MAT_*` constants ONCE (Bank 0 only),
+    //    contain both banks' arrays, and compile cleanly under strict ISO C17.
+    props.bundleSingleFile = true;
+    const QString bundled_asm = temp_dir.filePath(QStringLiteral("bundled.asm"));
+    QVERIFY(StateExport::exportProjectAssets(state, bundled_asm, props, State::EXPORT_FORMAT_ASM).isOk());
+    const QString bundled_asm_text = QString::fromUtf8(ReadWholeFile(bundled_asm));
+    QCOMPARE(bundled_asm_text.count(QStringLiteral("MAT_SOLID =")), 1);
+    QVERIFY(bundled_asm_text.contains(QStringLiteral("materials_b0")));
+    QVERIFY(bundled_asm_text.contains(QStringLiteral("materials_b1")));
+    QVERIFY(bundled_asm_text.contains(QStringLiteral("tile_tags_b0")));
+    QVERIFY(bundled_asm_text.contains(QStringLiteral("tile_tags_b1")));
+
+    const QString bundled_c = temp_dir.filePath(QStringLiteral("bundled.c"));
+    QVERIFY(StateExport::exportProjectAssets(state, bundled_c, props, State::EXPORT_FORMAT_C).isOk());
+    const QString bundled_c_text = QString::fromUtf8(ReadWholeFile(bundled_c));
+    QCOMPARE(bundled_c_text.count(QStringLiteral("#define MAT_SOLID ")), 1);
+    QVERIFY(bundled_c_text.contains(QStringLiteral("materials_b0[256]")));
+    QVERIFY(bundled_c_text.contains(QStringLiteral("materials_b1[256]")));
+    QVERIFY(bundled_c_text.contains(QStringLiteral("tile_tags_b0[8]")));
+    QVERIFY(bundled_c_text.contains(QStringLiteral("tile_tags_b1[16]")));
+    VerifyC17SyntaxWithHostCompiler(FindC17Compiler(), bundled_c);
+}
+
+void TestStateExport::testWave3RoomTableAtomicityLfAndMultiDotBankPaths()
+{
+    QTemporaryDir temp_dir;
+    QVERIFY(temp_dir.isValid());
+
+    State state;
+    state.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
+    state.setMapSize(QSize(4, 2));
+    State::RoomGridConfig grid;
+    grid.enabled = true;
+    grid.roomSize = QSize(2, 2);
+    state.setRoomGridDirect(grid);
+
+    State::RoomColorOverride room0_colors;
+    room0_colors.enabled = true;
+    room0_colors.penColors = { 0U, 2U, 3U, 1U, 0U };
+    state.setRoomColorOverride(0, 0, room0_colors);
+
+    state.mapAdd();
+    const int bank1 = state.addCharsetBank(QStringLiteral("Dungeon"), -1, nullptr, 1, -1);
+    QCOMPARE(bank1, 1);
+    state.setRoomBankOverride(0, 1, 1);
+
+    // 1. #27 & #28: Multi-dot base filename produces `level.v1.2-charset_b0.asm`,
+    //    `level.v1.2-charset_b1.asm`, `level.v1.2-map_banks.asm`, and room-sliced
+    //    ASM/C map files contain both `_room_colors` and `_room_banks` with pure LF.
+    State::ExportProperties props = state.getExportProperties();
+    props.features = static_cast<uint16_t>(
+        State::EXPORT_FEATURE_CHARSET | State::EXPORT_FEATURE_MAP);
+    props.mapExportOrder = vchar64::MapExportOrder::kRoomSliced;
+    props.bundleSingleFile = false;
+
+    const QString asm_base = temp_dir.filePath(QStringLiteral("level.v1.2.asm"));
+    QVERIFY(StateExport::exportProjectAssets(state, asm_base, props, State::EXPORT_FORMAT_ASM).isOk());
+    QVERIFY(QFileInfo::exists(temp_dir.filePath(QStringLiteral("level.v1.2-charset_b0.asm"))));
+    QVERIFY(QFileInfo::exists(temp_dir.filePath(QStringLiteral("level.v1.2-charset_b1.asm"))));
+    QVERIFY(QFileInfo::exists(temp_dir.filePath(QStringLiteral("level.v1.2-map_banks.asm"))));
+
+    const QByteArray map01_asm = ReadWholeFile(temp_dir.filePath(QStringLiteral("level.v1.2-map01.asm")));
+    QVERIFY(!map01_asm.contains("\r\n"));
+    QVERIFY(QString::fromUtf8(map01_asm).contains(QStringLiteral("map01_room_colors")));
+    QVERIFY(QString::fromUtf8(map01_asm).contains(QStringLiteral("map01_room_banks")));
+
+    const QString c_base = temp_dir.filePath(QStringLiteral("level.v1.2.c"));
+    QVERIFY(StateExport::exportProjectAssets(state, c_base, props, State::EXPORT_FORMAT_C).isOk());
+    const QByteArray map01_c = ReadWholeFile(temp_dir.filePath(QStringLiteral("level.v1.2-map01.c")));
+    QVERIFY(!map01_c.contains("\r\n"));
+    QVERIFY(QString::fromUtf8(map01_c).contains(QStringLiteral("map01_room_colors")));
+    QVERIFY(QString::fromUtf8(map01_c).contains(QStringLiteral("map01_room_banks")));
+    VerifyC17SyntaxWithHostCompiler(FindC17Compiler(), temp_dir.filePath(QStringLiteral("level.v1.2-map01.c")));
+    VerifyC17SyntaxWithHostCompiler(FindC17Compiler(), temp_dir.filePath(QStringLiteral("level.v1.2-map_banks.c")));
 }
 
 QTEST_GUILESS_MAIN(TestStateExport)

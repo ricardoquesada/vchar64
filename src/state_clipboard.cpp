@@ -372,6 +372,8 @@ void State::_pasteMap(
     ScreenColorMapBuffer* const active_screen_map = (!_screenColorMaps.empty())
         ? &_screenColorMaps[static_cast<size_t>(std::clamp(_mapIndex, 0, static_cast<int>(_screenColorMaps.size()) - 1))]
         : nullptr;
+    const bool per_cell_banks = (bankCount() > 1) && isArbitraryTileLayout();
+    const uint16_t default_max_valid_tile = static_cast<uint16_t>(std::max(1, maxTiles()) - 1);
     for (int row = 0; row < rows_to_copy; ++row) {
         const uint64_t src_row_offset = static_cast<uint64_t>(copy_range.offset)
             + static_cast<uint64_t>(row) * static_cast<uint64_t>(src_stride);
@@ -388,9 +390,11 @@ void State::_pasteMap(
         }
 
         const size_t dst_row_offset = MapLinearIndex(dst_x, dst_y + row, dst_width);
-        const uint16_t max_valid_tile = static_cast<uint16_t>(std::max(1, maxTiles()) - 1);
         for (int col = 0; col < valid_cols; ++col) {
             const uint16_t pasted_tile = orig_buffer[static_cast<size_t>(src_row_offset) + static_cast<size_t>(col)];
+            const uint16_t max_valid_tile = per_cell_banks
+                ? static_cast<uint16_t>(std::max(1, maxTilesForCell(QPoint(dst_x + col, dst_y + row))) - 1)
+                : default_max_valid_tile;
             active_map[dst_row_offset + static_cast<size_t>(col)] = std::min(pasted_tile, max_valid_tile);
         }
         if (color_buffer != nullptr) {

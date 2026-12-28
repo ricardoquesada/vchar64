@@ -153,7 +153,16 @@ std::array<uint8_t, 128> BuildKeyMapPresetTable(KeyMapPreset preset) noexcept
     for (uint8_t ascii = 0U; ascii < 128U; ++ascii) {
         switch (preset) {
         case KeyMapPreset::kC64UpperScreen:
+            // C64 Upper/Graphics ROM maps both 'A'..'Z' and 'a'..'z' onto screen
+            // codes $01..$1A (whereas $41..$5A are PETSCII graphics characters).
+            if (ascii >= 'A' && ascii <= 'Z') {
+                table[ascii] = static_cast<uint8_t>(ascii - 'A' + 1U);
+            } else {
+                table[ascii] = PetsciiToC64ScreenCode(kAsciiToPetscii[ascii]);
+            }
+            break;
         case KeyMapPreset::kC64LowerScreen:
+            // C64 Lower/Upper ROM maps 'a'..'z' to $01..$1A and 'A'..'Z' to $41..$5A.
             table[ascii] = PetsciiToC64ScreenCode(kAsciiToPetscii[ascii]);
             break;
         case KeyMapPreset::kPetsciiUnshifted:

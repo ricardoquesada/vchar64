@@ -48,8 +48,10 @@ quint8 utilsAsciiToCommodore8Bit(quint8 ascii)
     if (ascii >= 128U) {
         return ascii;
     }
+    // Preserve legacy C64 shifted (Lower/Upper) screen codes: 'a'..'z' -> $01..$1A,
+    // 'A'..'Z' -> $41..$5A.
     static const std::array<uint8_t, 128> kC64Table = vchar64::BuildKeyMapPresetTable(
-        vchar64::KeyMapPreset::kC64UpperScreen);
+        vchar64::KeyMapPreset::kC64LowerScreen);
     return kC64Table[ascii];
 }
 

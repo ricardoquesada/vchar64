@@ -698,6 +698,8 @@ private slots:
     void testPonytailAuditWave1And2ImportHardening();
     void testVChar64V6RoomColorOverridesRoundTripAndRendering();
     void testVChar64V6CharsetBanksRoundTripAndMultiBankRendering();
+    void testWave1MultiBankTerrainAndFontKerningRoundTrip();
+    void testWave3V6BankChunksAdversarialRejection();
 };
 
 void StateImportTest::initTestCase()
@@ -6292,6 +6294,195 @@ void StateImportTest::testVChar64V6CharsetBanksRoundTripAndMultiBankRendering()
     const QImage rendered = DocumentImageRenderer::renderMap(loaded, 0);
     QCOMPARE(rendered.pixel(4, 4), Palette::getColor(1).rgba());
     QCOMPARE(rendered.pixel(20, 4), Palette::getColor(2).rgba());
+}
+
+void StateImportTest::testWave1MultiBankTerrainAndFontKerningRoundTrip()
+{
+    QTemporaryDir temp_dir;
+    QVERIFY(temp_dir.isValid());
+
+    State state;
+    state.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
+    state.setMapSize(QSize(4, 2));
+    // Bank 0 has only 4 tiles.
+    state.setTileProperties(State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 4 });
+
+    State::RoomGridConfig grid;
+    grid.enabled = true;
+    grid.roomSize = QSize(2, 2);
+    state.setRoomGridDirect(grid);
+
+    // Bank 1 (assigned to Room 1) has 32 tiles (> Bank 0's 4 tiles).
+    const int bank1 = state.addCharsetBank(QStringLiteral("LargeBank"), -1, nullptr, 0, 1);
+    QCOMPARE(bank1, 1);
+    state.setTileProperties(State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 32 });
+    QCOMPARE(state.maxTilesForBank(0), 4);
+    QCOMPARE(state.maxTilesForBank(1), 32);
+
+    // Attach a TerrainSet on Bank 1 referencing tile 25 (>= Bank 0's 4 tiles).
+    vchar64::TerrainSet terrain;
+    terrain.name = QStringLiteral("LargeBankTerrain");
+    terrain.bankIndex = 1;
+    terrain.terrains.push_back(vchar64::TerrainEntry { QStringLiteral("Bridge"), QColor(Qt::yellow) });
+    terrain.tileMasks[25U] = vchar64::TerrainTileMask { 1U, { 1U, 1U, 1U, 1U } };
+    state.setTerrainSetsDirect({ terrain });
+
+    // Enable Font Kerning across all 32 tiles (glyph 25 & pair (20, 25)).
+    vchar64::FontKerningTable kerning;
+    kerning.enabled = true;
+    kerning.defaultTrackingPx = 1U;
+    kerning.glyphs.assign(32U, vchar64::GlyphSpacingMetric { 0, 8U, U' ' });
+    kerning.glyphs[25U] = vchar64::GlyphSpacingMetric { 1, 6U, U'P' };
+    kerning.setPairDelta(20U, 25U, -2);
+    state.setFontKerningDirect(kerning);
+
+    // Save while the larger Bank 1 is active!
+    state.setActiveBankIndex(1);
+    QCOMPARE(state.activeBankIndex(), 1);
+    const QString path = temp_dir.filePath(QStringLiteral("multi_bank_kern_terrain.vchar64proj"));
+    const vchar64::Result<qint64> save_res = StateExport::saveVChar64(state, path);
+    QVERIFY2(save_res.isOk(), qPrintable(save_res.errorMessage()));
+
+    // Reload into a fresh State: must succeed and preserve both Bank 1 TerrainSet
+    // tile 25 and all 32 Font Kerning glyphs & pairs.
+    State loaded;
+    const vchar64::Result<vchar64::ImportReport> load_res = StateImport::loadVChar64(loaded, path);
+    QVERIFY2(load_res.isOk(), qPrintable(load_res.errorMessage()));
+
+    QCOMPARE(loaded.bankCount(), 2);
+    QCOMPARE(loaded.maxTilesForBank(0), 4);
+    QCOMPARE(loaded.maxTilesForBank(1), 32);
+
+    QCOMPARE(loaded.terrainSets().size(), size_t { 1U });
+    QCOMPARE(loaded.terrainSets()[0].bankIndex, 1);
+    QVERIFY(loaded.terrainSets()[0].tileMasks.count(25U) == 1U);
+
+    QVERIFY(loaded.fontKerning().enabled);
+    QCOMPARE(loaded.fontKerning().glyphs.size(), size_t { 32U });
+    QCOMPARE(loaded.fontKerning().glyphs[25U].leftMargin, int16_t { 1 });
+    QCOMPARE(loaded.fontKerning().glyphs[25U].advanceWidth, uint16_t { 6U });
+    QCOMPARE(loaded.fontKerning().glyphs[25U].codePoint, U'P');
+    QCOMPARE(loaded.fontKerning().pairDelta(20U, 25U), -2);
+}
+
+void StateImportTest::testWave3V6BankChunksAdversarialRejection()
+{
+    QTemporaryDir temp_dir;
+    QVERIFY(temp_dir.isValid());
+
+    State source;
+    source.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
+    source.setMapSize(QSize(4, 4));
+    State::RoomGridConfig grid;
+    grid.enabled = true;
+    grid.roomSize = QSize(2, 2);
+    source.setRoomGridDirect(grid);
+    source.mapAdd();
+    const int bank1 = source.addCharsetBank(QStringLiteral("Bank1"), -1, nullptr, 1, -1);
+    QCOMPARE(bank1, 1);
+    source.setRoomBankOverride(0, 1, 1);
+
+    const QString path = temp_dir.filePath(QStringLiteral("valid_banks.vchar64proj"));
+    QVERIFY(StateExport::saveVChar64(source, path).isOk());
+
+    QFile saved_file(path);
+    QVERIFY(saved_file.open(QIODevice::ReadOnly));
+    const QByteArray valid_bytes = saved_file.readAll();
+
+    const auto replace_chunk = [&](const char tag[4], const QByteArray& new_payload) -> QByteArray {
+        QByteArray out = valid_bytes;
+        const qsizetype pos = out.indexOf(QByteArray(tag, 4));
+        if (pos < 0) {
+            return { };
+        }
+        const quint32 orig_len = qFromLittleEndian<quint32>(
+            reinterpret_cast<const uchar*>(out.constData() + pos + 4));
+        QByteArray header(8, '\0');
+        std::memcpy(header.data(), tag, 4);
+        qToLittleEndian<quint32>(
+            static_cast<quint32>(new_payload.size()),
+            reinterpret_cast<uchar*>(header.data() + 4));
+        out.replace(pos, 8 + static_cast<qsizetype>(orig_len), header + new_payload);
+        return out;
+    };
+
+    const auto load_expect_error = [](QByteArray data) {
+        QVERIFY(!data.isEmpty());
+        QBuffer buffer(&data);
+        State target;
+        const vchar64::Result<vchar64::ImportReport> res = StateImport::loadVChar64(target, buffer);
+        QVERIFY(!res.isOk());
+    };
+
+    // 1. BNKS adversarial cases: truncated header, bad version, bank_count == 0,
+    //    bank_count > kMaxCharsetBanks, truncated bank payload, and trailing garbage byte.
+    load_expect_error(replace_chunk("BNKS", QByteArray(1, '\x01')));
+    load_expect_error(replace_chunk("BNKS", QByteArray::fromRawData("\x02\x01", 2)));
+    load_expect_error(replace_chunk("BNKS", QByteArray::fromRawData("\x01\x00", 2)));
+    {
+        QByteArray overflow(2, '\x01');
+        overflow[1] = static_cast<char>(State::kMaxCharsetBanks + 1);
+        load_expect_error(replace_chunk("BNKS", overflow));
+    }
+    {
+        const qsizetype pos = valid_bytes.indexOf("BNKS");
+        QVERIFY(pos > 0);
+        const quint32 orig_len = qFromLittleEndian<quint32>(
+            reinterpret_cast<const uchar*>(valid_bytes.constData() + pos + 4));
+        QByteArray bnks_payload = valid_bytes.mid(pos + 8, static_cast<qsizetype>(orig_len));
+        // Truncate payload by 1 byte -> fail.
+        load_expect_error(replace_chunk("BNKS", bnks_payload.left(bnks_payload.size() - 1)));
+        // Corrupt bank 1 flags byte (last byte of BNKS when no optional tables present) with illegal bit 0x80 -> fail.
+        QByteArray bad_flags = bnks_payload;
+        bad_flags[bad_flags.size() - 1] = static_cast<char>(0x80U);
+        load_expect_error(replace_chunk("BNKS", bad_flags));
+        // Append trailing garbage byte -> fail.
+        QByteArray with_trailing = bnks_payload;
+        with_trailing.append('\xEE');
+        load_expect_error(replace_chunk("BNKS", with_trailing));
+    }
+
+    // 2. MBNK adversarial cases: truncated header, bad version, truncated entry count,
+    //    count > kMaxMaps, and trailing byte.
+    load_expect_error(replace_chunk("MBNK", QByteArray(2, '\x01')));
+    load_expect_error(replace_chunk("MBNK", QByteArray::fromRawData("\x02\x02\x00\x00\x01", 5)));
+    load_expect_error(replace_chunk("MBNK", QByteArray::fromRawData("\x01\x03\x00\x00\x01", 5)));
+    {
+        QByteArray mbnk_overflow(3 + State::kMaxMaps + 1, '\x00');
+        mbnk_overflow[0] = '\x01';
+        qToLittleEndian<quint16>(
+            static_cast<quint16>(State::kMaxMaps + 1),
+            reinterpret_cast<uchar*>(mbnk_overflow.data() + 1));
+        load_expect_error(replace_chunk("MBNK", mbnk_overflow));
+    }
+    load_expect_error(replace_chunk("MBNK", QByteArray::fromRawData("\x01\x02\x00\x00\x01\xEE", 6)));
+
+    // 3. RBNK adversarial cases: truncated header, bad version, truncated record,
+    //    out-of-range map_index, and trailing garbage byte.
+    load_expect_error(replace_chunk("RBNK", QByteArray(3, '\x01')));
+    load_expect_error(replace_chunk("RBNK", QByteArray::fromRawData("\x02\x00\x00\x00\x00", 5)));
+    load_expect_error(replace_chunk("RBNK", QByteArray::fromRawData("\x01\x01\x00\x00\x00\x00\x00", 7)));
+    {
+        // map_index = 99 (>= 2 maps) must fail.
+        QByteArray bad_map_idx(10, '\x00');
+        bad_map_idx[0] = '\x01';
+        qToLittleEndian<quint32>(1U, reinterpret_cast<uchar*>(bad_map_idx.data() + 1));
+        qToLittleEndian<quint16>(99U, reinterpret_cast<uchar*>(bad_map_idx.data() + 5));
+        qToLittleEndian<quint16>(0U, reinterpret_cast<uchar*>(bad_map_idx.data() + 7));
+        bad_map_idx[9] = '\x01';
+        load_expect_error(replace_chunk("RBNK", bad_map_idx));
+    }
+    {
+        // Valid 1-record RBNK + 1 trailing byte must fail.
+        QByteArray trailing_rbnk(11, '\x00');
+        trailing_rbnk[0] = '\x01';
+        qToLittleEndian<quint32>(1U, reinterpret_cast<uchar*>(trailing_rbnk.data() + 1));
+        qToLittleEndian<quint16>(0U, reinterpret_cast<uchar*>(trailing_rbnk.data() + 5));
+        qToLittleEndian<quint16>(1U, reinterpret_cast<uchar*>(trailing_rbnk.data() + 7));
+        trailing_rbnk[9] = '\x01';
+        trailing_rbnk[10] = '\xEE';
+        load_expect_error(replace_chunk("RBNK", trailing_rbnk));
+    }
 }
 
 QTEST_GUILESS_MAIN(StateImportTest)

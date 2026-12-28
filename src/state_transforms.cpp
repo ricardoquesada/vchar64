@@ -82,8 +82,8 @@ bool WriteTilePixelPen(
     }
 
     const bool is_multicolor = (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF)
-        ? state.shouldBeDisplayedInMulticolorForChar(char_index)
-        : state.shouldBeDisplayedInMulticolor2(tile_index);
+        ? state.shouldBeDisplayedInMulticolorForCharInActiveRoom(char_index)
+        : state.shouldBeDisplayedInMulticolorInActiveRoom(tile_index);
     const int physical_char_index = is_extended_color_mode
         ? static_cast<int>(static_cast<unsigned int>(char_index) & 0x3FU)
         : char_index;
@@ -153,8 +153,8 @@ bool WriteTilePixelPen(
         }
         const bool is_multicolor = (source_tile_index >= 0
                                        && state.getForegroundColorMode() != State::FOREGROUND_COLOR_PER_CHAR_DEF)
-            ? state.shouldBeDisplayedInMulticolor2(source_tile_index)
-            : state.shouldBeDisplayedInMulticolorForChar(raw_char);
+            ? state.shouldBeDisplayedInMulticolorInActiveRoom(source_tile_index)
+            : state.shouldBeDisplayedInMulticolorForCharInActiveRoom(raw_char);
         if (!is_multicolor) {
             if (a_is_fg1 != b_is_fg1) {
                 return true;
@@ -207,12 +207,12 @@ bool State::canRotateTile(int tile_index) const noexcept
         for (int sub_y = 0; sub_y < tile_height; ++sub_y) {
             for (int sub_x = 0; sub_x < tile_width; ++sub_x) {
                 const int sub_char = getTileCharIndex(tile_index, sub_x, sub_y);
-                if (sub_char >= 0 && shouldBeDisplayedInMulticolorForChar(sub_char)) {
+                if (sub_char >= 0 && shouldBeDisplayedInMulticolorForCharInActiveRoom(sub_char)) {
                     return false;
                 }
             }
         }
-    } else if (shouldBeDisplayedInMulticolor2(tile_index)) {
+    } else if (shouldBeDisplayedInMulticolorInActiveRoom(tile_index)) {
         return false;
     }
     // In ECM, tiles whose sub-characters alias the same physical glyph cannot
@@ -275,8 +275,8 @@ void State::tileFloodFill(int tile_index, const QPoint& pixel_pos, int pen)
         return;
     }
     const bool is_start_multicolor = (_foregroundColorMode == FOREGROUND_COLOR_PER_CHAR_DEF)
-        ? shouldBeDisplayedInMulticolorForChar(start_char)
-        : shouldBeDisplayedInMulticolor2(tile_index);
+        ? shouldBeDisplayedInMulticolorForCharInActiveRoom(start_char)
+        : shouldBeDisplayedInMulticolorInActiveRoom(tile_index);
     const int start_x = is_start_multicolor ? (pixel_pos.x() & ~1) : pixel_pos.x();
     const int target_value = tileGetPen(tile_index, QPoint(start_x, pixel_pos.y()));
     const int replacement_value = is_start_multicolor
@@ -441,8 +441,8 @@ int State::tileGetPen(int tile_index, const QPoint& position) const
     const unsigned int bit_in_row = static_cast<unsigned int>(bit_index % 8);
 
     const bool is_multicolor = (_foregroundColorMode == FOREGROUND_COLOR_PER_CHAR_DEF)
-        ? shouldBeDisplayedInMulticolorForChar(char_index)
-        : shouldBeDisplayedInMulticolor2(tile_index);
+        ? shouldBeDisplayedInMulticolorForCharInActiveRoom(char_index)
+        : shouldBeDisplayedInMulticolorInActiveRoom(tile_index);
     if (!is_multicolor) {
         const unsigned int shift = 7U - bit_in_row;
         return static_cast<int>((row_byte >> shift) & 0x01U);
@@ -541,8 +541,8 @@ void State::_tileFlipHorizontally(int tile_index)
                 continue;
             }
             const bool is_multicolor_char = (_foregroundColorMode == FOREGROUND_COLOR_PER_CHAR_DEF)
-                ? shouldBeDisplayedInMulticolorForChar(char_index)
-                : shouldBeDisplayedInMulticolor2(tile_index);
+                ? shouldBeDisplayedInMulticolorForCharInActiveRoom(char_index)
+                : shouldBeDisplayedInMulticolorInActiveRoom(tile_index);
             const size_t char_base = static_cast<size_t>(effectiveCharIndex(char_index)) * 8U;
             for (size_t row = 0U; row < 8U; ++row) {
                 _charset[char_base + row] = reverseCharRowBits(
@@ -632,8 +632,8 @@ void State::_tileReflectHorizontally(int tile_index)
                 continue;
             }
             const bool is_multicolor = (_foregroundColorMode == FOREGROUND_COLOR_PER_CHAR_DEF)
-                ? shouldBeDisplayedInMulticolorForChar(src_char)
-                : shouldBeDisplayedInMulticolor2(tile_index);
+                ? shouldBeDisplayedInMulticolorForCharInActiveRoom(src_char)
+                : shouldBeDisplayedInMulticolorInActiveRoom(tile_index);
             const int raw_pen = tileGetPen(tile_index, QPoint(x, y));
             int pen = State::PEN_BACKGROUND;
             if (is_multicolor) {
@@ -710,8 +710,8 @@ void State::_tileFloodFill(int tile_index, const QPoint& pixel_pos, int pen)
         return;
     }
     const bool is_start_multicolor = (_foregroundColorMode == FOREGROUND_COLOR_PER_CHAR_DEF)
-        ? shouldBeDisplayedInMulticolorForChar(start_char)
-        : shouldBeDisplayedInMulticolor2(tile_index);
+        ? shouldBeDisplayedInMulticolorForCharInActiveRoom(start_char)
+        : shouldBeDisplayedInMulticolorInActiveRoom(tile_index);
     const int start_x = is_start_multicolor ? (pixel_pos.x() & ~1) : pixel_pos.x();
     const int target_value = tileGetPen(tile_index, QPoint(start_x, pixel_pos.y()));
 
@@ -737,8 +737,8 @@ void State::_tileFloodFill(int tile_index, const QPoint& pixel_pos, int pen)
             continue;
         }
         const bool is_current_multicolor = (_foregroundColorMode == FOREGROUND_COLOR_PER_CHAR_DEF)
-            ? shouldBeDisplayedInMulticolorForChar(current_char_index)
-            : shouldBeDisplayedInMulticolor2(tile_index);
+            ? shouldBeDisplayedInMulticolorForCharInActiveRoom(current_char_index)
+            : shouldBeDisplayedInMulticolorInActiveRoom(tile_index);
         if (is_current_multicolor != is_start_multicolor) {
             continue;
         }
@@ -809,8 +809,8 @@ void State::_charsSwapPens(
 
         const bool is_multicolor = (source_tile_index >= 0
                                        && _foregroundColorMode != FOREGROUND_COLOR_PER_CHAR_DEF)
-            ? shouldBeDisplayedInMulticolor2(source_tile_index)
-            : shouldBeDisplayedInMulticolorForChar(raw_char);
+            ? shouldBeDisplayedInMulticolorInActiveRoom(source_tile_index)
+            : shouldBeDisplayedInMulticolorForCharInActiveRoom(raw_char);
         const size_t base = static_cast<size_t>(physical_char_index) * 8U;
         if (is_multicolor) {
             for (size_t row = 0U; row < 8U; ++row) {
@@ -902,7 +902,7 @@ void State::_tileShiftLeft(int tile_index)
     const int tile_width = _tileProperties.size.width();
     const int tile_height = _tileProperties.size.height();
     const int char_limit = activeCharCount();
-    const int shift_passes = shouldBeDisplayedInMulticolor2(tile_index) ? 2 : 1;
+    const int shift_passes = shouldBeDisplayedInMulticolorInActiveRoom(tile_index) ? 2 : 1;
 
     for (int pass = 0; pass < shift_passes; ++pass) {
         for (int y = 0; y < tile_height; ++y) {
@@ -952,7 +952,7 @@ void State::_tileShiftRight(int tile_index)
     const int tile_width = _tileProperties.size.width();
     const int tile_height = _tileProperties.size.height();
     const int char_limit = activeCharCount();
-    const int shift_passes = shouldBeDisplayedInMulticolor2(tile_index) ? 2 : 1;
+    const int shift_passes = shouldBeDisplayedInMulticolorInActiveRoom(tile_index) ? 2 : 1;
 
     for (int pass = 0; pass < shift_passes; ++pass) {
         for (int y = 0; y < tile_height; ++y) {

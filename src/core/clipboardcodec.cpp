@@ -294,10 +294,13 @@ void WritePaddedWordsLe(QDataStream& stream, const std::vector<uint16_t>& source
             QStringLiteral("Invalid char/tile range or byte count in clipboard payload"));
     }
 
-    const uint64_t span = static_cast<uint64_t>(payload.offset)
-        + static_cast<uint64_t>(payload.count - 1) * static_cast<uint64_t>(payload.blockSize + payload.skip)
-        + static_cast<uint64_t>(payload.blockSize);
-    if (span > static_cast<uint64_t>(max_range_entries)) {
+    // Allow valid 2D selections spanning a partial final row (for example,
+    // TilesetWidget or Bitmap CharsetWidget) as long as the last selected row
+    // begins within the declared entry count; State::_pasteCharsPayload() and
+    // _pasteTilesPayload() clip ragged rows cleanly against the target limit.
+    const uint64_t last_row_start = static_cast<uint64_t>(payload.offset)
+        + static_cast<uint64_t>(payload.count - 1) * static_cast<uint64_t>(payload.blockSize + payload.skip);
+    if (last_row_start >= static_cast<uint64_t>(max_range_entries)) {
         return vchar64::Result<void>::err(
             vchar64::ErrorCode::HeaderOutOfBounds,
             QStringLiteral("Clipboard char/tile selection exceeds declared entry count"));

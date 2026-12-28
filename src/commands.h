@@ -835,7 +835,9 @@ public:
         const QString& initialMapName = QString(),
         std::optional<State::MapColorOverride> initialColorOverride = std::nullopt,
         std::optional<vchar64::MapEntityLayer> initialEntityLayer = std::nullopt,
-        std::optional<State::RoomColorMap> initialRoomColorOverrides = std::nullopt);
+        std::optional<State::RoomColorMap> initialRoomColorOverrides = std::nullopt,
+        int initialMapBankIndex = 0,
+        std::optional<State::RoomBankMap> initialRoomBankOverrides = std::nullopt);
     void undo() override;
     void redo() override;
 
@@ -851,6 +853,8 @@ private:
     std::optional<State::MapColorOverride> _initialColorOverride;
     std::optional<vchar64::MapEntityLayer> _initialEntityLayer;
     std::optional<State::RoomColorMap> _initialRoomColorOverrides;
+    int _initialMapBankIndex = 0;
+    std::optional<State::RoomBankMap> _initialRoomBankOverrides;
     bool _isDuplicate = false;
     bool _captured = false;
 };

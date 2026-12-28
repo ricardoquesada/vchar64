@@ -32,12 +32,13 @@ limitations under the License.
 
 // Checks the contiguous tile-sheet pixel count in 64-bit division form to prevent
 // integer overflow while enforcing the 64 MiB base-atlas and 16 MiB color-layer caps.
-bool TileAtlasCache::canCacheAtlas(const State& state, bool for_color_layer) noexcept
+bool TileAtlasCache::canCacheAtlas(const State& state, bool for_color_layer, int bank_index) noexcept
 {
+    const int resolved_bank = (bank_index >= 0) ? bank_index : state.activeBankIndex();
     const State::TileProperties tile_properties = state.getTileProperties();
     const int tile_width = std::clamp(tile_properties.size.width(), 1, State::MAX_TILE_WIDTH);
     const int tile_height = std::clamp(tile_properties.size.height(), 1, State::MAX_TILE_HEIGHT);
-    const int max_tiles = std::clamp(state.maxTiles(), 1, kMaxTiles);
+    const int max_tiles = std::clamp(state.maxTilesForBank(resolved_bank), 1, kMaxTiles);
     const int columns = (max_tiles > 1024) ? 64 : ((max_tiles > 256) ? 32 : 16);
     const int sheet_rows = std::max(1, (max_tiles + columns - 1) / columns);
 
@@ -72,12 +73,12 @@ void TileAtlasCache::markTilesDirtyForChars(int first_char, int char_count, cons
         markAllDirty();
         return;
     }
-    if (char_count <= 0 || !canCacheAtlas(state, false)) {
+    if (char_count <= 0 || !canCacheAtlas(state, false, _cachedContext.bankIndex)) {
         return;
     }
 
     const State::TileProperties tile_properties = state.getTileProperties();
-    const int active_tile_count = std::clamp(state.maxTiles(), 1, kMaxTiles);
+    const int active_tile_count = std::clamp(state.maxTilesForBank(_cachedContext.bankIndex), 1, kMaxTiles);
     const int active_char_count = std::clamp(state.activeCharCount(), 1, State::kMaxBitmapChars);
     if (_cachedTileTableRevision != state.tileTableRevision()
         || _cachedContext.characterMode != state.characterMode()
@@ -87,7 +88,7 @@ void TileAtlasCache::markTilesDirtyForChars(int first_char, int char_count, cons
         || _cachedContext.tileSize != tile_properties.size
         || _cachedContext.interleaved != std::clamp(tile_properties.interleaved, 1, State::kMaxBitmapChars)
         || _charToTiles.empty()) {
-        rebuildReverseIndex(state);
+        rebuildReverseIndex(state, _cachedContext.bankIndex);
     }
 
     std::bitset<State::kMaxBitmapChars> visited_chars { };
@@ -169,7 +170,7 @@ void TileAtlasCache::sync(const State& state, int room_index, int bank_index)
 
     // Release cached sheets and skip `_charToTiles` before allocating when the tile sheet
     // exceeds the 64 MiB base-atlas cap (for example, 4,096 tiles at 32x32 characters).
-    if (!canCacheAtlas(state, false)) {
+    if (!canCacheAtlas(state, false, resolved_bank)) {
         _atlas = QImage { };
         clearColorLayers();
         _charToTiles.clear();
@@ -206,11 +207,15 @@ void TileAtlasCache::sync(const State& state, int room_index, int bank_index)
         _allDirty = true;
     }
 
+    const bool tile_table_changed = (_cachedTileTableRevision != state.tileTableRevision());
     if (_cachedContext.state != &state
         || shared_context_changed
-        || _cachedTileTableRevision != state.tileTableRevision()
+        || tile_table_changed
         || _charToTiles.empty()) {
         rebuildReverseIndex(state, resolved_bank);
+        if (tile_table_changed) {
+            _allDirty = true;
+        }
     }
 
     // 1. Expand per-tile dirty flags (`markTileDirty()`) across sibling tiles sharing any
@@ -266,7 +271,7 @@ void TileAtlasCache::sync(const State& state, int room_index, int bank_index)
     // because callers use the base atlas or direct single-tile scratch buffers.
     if (state.isBitmapMode()
         || current.fgMode != State::FOREGROUND_COLOR_PER_CHAR
-        || !canCacheAtlas(state, true)) {
+        || !canCacheAtlas(state, true, resolved_bank)) {
         clearColorLayers();
     } else if (_allDirty || shared_context_changed) {
         for (ColorLayer& layer : _colorLayers) {

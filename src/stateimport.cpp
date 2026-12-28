@@ -134,6 +134,7 @@ constexpr uint8_t kKerningValidFlagsMask = kKerningFlagEnabled | kKerningFlagExp
 struct ParsedKerningChunk {
     bool export_kerning_checked = false;
     uint16_t address_kerning = 0x5000U;
+    uint16_t raw_glyph_count = 0U;
     vchar64::FontKerningTable table;
 };
 
@@ -186,6 +187,7 @@ struct ParsedKerningChunk {
     ParsedKerningChunk parsed;
     parsed.export_kerning_checked = export_kerning_checked;
     parsed.address_kerning = address_kerning;
+    parsed.raw_glyph_count = glyph_count;
     parsed.table.enabled = kerning_enabled;
     parsed.table.defaultTrackingPx = static_cast<uint8_t>(
         std::min<int>(static_cast<int>(default_tracking_px), vchar64::FontKerningTable::kMaxTrackingPx));
@@ -225,7 +227,7 @@ struct ParsedKerningChunk {
             offset += 6U;
         }
 
-        parsed.table.normalize(max_tiles, tile_pixel_width);
+        parsed.table.normalize(static_cast<int>(glyph_count), tile_pixel_width);
     }
 
     *out_chunk = std::move(parsed);
@@ -1269,7 +1271,8 @@ vchar64::Result<ResultT> OpenAndParseFile(const QString& filename, ParserFn&& pa
         return false;
     }
     const quint16 count = qFromLittleEndian<quint16>(data + 1);
-    if (static_cast<qsizetype>(3U + static_cast<size_t>(count)) != payload.size()) {
+    if (count > State::kMaxMaps
+        || static_cast<qsizetype>(3U + static_cast<size_t>(count)) != payload.size()) {
         return false;
     }
     std::vector<int> parsed(map_count, 0);
@@ -3513,9 +3516,12 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
                         QStringLiteral("Malformed VChar64 v6 MNAM metadata chunk"));
                 }
             } else if (std::memcmp(chunk_header.data(), "KERN", 4) == 0) {
+                const int kerning_tile_bound = is_bitmap_target
+                    ? v5_num_tiles
+                    : std::max(v5_num_tiles, State::kMaxArbitraryTiles);
                 if (!ParseFontKerningChunk(
                         chunk_payload,
-                        v5_num_tiles,
+                        kerning_tile_bound,
                         tile_width * 8,
                         &staged_kerning_chunk)) {
                     return vchar64::Result<vchar64::ImportReport>::err(
@@ -3710,6 +3716,27 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
                 QStringLiteral("Skipped %1 unrecognized VChar64 v6 metadata chunks.")
                     .arg(unrecognized_chunk_count));
         }
+
+        // Validate staged "KERN" glyph count against the exact maximum tile count
+        // across all loaded banks (unknown until any trailing "BANK" chunk is parsed)
+        // before mutating `state` so single-bank out-of-range payloads stay rejected.
+        if (has_staged_kerning_chunk && staged_kerning_chunk.table.enabled) {
+            int max_tiles_across_banks = v5_num_tiles;
+            if (!is_bitmap_target && has_staged_banks_chunk) {
+                for (size_t i = 1U; i < staged_banks.size(); ++i) {
+                    const int bank_tiles = (staged_layout_mode == State::TILE_LAYOUT_ARBITRARY)
+                        ? std::clamp(staged_banks[i].tileCount, 1, State::kMaxArbitraryTiles)
+                        : v5_num_tiles;
+                    max_tiles_across_banks = std::max(max_tiles_across_banks, bank_tiles);
+                }
+            }
+            if (static_cast<int>(staged_kerning_chunk.raw_glyph_count) > max_tiles_across_banks) {
+                return vchar64::Result<vchar64::ImportReport>::err(
+                    vchar64::ErrorCode::FileReadFailed,
+                    QStringLiteral("Malformed VChar64 v6 KERN metadata chunk"));
+            }
+            staged_kerning_chunk.table.normalize(max_tiles_across_banks, tile_width * 8);
+        }
     }
 
     State::ExportProperties staged_export_properties { };
@@ -3868,12 +3895,9 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
     for (size_t i = 0U; i < staged_map_names.size(); ++i) {
         state.setMapNameDirect(static_cast<int>(i), staged_map_names[i]);
     }
-    // Commit staged metadata after assignImportedBuffers(), which clears prior
-    // kerning, per-char colors, materials, tile tags, and tile names as part of
-    // its atomic buffer reset.
-    if (has_staged_kerning_chunk) {
-        state.setFontKerningDirect(staged_kerning_chunk.table);
-    }
+    // Commit Bank 0 metadata while Bank 0 is active, before
+    // `setCharsetBanksDirect()` populates additional banks and potentially
+    // switches the active bank for the loaded map/room context.
     if (has_staged_char_colors_chunk) {
         state.setCharColorsDirect(
             staged_char_colors_chunk.char_colors.data(),
@@ -3900,9 +3924,6 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
     if (has_staged_material_palette_chunk) {
         state.setMaterialPaletteDirect(staged_material_palette);
     }
-    if (has_staged_terrain_sets_chunk) {
-        state.setTerrainSetsDirect(staged_terrain_sets);
-    }
     if (has_staged_map_color_overrides_chunk) {
         for (size_t i = 0U; i < staged_map_color_overrides.size(); ++i) {
             state.setMapColorOverrideDirect(static_cast<int>(i), staged_map_color_overrides[i]);
@@ -3921,15 +3942,15 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
     if (has_staged_entities_chunk) {
         state.setEntityDataDirect(std::move(staged_entity_types), std::move(staged_entity_layers));
     }
-    if (has_staged_animations_chunk) {
-        state.setAnimationSetDirect(std::move(staged_animations));
-    }
     if (has_staged_hardware_profile_chunk) {
         state.setHardwarePlatformDirect(staged_hardware_platform);
     }
     if (has_staged_key_map_chunk) {
         state.setKeyMapConfigDirect(staged_key_map);
     }
+    // Commit charset banks AFTER Bank 0 metadata and `ROOM` (needed to resolve
+    // per-room bank cell limits) and BEFORE bank-dependent metadata (`TRRN`,
+    // `KERN`, `ANIM`) so every bank's tile count is known before clamping.
     if (!is_bitmap_target && (has_staged_banks_chunk || has_staged_map_banks_chunk || has_staged_room_banks_chunk)) {
         if (staged_banks.empty()) {
             staged_banks.resize(1U);
@@ -3939,6 +3960,15 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
             std::move(staged_map_banks),
             std::move(staged_room_banks),
             raw_multi_bank_maps.empty() ? nullptr : &raw_multi_bank_maps);
+    }
+    if (has_staged_terrain_sets_chunk) {
+        state.setTerrainSetsDirect(staged_terrain_sets);
+    }
+    if (has_staged_kerning_chunk) {
+        state.setFontKerningDirect(staged_kerning_chunk.table);
+    }
+    if (has_staged_animations_chunk) {
+        state.setAnimationSetDirect(std::move(staged_animations));
     }
 
     report.bytesRead = bytes_consumed;

@@ -58,6 +58,7 @@ limitations under the License.
 #include <QRect>
 #include <QSize>
 #include <QString>
+#include <QStringList>
 #include <QUndoStack>
 
 #include "core/animation.h"
@@ -799,6 +800,14 @@ public:
         bool exportMap = true,
         bool transparentBackground = true,
         bool exportAllMaps = true);
+    // Returns every concrete PNG path that `exportPNG()` writes for
+    // `baseFilename` and the given options (including `_b<N>` multi-bank
+    // tileset paths and zero-padded `-mapNN` multi-map paths).
+    [[nodiscard]] QStringList pngExportPaths(
+        const QString& baseFilename,
+        bool exportTileset = true,
+        bool exportMap = true,
+        bool exportAllMaps = true) const;
     // Re-runs the most recent export using _exportedFilename and
     // _exportProperties.
     vchar64::Result<void> export_();
@@ -1165,6 +1174,12 @@ public:
     [[nodiscard]] const std::vector<QString>& getTileNamesForBank(int bankIndex) const noexcept;
     [[nodiscard]] const std::vector<uint16_t>& getTileTableForBank(int bankIndex) const noexcept;
     [[nodiscard]] int maxTilesForBank(int bankIndex) const noexcept;
+    // Returns the largest `maxTilesForBank(b)` across all project charset banks.
+    [[nodiscard]] int maxTilesAcrossBanks() const noexcept;
+    // Returns the valid tile count for the charset bank assigned to `cellCoord`
+    // on `mapIndex` (`-1` for the active map), fast-pathing to `maxTiles()` when
+    // only one bank exists or the project uses a Formulaic tile layout.
+    [[nodiscard]] int maxTilesForCell(const QPoint& cellCoord, int mapIndex = -1) const noexcept;
     [[nodiscard]] int getTileCharIndexForBank(int bankIndex, int tileIndex, int x, int y) const noexcept;
     [[nodiscard]] int getColorForTileInBank(int bankIndex, int tileIndex) const noexcept;
     [[nodiscard]] int getColorForCharInBank(int bankIndex, int charIndex) const noexcept;
@@ -2139,7 +2154,8 @@ protected:
         const std::vector<int>& mapBankIndices,
         const std::vector<RoomBankMap>& roomBankOverrides,
         const std::vector<vchar64::TerrainSet>* restoreTerrainSets = nullptr,
-        const vchar64::AnimationSet* restoreAnimationSet = nullptr);
+        const vchar64::AnimationSet* restoreAnimationSet = nullptr,
+        const vchar64::FontKerningTable* restoreKerning = nullptr);
     void _setEntityTypes(const std::vector<vchar64::EntityType>& types);
     void _setMapEntityLayer(int mapIndex, const vchar64::MapEntityLayer& layer);
     void _setAnimationSet(const vchar64::AnimationSet& animSet);

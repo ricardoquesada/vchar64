@@ -695,7 +695,8 @@ void DocumentImageRenderer::drawCharToImage(
     bool transparent_background,
     int forced_foreground_color,
     int forced_screen_color,
-    int room_index)
+    int room_index,
+    int bank_index)
 {
     const ResolvedCharColors colors = ResolveCharColors(
         state,
@@ -705,8 +706,9 @@ void DocumentImageRenderer::drawCharToImage(
         forced_foreground_color,
         forced_screen_color,
         -1,
-        room_index);
-    BlitCharWithResolvedColors(state, image, dest_pixel_x, dest_pixel_y, char_index, colors);
+        room_index,
+        bank_index);
+    BlitCharWithResolvedColors(state, image, dest_pixel_x, dest_pixel_y, char_index, colors, bank_index);
 }
 
 void DocumentImageRenderer::drawCharGlyphToImage(
@@ -718,7 +720,8 @@ void DocumentImageRenderer::drawCharGlyphToImage(
     int char_index,
     int tile_index,
     int map_index,
-    const QPoint& map_coord)
+    const QPoint& map_coord,
+    int bank_index)
 {
     if (target.isNull() || glyph_bytes == nullptr || target.depth() != 32
         || dest_x < 0 || dest_y < 0
@@ -752,9 +755,11 @@ void DocumentImageRenderer::drawCharGlyphToImage(
     const int room_index = has_map_coord
         ? state.roomIndexForCell(map_coord, effective_map_for_cell)
         : -1;
-    const int bank_index = has_map_coord
-        ? state.effectiveBankForRoom(room_index, effective_map_for_cell)
-        : state.activeBankIndex();
+    const int resolved_bank_index = (bank_index >= 0)
+        ? bank_index
+        : (has_map_coord
+                  ? state.effectiveBankForRoom(room_index, effective_map_for_cell)
+                  : state.activeBankIndex());
     const ResolvedCharColors colors = ResolveCharColors(
         state,
         char_index,
@@ -764,7 +769,7 @@ void DocumentImageRenderer::drawCharGlyphToImage(
         forced_screen_color,
         resolved_map_index,
         room_index,
-        bank_index);
+        resolved_bank_index);
     BlitGlyphBytesWithResolvedColors(target, dest_x, dest_y, glyph_bytes, char_index, colors);
 }
 
