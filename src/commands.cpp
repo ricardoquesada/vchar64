@@ -1515,23 +1515,43 @@ void FillMapCommand::redo()
 {
     _state->_setMapIndex(_mapIndex);
 
-    if (_plan.coords.empty()) {
-        return;
-    }
-
-    // Capture _before, _applyColor, and _fgColor from the untouched active map
-    // BEFORE writing _plan.coords so pre-existing obstacle walls and colors
-    // inside _plan.bounds remain bit-exact across undo()/redo().
+    // Capture _before, _startCoord, _targetTile, and active pen colors from the
+    // untouched map BEFORE writing _plan.coords so pre-existing obstacle walls
+    // and colors inside _plan.bounds remain bit-exact across undo()/redo().
     if (!_captured) {
+        if (_plan.coords.empty()) {
+            return;
+        }
+        _startCoord = _plan.coords.front();
+        const int map_width = _state->getMapSize().width();
+        const State::MapBuffer& active_map = _state->getMapBuffer();
+        const size_t start_linear = static_cast<size_t>(_startCoord.y()) * static_cast<size_t>(map_width)
+            + static_cast<size_t>(_startCoord.x());
+        if (start_linear >= active_map.size()) {
+            return;
+        }
+        _targetTile = active_map[start_linear];
         _applyColor = (_state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR);
         _fgColor = static_cast<uint8_t>(_state->getGlobalColorForPen(State::PEN_FOREGROUND));
         _applyScreenColor = _applyColor && !_state->screenColorMaps().empty();
         _screenColor = ActiveGlobalScreenColor(*_state);
         _before = _state->captureMapPatch(_plan.bounds);
         _captured = true;
+
+        _state->_applyFloodFillCoords(_plan.coords, _tileIdx, _applyColor, _fgColor, _applyScreenColor, _screenColor);
+        // Release the potentially large coordinate list immediately after initial
+        // execution; subsequent redo() calls recompute the exact region from
+        // `_startCoord` and `_targetTile` on the restored map.
+        _plan.coords.clear();
+        _plan.coords.shrink_to_fit();
+        return;
     }
 
-    _state->_applyFloodFillCoords(_plan.coords, _tileIdx, _applyColor, _fgColor, _applyScreenColor, _screenColor);
+    const State::FloodFillPlan recomputed = _state->collectFloodFillRegion(_startCoord, _targetTile, _tileIdx);
+    if (recomputed.coords.empty()) {
+        return;
+    }
+    _state->_applyFloodFillCoords(recomputed.coords, _tileIdx, _applyColor, _fgColor, _applyScreenColor, _screenColor);
 }
 
 PaintMapCommand::PaintMapCommand(
@@ -2037,18 +2057,21 @@ void ClearMapCommand::undo()
 void ClearMapCommand::redo()
 {
     _state->_setMapIndex(_mapIndex);
-    // Snapshot both tile and color planes plus active mode/pen on initial redo()
-    // so undo()/redo() remains deterministic after subsequent mode or pen changes.
+    // Snapshot the tile plane plus active mode/pen on initial redo() — and copy
+    // color planes only when `_applyColor` is active — so undo()/redo() remains
+    // deterministic without retaining unused color buffers.
     if (!_captured) {
         _mapSize = _state->getMapSize();
         _oldMap = _state->getMapBuffer();
-        _oldColorMap = _state->getColorMapBuffer();
-        if (const State::ScreenColorMapBuffer* const active_screen_map = _state->screenColorMapAt(_mapIndex);
-            active_screen_map != nullptr) {
-            _oldScreenColorMap = *active_screen_map;
-        }
         _applyColor = (_state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR);
         _fgColor = static_cast<uint8_t>(_state->getGlobalColorForPen(State::PEN_FOREGROUND));
+        if (_applyColor) {
+            _oldColorMap = _state->getColorMapBuffer();
+            if (const State::ScreenColorMapBuffer* const active_screen_map = _state->screenColorMapAt(_mapIndex);
+                active_screen_map != nullptr) {
+                _oldScreenColorMap = *active_screen_map;
+            }
+        }
         _applyScreenColor = _applyColor && !_oldScreenColorMap.empty();
         _screenColor = ActiveGlobalScreenColor(*_state);
         _captured = true;
@@ -2595,10 +2618,7 @@ void SwapCharsCommand::redo()
 {
     EnsureActiveBank(_state, _bankIndex);
     if (!_captured) {
-        const State::TileProperties tile_properties = _state->getTileProperties();
-        const bool modifies_maps = (tile_properties.size == QSize(1, 1))
-            && ((tile_properties.layoutMode == State::TILE_LAYOUT_FORMULA && tile_properties.interleaved == 1)
-                || tile_properties.layoutMode == State::TILE_LAYOUT_FORMULA_SHEET);
+        const bool modifies_maps = _state->isIdentity1x1FormulaLayout();
         _before = _state->_captureFullAssetSnapshot(modifies_maps);
         _captured = true;
     }
@@ -2659,10 +2679,7 @@ void ModifyCharSlotCommand::redo()
 {
     EnsureActiveBank(_state, _bankIndex);
     if (!_captured) {
-        const State::TileProperties tile_properties = _state->getTileProperties();
-        const bool modifies_maps = (tile_properties.size == QSize(1, 1))
-            && ((tile_properties.layoutMode == State::TILE_LAYOUT_FORMULA && tile_properties.interleaved == 1)
-                || tile_properties.layoutMode == State::TILE_LAYOUT_FORMULA_SHEET);
+        const bool modifies_maps = _state->isIdentity1x1FormulaLayout();
         _before = _state->_captureFullAssetSnapshot(modifies_maps);
         _captured = true;
     }
@@ -3360,7 +3377,9 @@ void DeleteCharsetBankCommand::undo()
         _beforeMapBanks,
         _beforeRoomBanks,
         &_beforeTerrainSets,
-        &_beforeAnimationSet);
+        &_beforeAnimationSet,
+        &_beforeFontKerning,
+        &_beforeMaps);
 }
 
 void DeleteCharsetBankCommand::redo()
@@ -3373,6 +3392,8 @@ void DeleteCharsetBankCommand::redo()
         for (int i = 0; i < _state->getMapCount(); ++i) {
             _beforeRoomBanks.push_back(_state->roomBankOverridesForMap(i));
         }
+        _beforeMaps = _state->maps();
+        _beforeFontKerning = _state->fontKerning();
         _beforeTerrainSets = _state->terrainSets();
         _beforeAnimationSet = _state->animationSet();
         _captured = true;

@@ -1451,6 +1451,16 @@ public:
     {
         return _tileProperties.layoutMode == TILE_LAYOUT_ARBITRARY;
     }
+    // Returns true when 1x1 Formulaic tile indices map 1:1 onto every active
+    // character (`maxTiles() == activeCharCount()`), so character slot shifts
+    // and swaps can safely remap tile-indexed tables and maps.
+    [[nodiscard]] bool isIdentity1x1FormulaLayout() const noexcept
+    {
+        return _tileProperties.size == QSize(1, 1)
+            && ((_tileProperties.layoutMode == TILE_LAYOUT_FORMULA && _tileProperties.interleaved == 1)
+                || _tileProperties.layoutMode == TILE_LAYOUT_FORMULA_SHEET)
+            && maxTiles() == activeCharCount();
+    }
     [[nodiscard]] bool isValidTileIndex(int tileIndex) const noexcept;
     // Resolves the character index (0..activeCharCount() - 1, or -1 if out of
     // bounds) at (subX, subY) within `tileIndex`.
@@ -1907,7 +1917,6 @@ public slots:
     void setMapIndex(int mapIndex);
 
 signals:
-    void fileLoaded();
     void tilePropertiesUpdated();
     // Emitted when _tileTable changes (tileIndex >= 0 for a single-tile cell
     // edit, -1 for a bulk or layout change).
@@ -2145,6 +2154,13 @@ protected:
     // fields between `_activeBankIndex` and `nextBankIndex`.
     void _switchActiveBankBuffers(int nextBankIndex) noexcept;
     void _syncActiveBankToContext();
+    // Clamps `_activeRoomIndex` to the current map's room count, syncs the
+    // active charset bank if the room changed, and emits map-size/room/entity
+    // change notifications.
+    void _reconcileActiveRoomAndNotifyMapSize(bool emitMapContent);
+    // Clamps `_tileIndex`/`_charIndex`, increments `_tileTableRevision`, and
+    // emits the standard active-bank refresh signal burst.
+    void _clampSelectionAndEmitBankSwitchSignals(bool emitBankMetadata = false);
     void _insertCharsetBank(int insertIndex, const CharsetBank& bank, int selectBankIndex = -1);
     void _removeCharsetBank(int bankIndex, int nextActiveBankIndex = -1);
     void _renameCharsetBank(int bankIndex, const QString& name);
@@ -2158,7 +2174,8 @@ protected:
         const std::vector<RoomBankMap>& roomBankOverrides,
         const std::vector<vchar64::TerrainSet>* restoreTerrainSets = nullptr,
         const vchar64::AnimationSet* restoreAnimationSet = nullptr,
-        const vchar64::FontKerningTable* restoreKerning = nullptr);
+        const vchar64::FontKerningTable* restoreKerning = nullptr,
+        const std::vector<MapBuffer>* restoreMaps = nullptr);
     void _setEntityTypes(const std::vector<vchar64::EntityType>& types);
     void _setMapEntityLayer(int mapIndex, const vchar64::MapEntityLayer& layer);
     void _setAnimationSet(const vchar64::AnimationSet& animSet);

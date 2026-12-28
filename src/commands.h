@@ -621,10 +621,16 @@ public:
     void undo() override;
     void redo() override;
 
+    // Exposes retained plan coordinate count/capacity (0 after first redo()) for tests.
+    [[nodiscard]] size_t retainedPlanCoordCount() const noexcept { return _plan.coords.size(); }
+    [[nodiscard]] size_t retainedPlanCoordCapacity() const noexcept { return _plan.coords.capacity(); }
+
 private:
     State* _state;
     int _mapIndex = 0;
     uint16_t _tileIdx = 0U;
+    QPoint _startCoord { -1, -1 };
+    uint16_t _targetTile = 0U;
     State::FloodFillPlan _plan { };
     MapRegionPatch _before { };
     bool _applyColor = false;
@@ -1504,6 +1510,8 @@ private:
     int _beforeActiveBank = 0;
     std::vector<int> _beforeMapBanks;
     std::vector<State::RoomBankMap> _beforeRoomBanks;
+    std::vector<State::MapBuffer> _beforeMaps;
+    vchar64::FontKerningTable _beforeFontKerning;
     std::vector<vchar64::TerrainSet> _beforeTerrainSets;
     vchar64::AnimationSet _beforeAnimationSet;
     bool _captured = false;

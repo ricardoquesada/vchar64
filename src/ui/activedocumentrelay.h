@@ -55,7 +55,6 @@ public slots:
 signals:
     void activeStateChanged(State* activeState);
 
-    void fileLoaded();
     void tilePropertiesUpdated();
     void tileCompositionUpdated(int tileIndex);
     void mapSizeUpdated();

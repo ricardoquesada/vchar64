@@ -246,6 +246,9 @@ private slots:
     void testWave2BitmapFlattenSwapTilesRoomColorTransformsAndPngPaths();
     void testWave3StateRoomsFormulaSheetBanksKeymapAndAtlasCache();
     void testWave4CoreDefensiveInvariants();
+    void testCharSlotShiftAndSwapInNonDividing1x1SheetLayout();
+    void testMultiBankTileEditsPreserveFontKerning();
+    void testAuditWave6DeleteBankClampingAndFillMapCoordRelease();
 };
 
 void TestStateAndCommands::initTestCase()
@@ -10814,6 +10817,344 @@ void TestStateAndCommands::testWave4CoreDefensiveInvariants()
         QCOMPARE(state.findTileUsagesInMap(5, 0).size(), static_cast<size_t>(0U));
         QCOMPARE(state.findTileUsagesInMap(5, 1).size(), static_cast<size_t>(16U));
         QCOMPARE(state.countTileUsagesAcrossMaps(5), 16);
+    }
+}
+
+void TestStateAndCommands::testCharSlotShiftAndSwapInNonDividing1x1SheetLayout()
+{
+    State state;
+    state.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
+    state.setMapSize(QSize(4, 2));
+
+    // 1x1 2D Sheet with row stride 10 in Hi-Res yields 25 rows * 10 cols = 250 tiles,
+    // strictly less than activeCharCount() == 256.
+    const State::TileProperties sheet_props {
+        QSize(1, 1),
+        10,
+        State::TILE_LAYOUT_FORMULA_SHEET,
+        0
+    };
+    state.setTileProperties(sheet_props);
+    QCOMPARE(state.activeCharCount(), 256);
+    QCOMPARE(state.maxTiles(), 250);
+    QVERIFY(!state.isIdentity1x1FormulaLayout());
+
+    // Populate distinctive glyph bytes, map cells (including tile 249), tile tags,
+    // tile names, terrain sets, and font kerning (all 250-tile indexed).
+    State::CharsetBuffer charset = State::makeDefaultCharsetBuffer(256);
+    for (int ch = 0; ch < 256; ++ch) {
+        std::fill_n(charset.data() + static_cast<size_t>(ch) * 8U, 8U, static_cast<uint8_t>(ch & 0xFF));
+    }
+    state.setCharsetBytes(charset.data(), charset.size());
+    state.mapPaint(QPoint(0, 0), 0, false);
+    state.mapPaint(QPoint(1, 0), 5, false);
+    state.mapPaint(QPoint(2, 0), 249, false);
+    state.setTileTagDirect(0, 3U);
+    state.setTileTagDirect(249, 7U);
+    state.setTileNameDirect(0, QStringLiteral("Zero"));
+    state.setTileNameDirect(249, QStringLiteral("LastTile"));
+
+    vchar64::FontKerningTable kerning;
+    kerning.enabled = true;
+    kerning.glyphs.assign(250U, vchar64::GlyphSpacingMetric { 0, 8U, 0U });
+    kerning.glyphs[249] = vchar64::GlyphSpacingMetric { 1, 6U, U'Z' };
+    kerning.setPairDelta(5U, 249U, -2);
+    state.setFontKerningDirect(kerning);
+
+    vchar64::TerrainSet terrain_set;
+    terrain_set.name = QStringLiteral("SheetTerrain");
+    terrain_set.bankIndex = 0;
+    terrain_set.terrains.push_back(vchar64::TerrainEntry { QStringLiteral("Grass"), QColor(Qt::green) });
+    const vchar64::TerrainTileMask expected_mask { 1U, { 1U, 1U, 1U, 1U } };
+    terrain_set.tileMasks[249U] = expected_mask;
+    state.setTerrainSetsDirect({ terrain_set });
+    state.clearUndoStack();
+
+    const auto assert_invariants = [&]() {
+        QCOMPARE(state.maxTiles(), 250);
+        for (const uint16_t cell : state.map()) {
+            QVERIFY2(static_cast<int>(cell) < state.maxTiles(), "Map cell exceeded maxTiles()");
+        }
+        QCOMPARE(state.fontKerning().glyphs.size(), static_cast<size_t>(250U));
+        QCOMPARE(state.fontKerning().pairDelta(5U, 249U), int16_t { -2 });
+        QCOMPARE(state.getTileTag(249), uint8_t { 7U });
+        QCOMPARE(state.getTileName(249), QStringLiteral("LastTile"));
+        QCOMPARE(state.terrainSets().size(), static_cast<size_t>(1U));
+        QCOMPARE(state.terrainSets()[0].tileMasks.at(249U), expected_mask);
+    };
+
+    // 1. Insert char slot 0 + Undo + Redo (previously overflowed 250-element buffers up to 255).
+    state.charInsertAt(0);
+    QCOMPARE(state.charset()[0], uint8_t { 0U });
+    QCOMPARE(state.charset()[8], uint8_t { 0U });
+    QCOMPARE(state.charset()[16], uint8_t { 1U });
+    assert_invariants();
+
+    state.undo();
+    QCOMPARE(state.charset(), charset);
+    assert_invariants();
+
+    state.redo();
+    QCOMPARE(state.charset()[16], uint8_t { 1U });
+    assert_invariants();
+    state.undo();
+
+    // 2. Delete char slot 0 + Undo + Redo.
+    state.charDeleteAt(0);
+    QCOMPARE(state.charset()[0], uint8_t { 1U });
+    QCOMPARE(state.charset()[255U * 8U], uint8_t { 0U });
+    assert_invariants();
+
+    state.undo();
+    QCOMPARE(state.charset(), charset);
+    assert_invariants();
+
+    state.redo();
+    QCOMPARE(state.charset()[0], uint8_t { 1U });
+    assert_invariants();
+    state.undo();
+
+    // 3. Swap char 0 with out-of-tile-range char 255 + Undo + Redo.
+    state.swapChars(0, 255);
+    QCOMPARE(state.charset()[0], uint8_t { 255U });
+    QCOMPARE(state.charset()[255U * 8U], uint8_t { 0U });
+    assert_invariants();
+
+    state.undo();
+    QCOMPARE(state.charset(), charset);
+    assert_invariants();
+
+    state.redo();
+    QCOMPARE(state.charset()[0], uint8_t { 255U });
+    assert_invariants();
+}
+
+void TestStateAndCommands::testMultiBankTileEditsPreserveFontKerning()
+{
+    State state;
+    state.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
+    state.setMapSize(QSize(4, 2));
+
+    // Bank 0 starts with 10 Arbitrary tiles.
+    const State::TileProperties bank0_props { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 10 };
+    std::vector<uint16_t> bank0_table(10U);
+    for (uint16_t i = 0U; i < 10U; ++i) {
+        bank0_table[i] = i;
+    }
+    QVERIFY(state.setTileTableDirect(bank0_props, bank0_table));
+
+    // Bank 1 has 50 Arbitrary tiles.
+    const int bank1_index = state.addCharsetBank(QStringLiteral("Bank1"), -1, nullptr, -1, -1);
+    QCOMPARE(bank1_index, 1);
+    state.setActiveBankIndex(1);
+    const State::TileProperties bank1_props { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 50 };
+    std::vector<uint16_t> bank1_table(50U);
+    for (uint16_t i = 0U; i < 50U; ++i) {
+        bank1_table[i] = i;
+    }
+    QVERIFY(state.setTileTableDirect(bank1_props, bank1_table));
+
+    // Switch back to smaller Bank 0 (10 tiles) while Bank 1 has 50 tiles.
+    state.setActiveBankIndex(0);
+    QCOMPARE(state.maxTiles(), 10);
+    QCOMPARE(state.maxTilesForBank(1), 50);
+    QCOMPARE(state.maxTilesAcrossBanks(), 50);
+
+    const vchar64::GlyphSpacingMetric metric_20 { 1, 6U, U'A' };
+    const vchar64::GlyphSpacingMetric metric_35 { -1, 7U, U'V' };
+    vchar64::FontKerningTable kerning;
+    kerning.enabled = true;
+    kerning.glyphs.assign(50U, vchar64::GlyphSpacingMetric { 0, 8U, 0U });
+    kerning.glyphs[20] = metric_20;
+    kerning.glyphs[35] = metric_35;
+    kerning.setPairDelta(20U, 35U, -3);
+    state.setFontKerningDirect(kerning);
+    state.clearUndoStack();
+
+    const auto assert_bank1_kerning_intact = [&]() {
+        QVERIFY(state.fontKerning().enabled);
+        QCOMPARE(state.fontKerning().glyphs.size(), static_cast<size_t>(50U));
+        QCOMPARE(state.fontKerning().glyphs[20], metric_20);
+        QCOMPARE(state.fontKerning().glyphs[35], metric_35);
+        QCOMPARE(state.fontKerning().pairDelta(20U, 35U), int16_t { -3 });
+    };
+
+    // 1. tileAdd() + Undo on Bank 0.
+    state.tileAdd();
+    QCOMPARE(state.maxTiles(), 11);
+    assert_bank1_kerning_intact();
+    state.undo();
+    QCOMPARE(state.maxTiles(), 10);
+    assert_bank1_kerning_intact();
+
+    // 2. tileDuplicate() + Undo on Bank 0.
+    state.tileDuplicate(2);
+    QCOMPARE(state.maxTiles(), 11);
+    assert_bank1_kerning_intact();
+    state.undo();
+    QCOMPARE(state.maxTiles(), 10);
+    assert_bank1_kerning_intact();
+
+    // 3. tileDelete() + Undo on Bank 0.
+    state.tileDelete(2);
+    QCOMPARE(state.maxTiles(), 9);
+    assert_bank1_kerning_intact();
+    state.undo();
+    QCOMPARE(state.maxTiles(), 10);
+    assert_bank1_kerning_intact();
+
+    // 4. swapTiles() + Undo on Bank 0.
+    state.swapTiles(1, 3);
+    assert_bank1_kerning_intact();
+    state.undo();
+    assert_bank1_kerning_intact();
+
+    // 5. replaceTileset() + Undo on Bank 0.
+    const State::TileProperties replaced_props { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 8 };
+    const std::vector<uint16_t> replaced_table { 0U, 1U, 2U, 3U, 4U, 5U, 6U, 7U };
+    state.replaceTileset(replaced_props, replaced_table);
+    QCOMPARE(state.maxTiles(), 8);
+    assert_bank1_kerning_intact();
+    state.undo();
+    QCOMPARE(state.maxTiles(), 10);
+    assert_bank1_kerning_intact();
+
+    // 6. setTileProperties() + Undo (`_restoreTileProperties()`) on Bank 0.
+    const State::TileProperties grown_props { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 12 };
+    state.setTileProperties(grown_props);
+    QCOMPARE(state.maxTiles(), 12);
+    assert_bank1_kerning_intact();
+    state.undo();
+    QCOMPARE(state.maxTiles(), 10);
+    assert_bank1_kerning_intact();
+}
+
+void TestStateAndCommands::testAuditWave6DeleteBankClampingAndFillMapCoordRelease()
+{
+    // 1. [#10] Deleting a larger charset bank clamps remapped map cells (both whole-map
+    //    and room-override maps) against Bank 0's tile count and normalizes `_fontKerning`,
+    //    and Undo restores both `_maps` and `_fontKerning` bit-for-bit.
+    {
+        State state;
+        QVERIFY(state.setTileTableDirect(
+            State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 8 },
+            { 0U, 1U, 2U, 3U, 4U, 5U, 6U, 7U }));
+        state.setMapSize(QSize(4, 2));
+        state.setRoomGrid(State::RoomGridConfig { true, QSize(2, 2), false });
+        state.mapAdd(); // Map 1 (whole-map Bank 1)
+        state.setMapIndex(0);
+
+        const int bank1 = state.addCharsetBank(QStringLiteral("LargeBank"));
+        QCOMPARE(bank1, 1);
+        state.setActiveBankIndex(1);
+        std::vector<uint16_t> bank1_table(32U);
+        for (size_t i = 0U; i < bank1_table.size(); ++i) {
+            bank1_table[i] = static_cast<uint16_t>(i);
+        }
+        QVERIFY(state.setTileTableDirect(
+            State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 32 },
+            bank1_table));
+        QCOMPARE(state.maxTilesForBank(0), 8);
+        QCOMPARE(state.maxTilesForBank(1), 32);
+
+        // Map 0: Room 0 uses Bank 0 (tile 5), Room 1 overrides to Bank 1 (tile 25).
+        state.setMapBankIndex(0, 0);
+        state.setRoomBankOverride(0, 1, 1);
+        state.setMapIndex(0);
+        state.mapPaint(QPoint(0, 0), 5, false);
+        state.mapPaint(QPoint(2, 0), 25, false);
+        state.mapPaint(QPoint(3, 1), 31, false);
+
+        // Map 1: whole-map assigned to Bank 1 (tiles 20 and 30).
+        state.setMapBankIndex(1, 1);
+        state.setMapIndex(1);
+        state.mapPaint(QPoint(0, 0), 20, false);
+        state.mapPaint(QPoint(3, 1), 30, false);
+
+        // Enable proportional kerning sized to maxTilesAcrossBanks() == 32 with upper-bank pairs.
+        vchar64::FontKerningTable kerning;
+        kerning.enabled = true;
+        kerning.glyphs.assign(32U, vchar64::GlyphSpacingMetric { 0, 8U, 0U });
+        kerning.glyphs[20] = vchar64::GlyphSpacingMetric { 1, 6U, U'A' };
+        kerning.glyphs[30] = vchar64::GlyphSpacingMetric { -1, 7U, U'V' };
+        kerning.setPairDelta(20U, 30U, -3);
+        state.setFontKerningDirect(kerning);
+        state.clearUndoStack();
+
+        QSignalSpy kerning_spy(&state, &State::fontKerningUpdated);
+        state.deleteCharsetBank(1);
+
+        QCOMPARE(state.bankCount(), 1);
+        QCOMPARE(state.maxTilesForBank(0), 8);
+        // Map 0 Room 0 untouched (5), Room 1 clamped from 25/31 -> 7.
+        QCOMPARE(state.maps()[0][0U], uint16_t { 5U });
+        QCOMPARE(state.maps()[0][2U], uint16_t { 7U });
+        QCOMPARE(state.maps()[0][7U], uint16_t { 7U });
+        // Map 1 clamped from 20/30 -> 7.
+        QCOMPARE(state.maps()[1][0U], uint16_t { 7U });
+        QCOMPARE(state.maps()[1][7U], uint16_t { 7U });
+        // Kerning normalized to Bank 0's 8 tiles and upper-bank pair pruned.
+        QCOMPARE(state.fontKerning().glyphs.size(), static_cast<size_t>(8U));
+        QCOMPARE(state.fontKerning().pairDelta(20U, 30U), int16_t { 0 });
+        QVERIFY(kerning_spy.count() >= 1);
+
+        // Undo restores Bank 1, original map cells (25, 31, 20, 30), and full 32-glyph kerning.
+        state.undo();
+        QCOMPARE(state.bankCount(), 2);
+        QCOMPARE(state.maps()[0][0U], uint16_t { 5U });
+        QCOMPARE(state.maps()[0][2U], uint16_t { 25U });
+        QCOMPARE(state.maps()[0][7U], uint16_t { 31U });
+        QCOMPARE(state.maps()[1][0U], uint16_t { 20U });
+        QCOMPARE(state.maps()[1][7U], uint16_t { 30U });
+        QCOMPARE(state.fontKerning().glyphs.size(), static_cast<size_t>(32U));
+        QCOMPARE(state.fontKerning().glyphs[20], (vchar64::GlyphSpacingMetric { 1, 6U, U'A' }));
+        QCOMPARE(state.fontKerning().pairDelta(20U, 30U), int16_t { -3 });
+    }
+
+    // 2. [#13] FillMapCommand releases `_plan.coords` immediately after first redo()
+    //    and recomputes cleanly on subsequent redo() calls while preserving interior walls;
+    //    ClearMapCommand in GLOBAL foreground mode leaves color map untouched across undo/redo.
+    {
+        State state;
+        state.setMapSize(QSize(6, 5));
+        state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_GLOBAL);
+        state.mapClear(1);
+        // Place an interior wall at (2, 2) and an enclosed cell check.
+        state.mapPaint(QPoint(2, 2), 9, false);
+        state.clearUndoStack();
+
+        State::FloodFillPlan plan = state.collectFloodFillRegion(QPoint(0, 0), 1U, 4U);
+        QCOMPARE(plan.coords.size(), static_cast<size_t>(29U));
+
+        auto* const fill_cmd = new FillMapCommand(&state, std::move(plan), 4U);
+        state.getUndoStack()->push(fill_cmd);
+
+        QCOMPARE(fill_cmd->retainedPlanCoordCount(), static_cast<size_t>(0U));
+        QCOMPARE(fill_cmd->retainedPlanCoordCapacity(), static_cast<size_t>(0U));
+        QCOMPARE(state.getTileIndexFromMap(QPoint(0, 0)), 4);
+        QCOMPARE(state.getTileIndexFromMap(QPoint(5, 4)), 4);
+        QCOMPARE(state.getTileIndexFromMap(QPoint(2, 2)), 9);
+
+        state.undo();
+        QCOMPARE(state.getTileIndexFromMap(QPoint(0, 0)), 1);
+        QCOMPARE(state.getTileIndexFromMap(QPoint(5, 4)), 1);
+        QCOMPARE(state.getTileIndexFromMap(QPoint(2, 2)), 9);
+
+        state.redo();
+        QCOMPARE(fill_cmd->retainedPlanCoordCount(), static_cast<size_t>(0U));
+        QCOMPARE(state.getTileIndexFromMap(QPoint(0, 0)), 4);
+        QCOMPARE(state.getTileIndexFromMap(QPoint(5, 4)), 4);
+        QCOMPARE(state.getTileIndexFromMap(QPoint(2, 2)), 9);
+
+        // ClearMapCommand in GLOBAL mode does not copy/alter the color map.
+        state.colorMapPaint(QRect(0, 0, 2, 2), 6);
+        state.clearUndoStack();
+        state.mapClear(3);
+        QCOMPARE(state.getTileIndexFromMap(QPoint(0, 0)), 3);
+        QCOMPARE(state.getColorFromMap(QPoint(0, 0)), 6);
+        state.undo();
+        QCOMPARE(state.getTileIndexFromMap(QPoint(0, 0)), 4);
+        QCOMPARE(state.getColorFromMap(QPoint(0, 0)), 6);
     }
 }
 
