@@ -3247,7 +3247,6 @@ struct NativeFormulaicMatch {
     int tile_width,
     int tile_height,
     int char_budget,
-    int max_linear_tiles,
     int max_interleaved,
     double reuse_ratio) noexcept
 {
@@ -3289,9 +3288,13 @@ struct NativeFormulaicMatch {
         }
 
         // Interleaved check (vote on step = block[1] - block[0] in [2..max_interleaved]).
-        if (tile_area >= 2 && base_char < max_linear_tiles) {
+        // Require `base_char < step` to match `State::formulaTileFromCharIndex()`'s
+        // `% step` decoding so modulo-aliased blocks cannot vote for a false stride.
+        if (tile_area >= 2) {
             const int step = static_cast<int>(block[1]) - base_char;
-            if (step >= 2 && step <= max_interleaved && (base_char + (tile_area - 1) * step) < char_budget) {
+            if (step >= 2 && step <= max_interleaved
+                && base_char < step
+                && (base_char + (tile_area - 1) * step) < char_budget) {
                 bool matched = true;
                 for (int sub_y = 0; sub_y < tile_height && matched; ++sub_y) {
                     for (int sub_x = 0; sub_x < tile_width; ++sub_x) {
@@ -4159,7 +4162,6 @@ LiveScreenTilesetOutput DetectLiveScreenTilesets(
                 tile_width,
                 tile_height,
                 char_budget,
-                max_linear_tiles,
                 max_interleaved,
                 reuse_ratio);
 

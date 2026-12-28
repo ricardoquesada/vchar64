@@ -306,6 +306,8 @@ private slots:
     // Multi-charset VICE import (Bank-aware Merge + Opt-in Extra Charsets)
     void testViceRipSessionMultiCharsetNewProjectAndMergePayload();
     void testApplyViceMergeToStateMultiCharsetBanksAndUndoRedo();
+    void testWave2ViceMergeBankBindingBeforeMapReplaceAndNewTab();
+    void testWave3VicClusterPassBScanSessionClearAndCapacity();
 };
 
 void TestViceStudio::initTestCase()
@@ -7205,6 +7207,254 @@ void TestViceStudio::testApplyViceMergeToStateMultiCharsetBanksAndUndoRedo()
         QVERIFY(!vchar64::ApplyViceMergeToState(small_target, bad_extra, replace_sel).isOk());
         QCOMPARE(small_target.undoStack()->count(), 0);
         QCOMPARE(small_target.bankCount(), 1);
+    }
+}
+
+void TestViceStudio::testWave2ViceMergeBankBindingBeforeMapReplaceAndNewTab()
+{
+    auto make_filled_charset = [](uint8_t byte_value) {
+        return State::CharsetBuffer(static_cast<size_t>(State::CHAR_BUFFER_SIZE), byte_value);
+    };
+
+    // Case 1: kReplaceActiveMap + kAddNewBank into a larger tileset (16 -> 80 tiles)
+    // must bind Map 0 to the new bank (and clear stale room bank overrides pointing
+    // at a smaller bank) BEFORE painting cells so tiles >= 16 are NOT clamped to 15.
+    // Undo/Redo must revert cleanly.
+    {
+        State target;
+        target.setCharacterModeDirect(State::CHARACTER_MODE_MULTICOLOR);
+        std::vector<uint16_t> bank0_table(16U * 4U, uint16_t { 2U });
+        QVERIFY(target.setTileTableDirect(
+            State::TileProperties { QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 16 },
+            bank0_table));
+        const int existing_bank1 = target.addCharsetBank(QStringLiteral("SmallBank1"), -1, nullptr, -1, -1);
+        QCOMPARE(existing_bank1, 1);
+        target.setTileProperties(State::TileProperties { QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 16 });
+        target.setMapBankIndex(0, 1);
+        State::MapBuffer map0(4U * 4U, uint16_t { 5U });
+        QVERIFY(target.replaceActiveMapDirect(QSize(4, 4), map0, State::ColorMapBuffer(16U, uint8_t { 1U })));
+        State::RoomGridConfig grid;
+        grid.enabled = true;
+        grid.roomSize = QSize(2, 2);
+        target.setRoomGridDirect(grid);
+        target.setRoomBankOverride(0, 0, 0);
+        QCOMPARE(target.roomBankOverride(0, 0), 0);
+        target.clearUndoStack();
+
+        vchar64::ViceMergePayload payload;
+        payload.characterMode = State::CHARACTER_MODE_MULTICOLOR;
+        payload.charset = make_filled_charset(0xABU);
+        payload.primaryCharsetBankName = QStringLiteral("LargeBank");
+        payload.tileProperties = State::TileProperties { QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 80 };
+        payload.tileTable.assign(80U * 4U, uint16_t { 4U });
+        payload.mapSize = QSize(4, 4);
+        payload.mapCells.assign(16U, uint16_t { 65U });
+        payload.colorCells.assign(16U, uint8_t { 3U });
+
+        vchar64::ViceMergeSelection sel;
+        sel.importCharset = true;
+        sel.charsetMode = vchar64::ViceCharsetMergeMode::kAddNewBank;
+        sel.importTileset = true;
+        sel.importMap = true;
+        sel.mapMode = vchar64::ViceMapMergeMode::kReplaceActiveMap;
+
+        const vchar64::Result<vchar64::ImportReport> merged = vchar64::ApplyViceMergeToState(target, payload, sel);
+        QVERIFY2(merged.isOk(), qPrintable(merged.isOk() ? QString() : merged.error().detail));
+        QCOMPARE(target.bankCount(), 3);
+        QCOMPARE(target.activeBankIndex(), 2);
+        QCOMPARE(target.mapBankIndex(0), 2);
+        QVERIFY(!target.hasRoomBankOverrides(0));
+        QCOMPARE(target.getTileIndexFromMap(0, QPoint(0, 0)), 65);
+        QCOMPARE(target.getTileIndexFromMap(0, QPoint(3, 3)), 65);
+
+        target.undo();
+        QCOMPARE(target.bankCount(), 2);
+        QCOMPARE(target.activeBankIndex(), 1);
+        QCOMPARE(target.mapBankIndex(0), 1);
+        QCOMPARE(target.roomBankOverride(0, 0), 0);
+        QCOMPARE(target.getTileIndexFromMap(0, QPoint(0, 0)), 5);
+
+        target.redo();
+        QCOMPARE(target.bankCount(), 3);
+        QCOMPARE(target.mapBankIndex(0), 2);
+        QVERIFY(!target.hasRoomBankOverrides(0));
+        QCOMPARE(target.getTileIndexFromMap(0, QPoint(0, 0)), 65);
+    }
+
+    // Case 2: kAddNewMapTab when adds_primary_bank is false and Bank 1 (80 tiles)
+    // is active must bind the new map tab to Bank 1 (not Bank 0).
+    {
+        State target;
+        target.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
+        std::vector<uint16_t> bank0_table(16U, uint16_t { 1U });
+        QVERIFY(target.setTileTableDirect(
+            State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 16 },
+            bank0_table));
+        const int bank1 = target.addCharsetBank(QStringLiteral("Bank1"), -1, nullptr, -1, -1);
+        QCOMPARE(bank1, 1);
+        target.setTileProperties(State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 80 });
+        target.clearUndoStack();
+
+        vchar64::ViceMergePayload payload;
+        payload.characterMode = State::CHARACTER_MODE_HIRES;
+        payload.tileProperties = target.getTileProperties();
+        payload.mapSize = QSize(4, 2);
+        payload.mapCells.assign(8U, uint16_t { 65U });
+
+        vchar64::ViceMergeSelection sel;
+        sel.importCharset = false;
+        sel.importTileset = false;
+        sel.importMap = true;
+        sel.mapMode = vchar64::ViceMapMergeMode::kAddNewMapTab;
+        sel.newMapName = QStringLiteral("Bank1Map");
+
+        const vchar64::Result<vchar64::ImportReport> merged = vchar64::ApplyViceMergeToState(target, payload, sel);
+        QVERIFY2(merged.isOk(), qPrintable(merged.isOk() ? QString() : merged.error().detail));
+        QCOMPARE(target.getMapCount(), 2);
+        QCOMPARE(target.getMapIndex(), 1);
+        QCOMPARE(target.mapBankIndex(1), 1);
+        QCOMPARE(target.getTileIndexFromMap(1, QPoint(0, 0)), 65);
+
+        target.undo();
+        QCOMPARE(target.getMapCount(), 1);
+        target.redo();
+        QCOMPARE(target.getMapCount(), 2);
+        QCOMPARE(target.mapBankIndex(1), 1);
+        QCOMPARE(target.getTileIndexFromMap(1, QPoint(0, 0)), 65);
+    }
+
+    // Case 3: kReplaceActiveMap + kReplaceActiveBank while Bank 1 (80 tiles) is active
+    // and Map 0 was bound to Bank 0 (16 tiles) rebinds Map 0 to Bank 1 before painting.
+    {
+        State target;
+        target.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
+        std::vector<uint16_t> bank0_table(16U, uint16_t { 1U });
+        QVERIFY(target.setTileTableDirect(
+            State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 16 },
+            bank0_table));
+        const int bank1 = target.addCharsetBank(QStringLiteral("Bank1"), -1, nullptr, -1, -1);
+        QCOMPARE(bank1, 1);
+        target.setTileProperties(State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 80 });
+        QCOMPARE(target.mapBankIndex(0), 0);
+        target.clearUndoStack();
+
+        vchar64::ViceMergePayload payload;
+        payload.characterMode = State::CHARACTER_MODE_HIRES;
+        payload.charset = make_filled_charset(0x7EU);
+        payload.tileProperties = State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 80 };
+        payload.tileTable.assign(80U, uint16_t { 3U });
+        payload.mapSize = QSize(4, 2);
+        payload.mapCells.assign(8U, uint16_t { 72U });
+
+        vchar64::ViceMergeSelection sel;
+        sel.importCharset = true;
+        sel.charsetMode = vchar64::ViceCharsetMergeMode::kReplaceActiveBank;
+        sel.importTileset = true;
+        sel.importMap = true;
+        sel.mapMode = vchar64::ViceMapMergeMode::kReplaceActiveMap;
+
+        const vchar64::Result<vchar64::ImportReport> merged = vchar64::ApplyViceMergeToState(target, payload, sel);
+        QVERIFY2(merged.isOk(), qPrintable(merged.isOk() ? QString() : merged.error().detail));
+        QCOMPARE(target.mapBankIndex(0), 1);
+        QCOMPARE(target.getTileIndexFromMap(0, QPoint(0, 0)), 72);
+    }
+}
+
+void TestViceStudio::testWave3VicClusterPassBScanSessionClearAndCapacity()
+{
+    // 1. #34: VicRegisterCluster::registerCount() includes d011 and d016.
+    {
+        vchar64::vice::VicRegisterCluster cluster;
+        QCOMPARE(cluster.registerCount(), 0);
+        cluster.d011 = 0x1BU;
+        QCOMPARE(cluster.registerCount(), 1);
+        cluster.d016 = 0x18U;
+        QCOMPARE(cluster.registerCount(), 2);
+        cluster.d018 = 0x14U;
+        cluster.d021 = 0x00U;
+        QCOMPARE(cluster.registerCount(), 4);
+    }
+
+    // 2. #35: ScanViceTilesetDiscoveries accepts unaligned charset (including $FC00 wrap),
+    //    supports isEcm = true, and deduplicates kRamTileTable hits.
+    {
+        std::array<uint8_t, 65536> ram { };
+        std::array<uint8_t, 1024> color_ram { };
+        std::array<uint8_t, 64> vic { };
+        vic[0x11U] = 0x5BU; // ECM enabled
+        vic[0x18U] = 0x14U;
+        const vchar64::Result<std::shared_ptr<const vchar64::vice::ViceSnapshot>> snap
+            = vchar64::vice::ViceSnapshot::fromRawMemory({ ram }, color_ram, vic, 0x03U, false, QStringLiteral("Wave3PassB"));
+        QVERIFY(snap.isOk());
+
+        // Unaligned wraparound address $FC00 (straddles $FFFF) + ECM mode must not crash or fail.
+        const vchar64::vice::ViceTilesetScanResult res = vchar64::vice::ScanViceTilesetDiscoveries(
+            *snap.value(),
+            0,
+            0xFC00U,
+            0x0400U,
+            false,
+            { },
+            { },
+            nullptr,
+            8,
+            /*isEcm=*/true);
+        QVERIFY(!res.wasCanceled);
+        QCOMPARE(res.charsetAddress, uint16_t { 0xFC00U });
+    }
+
+    // 3. #37: ViceRipSession::buildFinalizedNewProjectState() clears charColors & tileColors
+    //    and resets foregroundColorMode when importTileset == false even on 1x1 rips.
+    {
+        std::array<uint8_t, 65536> ram { };
+        std::array<uint8_t, 1024> color_ram { };
+        // Put distinctive 1x1 per-char colors at $5000.
+        for (size_t i = 0U; i < 256U; ++i) {
+            ram[0x5000U + i] = static_cast<uint8_t>((i % 7U) + 2U);
+        }
+        std::array<uint8_t, 64> vic { };
+        vic[0x11U] = 0x1BU;
+        vic[0x18U] = 0x14U;
+        const vchar64::Result<std::shared_ptr<const vchar64::vice::ViceSnapshot>> snap
+            = vchar64::vice::ViceSnapshot::fromRawMemory({ ram }, color_ram, vic, 0x03U, false, QStringLiteral("Wave3ClearColors"));
+        QVERIFY(snap.isOk());
+
+        vchar64::vice::ViceRipSession session;
+        session.setSnapshot(snap.value());
+        vchar64::vice::ViceRipConfig cfg = vchar64::vice::ViceRipSession::makeDefaultConfig(*snap.value());
+        cfg.tilesetMode = vchar64::vice::ViceTilesetMode::kStandard1x1;
+        cfg.tileOrCharColorRamAddress = 0x5000;
+        cfg.foregroundColorMode = static_cast<uint8_t>(State::FOREGROUND_COLOR_PER_CHAR_DEF);
+        session.setConfig(cfg);
+        QVERIFY(session.syncDirtyStages() != 0U);
+        QCOMPARE(session.previewState()->getForegroundColorMode(), State::FOREGROUND_COLOR_PER_CHAR_DEF);
+        QCOMPARE(session.previewState()->charColors()[1], uint8_t { 3U });
+
+        vchar64::ViceMergeSelection sel;
+        sel.importCharset = true;
+        sel.importTileset = false;
+        sel.importMap = true;
+        sel.importVicColors = true;
+        const vchar64::Result<std::unique_ptr<State>> finalized = session.buildFinalizedNewProjectState(sel);
+        QVERIFY2(finalized.isOk(), qPrintable(finalized.isOk() ? QString() : finalized.error().detail));
+        QCOMPARE(finalized.value()->getForegroundColorMode(), State::FOREGROUND_COLOR_PER_CHAR);
+        QCOMPARE(finalized.value()->charColors()[1], State::TILE_COLORS_DEFAULT);
+        QCOMPARE(finalized.value()->tileColors()[1], State::TILE_COLORS_DEFAULT);
+    }
+
+    // 4. #42: Lightweight CheckViceMergeBankCapacity & CheckViceMergeMapCapacity helpers.
+    {
+        State target;
+        target.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
+        vchar64::ViceMergeSelection sel;
+        sel.importCharset = true;
+        sel.charsetMode = vchar64::ViceCharsetMergeMode::kAddNewBank;
+        QVERIFY(vchar64::CheckViceMergeBankCapacity(target, 0, sel).isOk());
+        QVERIFY(!vchar64::CheckViceMergeBankCapacity(target, State::kMaxCharsetBanks, sel).isOk());
+
+        QVERIFY(vchar64::CheckViceMergeMapCapacity(target, QSize(40, 25), vchar64::ViceMapMergeMode::kAddNewMapTab).isOk());
+        QVERIFY(!vchar64::CheckViceMergeMapCapacity(target, QSize(0, 10), vchar64::ViceMapMergeMode::kAddNewMapTab).isOk());
+        QVERIFY(!vchar64::CheckViceMergeMapCapacity(target, QSize(State::kMaxMapDim + 1, 10), vchar64::ViceMapMergeMode::kReplaceActiveMap).isOk());
     }
 }
 

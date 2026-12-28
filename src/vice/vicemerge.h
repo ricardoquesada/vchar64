@@ -186,6 +186,21 @@ struct ViceTileMicroAtlas {
     const ViceMergePayload& payload,
     const ViceMergeSelection& selection);
 
+// Lightweight overload of CheckViceMergeBankCapacity() accepting only the count
+// of extra charset banks without requiring a materialized ViceMergePayload.
+[[nodiscard]] Result<void> CheckViceMergeBankCapacity(
+    const State& target,
+    int extraBankCount,
+    const ViceMergeSelection& selection);
+
+// Validates that `target` can add a new map tab of size `mapSize` (when
+// `mapMode == kAddNewMapTab`) or resize its active map to `mapSize` (when
+// `mapMode == kReplaceActiveMap`) within project map/cell limits.
+[[nodiscard]] Result<void> CheckViceMergeMapCapacity(
+    const State& target,
+    const QSize& mapSize,
+    ViceMapMergeMode mapMode);
+
 // Pre-validates all bounds, compatibility, and no-op conditions before opening
 // a QUndoStack macro, then executes selected merges atomically.
 //

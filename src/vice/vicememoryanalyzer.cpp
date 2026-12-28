@@ -1268,22 +1268,31 @@ void MarkPages(
     return page_map;
 }
 
-// Attaches the first live-screen-matched map from `maps` onto `scene`,
-// setting `scene.hasCustomMap` when a match is found.
+// Attaches the first live-screen-matched map from `maps` compatible with
+// `tileset` onto `scene`, setting `scene.hasCustomMap` when a match is found.
 void AttachMatchedLiveScreenMap(
     const std::vector<vchar64::vice::MapDiscovery>& maps,
+    const vchar64::vice::TilesetDiscovery& tileset,
     vchar64::vice::ViceSceneDiscovery& scene) noexcept
 {
+    const int max_allowed_tile = (tileset.sourceKind == vchar64::vice::TilesetSourceKind::kFormulaicCharset
+                                     || tileset.sourceKind == vchar64::vice::TilesetSourceKind::kSeuckBlocks)
+        ? std::max(0, tileset.tileCount - 1)
+        : (tileset.tileCount + 16);
     for (const vchar64::vice::MapDiscovery& map_discovery : maps) {
-        if (map_discovery.matchedLiveScreen) {
-            scene.hasCustomMap = true;
-            scene.recipe.config.mapRamAddress = static_cast<int32_t>(map_discovery.address);
-            scene.recipe.config.mapSize = QSize(map_discovery.width, map_discovery.height);
-            scene.recipe.config.mapLayout = map_discovery.suggestedLayout;
-            scene.recipe.config.map16BitLE = map_discovery.is16BitLE;
-            scene.recipe.config.mapCropRect = map_discovery.suggestedUniqueCrop;
-            return;
+        if (!map_discovery.matchedLiveScreen) {
+            continue;
         }
+        if (map_discovery.maxTileIndexUsed > max_allowed_tile) {
+            continue;
+        }
+        scene.hasCustomMap = true;
+        scene.recipe.config.mapRamAddress = static_cast<int32_t>(map_discovery.address);
+        scene.recipe.config.mapSize = QSize(map_discovery.width, map_discovery.height);
+        scene.recipe.config.mapLayout = map_discovery.suggestedLayout;
+        scene.recipe.config.map16BitLE = map_discovery.is16BitLE;
+        scene.recipe.config.mapCropRect = map_discovery.suggestedUniqueCrop;
+        return;
     }
 }
 
@@ -1320,6 +1329,8 @@ void AttachMatchedLiveScreenMap(
 
 // Selects the highest-priority tileset matching the active VIC-II charset for
 // an upgraded live-screen scene, or returns nullptr when none qualifies.
+// Live-screen-matched tilesets always outrank dormant charset probes so a
+// dormant Formulaic candidate never hijacks a live Arbitrary map/tileset.
 [[nodiscard]] const vchar64::vice::TilesetDiscovery* FindBestLiveTileset(
     const vchar64::vice::ViceAnalysisResult& analysis) noexcept
 {
@@ -1331,6 +1342,7 @@ void AttachMatchedLiveScreenMap(
     }
     for (const vchar64::vice::TilesetDiscovery& tileset : analysis.tilesets) {
         if (tileset.charsetAddress == analysis.activeVic.charsetAddress
+            && tileset.matchedLiveScreen
             && (tileset.sourceKind == vchar64::vice::TilesetSourceKind::kFormulaicCharset
                 || tileset.sourceKind == vchar64::vice::TilesetSourceKind::kLiveScreenBlocks)) {
             return &tileset;
@@ -1342,6 +1354,21 @@ void AttachMatchedLiveScreenMap(
         [](const vchar64::vice::MapDiscovery& map_discovery) {
             return map_discovery.matchedLiveScreen;
         });
+    if (has_live_reverse_map) {
+        for (const vchar64::vice::TilesetDiscovery& tileset : analysis.tilesets) {
+            if (tileset.charsetAddress == analysis.activeVic.charsetAddress
+                && tileset.matchedLiveScreen
+                && tileset.sourceKind == vchar64::vice::TilesetSourceKind::kRamTileTable) {
+                return &tileset;
+            }
+        }
+    }
+    for (const vchar64::vice::TilesetDiscovery& tileset : analysis.tilesets) {
+        if (tileset.charsetAddress == analysis.activeVic.charsetAddress
+            && tileset.sourceKind == vchar64::vice::TilesetSourceKind::kFormulaicCharset) {
+            return &tileset;
+        }
+    }
     if (!has_live_reverse_map) {
         return nullptr;
     }
@@ -1379,7 +1406,7 @@ void AttachMatchedLiveScreenMap(
     vchar64::vice::ApplyTilesetDiscoveryToConfig(tileset, upgraded.recipe.config);
 
     if (tileset.sourceKind == vchar64::vice::TilesetSourceKind::kSeuckBlocks) {
-        AttachMatchedLiveScreenMap(analysis.mapDiscoveries, upgraded);
+        AttachMatchedLiveScreenMap(analysis.mapDiscoveries, tileset, upgraded);
         upgraded.title = QStringLiteral("SEUCK Level (5x5 Blocks)");
         upgraded.subtitle = upgraded.hasCustomMap
             ? QStringLiteral("CS %1 · TL %2 (128x 5x5) · Map %3x%4")
@@ -1391,7 +1418,7 @@ void AttachMatchedLiveScreenMap(
         return upgraded;
     }
     if (tileset.sourceKind == vchar64::vice::TilesetSourceKind::kFormulaicCharset) {
-        AttachMatchedLiveScreenMap(analysis.mapDiscoveries, upgraded);
+        AttachMatchedLiveScreenMap(analysis.mapDiscoveries, tileset, upgraded);
         if (!upgraded.hasCustomMap && !tileset.extractedMapCells.empty()) {
             if (tileset.screenOffsetY > 0) {
                 upgraded.recipe.config.customMapCellsOverride = tileset.extractedMapCells;
@@ -1435,7 +1462,7 @@ void AttachMatchedLiveScreenMap(
         return upgraded;
     }
     if (tileset.sourceKind == vchar64::vice::TilesetSourceKind::kRamTileTable) {
-        AttachMatchedLiveScreenMap(analysis.mapDiscoveries, upgraded);
+        AttachMatchedLiveScreenMap(analysis.mapDiscoveries, tileset, upgraded);
         upgraded.title = upgraded.hasCustomMap
             ? QStringLiteral("Live Level + %1x%2 Tiles").arg(tileset.tileSize.width()).arg(tileset.tileSize.height())
             : QStringLiteral("Live Screen + %1x%2 Table").arg(tileset.tileSize.width()).arg(tileset.tileSize.height());
@@ -1499,9 +1526,15 @@ void AppendDormantTilesetScenes(
             continue;
         }
 
+        const int max_allowed_tile = (tileset.sourceKind == vchar64::vice::TilesetSourceKind::kFormulaicCharset)
+            ? std::max(0, tileset.tileCount - 1)
+            : (tileset.tileCount + 16);
         const vchar64::vice::MapDiscovery* matched_map = nullptr;
         for (const vchar64::vice::MapDiscovery& map_discovery : analysis.mapDiscoveries) {
-            if (map_discovery.maxTileIndexUsed <= tileset.tileCount + 16 && map_discovery.byteLength >= 256) {
+            if (map_discovery.matchedLiveScreen) {
+                continue;
+            }
+            if (map_discovery.maxTileIndexUsed <= max_allowed_tile && map_discovery.byteLength >= 256) {
                 matched_map = &map_discovery;
                 break;
             }
@@ -1797,6 +1830,7 @@ void AppendDormantBitmapScenes(
         return false;
     }
     for (vchar64::vice::TilesetDiscovery& tileset : live_tiles.tilesets) {
+        tileset.matchedLiveScreen = true;
         all_tilesets.push_back(std::move(tileset));
     }
     if (!live_tiles.reverseLookupMaps.empty()) {
@@ -1990,6 +2024,12 @@ namespace vchar64::vice {
 int VicRegisterCluster::registerCount() const noexcept
 {
     int count = 0;
+    if (d011.has_value()) {
+        ++count;
+    }
+    if (d016.has_value()) {
+        ++count;
+    }
     if (d018.has_value()) {
         ++count;
     }
@@ -2263,7 +2303,8 @@ ViceTilesetScanResult ScanViceTilesetDiscoveries(
     const std::vector<MapDiscovery>& paired_maps,
     const std::vector<std::pair<int, int>>& exclude_ranges,
     const std::atomic<bool>* cancel_flag,
-    int max_candidates)
+    int max_candidates,
+    bool is_ecm)
 {
     ViceTilesetScanResult result;
     const int bank_count = std::max(1, snapshot.ramBankCount());
@@ -2280,6 +2321,12 @@ ViceTilesetScanResult ScanViceTilesetDiscoveries(
         return result;
     }
 
+    const uint8_t character_mode = static_cast<uint8_t>(
+        is_ecm
+            ? State::CHARACTER_MODE_EXTENDED_COLOR
+            : (is_multicolor ? State::CHARACTER_MODE_MULTICOLOR : State::CHARACTER_MODE_HIRES));
+    const bool seam_multicolor = !is_ecm && is_multicolor;
+
     std::vector<std::pair<int, int>> all_excludes = exclude_ranges;
     all_excludes.emplace_back(static_cast<int>(charset_address), kCharsetSlotBytes);
 
@@ -2291,7 +2338,7 @@ ViceTilesetScanResult ScanViceTilesetDiscoveries(
         charset_address,
         all_excludes,
         cancel_flag,
-        static_cast<uint8_t>(is_multicolor ? State::CHARACTER_MODE_MULTICOLOR : State::CHARACTER_MODE_HIRES),
+        character_mode,
         ReverseMapSearch::kDisabled);
     if (live_tiles.canceled) {
         result.wasCanceled = true;
@@ -2302,9 +2349,21 @@ ViceTilesetScanResult ScanViceTilesetDiscoveries(
     all_excludes.insert(all_excludes.end(), code_ranges.begin(), code_ranges.end());
     all_excludes.emplace_back(static_cast<int>(screen_ram_address), 1024);
 
+    // Read the unmasked 2 KiB charset block (wrapping cleanly at 64 KiB when
+    // an unaligned address straddles $FFFF) instead of truncating to 2 KiB slots.
+    std::array<uint8_t, kCharsetSlotBytes> wrapped_charset { };
+    const uint8_t* charset_ptr = nullptr;
+    if (static_cast<uint32_t>(charset_address) + static_cast<uint32_t>(kCharsetSlotBytes) <= 65536U) {
+        charset_ptr = ram_64k + charset_address;
+    } else {
+        for (size_t offset = 0U; offset < static_cast<size_t>(kCharsetSlotBytes); ++offset) {
+            wrapped_charset[offset] = ram_64k[(static_cast<size_t>(charset_address) + offset) & 0xFFFFU];
+        }
+        charset_ptr = wrapped_charset.data();
+    }
     const std::unique_ptr<CharsetSeamLuts> seam_luts = BuildCharsetSeamLuts(
-        ram_64k + (charset_address & 0xF800U),
-        is_multicolor);
+        charset_ptr,
+        seam_multicolor);
     std::vector<TilesetDiscovery> dormant = DetectDormantTileTables(
         ram_64k,
         charset_address,
@@ -2321,7 +2380,7 @@ ViceTilesetScanResult ScanViceTilesetDiscoveries(
     std::vector<TilesetDiscovery> formulaic = DetectFormulaicCharsets(
         ram_64k,
         charset_address,
-        static_cast<uint8_t>(is_multicolor ? State::CHARACTER_MODE_MULTICOLOR : State::CHARACTER_MODE_HIRES),
+        character_mode,
         *seam_luts,
         paired_maps,
         cancel_flag,
@@ -2331,6 +2390,9 @@ ViceTilesetScanResult ScanViceTilesetDiscoveries(
         return result;
     }
 
+    for (TilesetDiscovery& tileset : live_tiles.tilesets) {
+        tileset.matchedLiveScreen = true;
+    }
     result.tilesets = std::move(live_tiles.tilesets);
     if (result.ramBank == 0 && snapshot.info().isSeuck && charset_address == kSeuckCharsetAddress) {
         if (std::optional<TilesetDiscovery> seuck_tileset = ProbeSeuckTileset(ram_64k, kSeuckCharsetAddress)) {
@@ -2352,7 +2414,17 @@ ViceTilesetScanResult ScanViceTilesetDiscoveries(
         }
     }
     for (TilesetDiscovery& tileset : dormant) {
-        result.tilesets.push_back(std::move(tileset));
+        const bool already_present = std::any_of(
+            result.tilesets.begin(),
+            result.tilesets.end(),
+            [&tileset](const TilesetDiscovery& existing) {
+                return existing.sourceKind == TilesetSourceKind::kRamTileTable
+                    && existing.address == tileset.address
+                    && existing.tileSize == tileset.tileSize;
+            });
+        if (!already_present) {
+            result.tilesets.push_back(std::move(tileset));
+        }
     }
     std::sort(
         result.tilesets.begin(),

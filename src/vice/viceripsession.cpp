@@ -680,15 +680,23 @@ Result<std::unique_ptr<State>> ViceRipSession::buildFinalizedNewProjectState(
             || (preview_tile_properties.layoutMode != State::TILE_LAYOUT_FORMULA)
             || (preview_tile_properties.size != QSize(1, 1))
             || (preview_tile_properties.interleaved != 1);
-        if (!want_tileset && !result_state->isBitmapMode() && is_non_standard_tileset) {
-            // Drop the preview's multi-char/Arbitrary tileset before blank-map
-            // replacement so tile size, maxTiles(), and colors reflect standard
-            // 1x1 Formulaic layout.
-            static_cast<void>(result_state->setTileTableDirect(
-                State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 },
-                { }));
+        if (!want_tileset && !result_state->isBitmapMode()) {
+            if (is_non_standard_tileset) {
+                // Drop the preview's multi-char/Arbitrary tileset before blank-map
+                // replacement so tile size, maxTiles(), and colors reflect standard
+                // 1x1 Formulaic layout.
+                static_cast<void>(result_state->setTileTableDirect(
+                    State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 },
+                    { }));
+                dropped_non_standard_tileset = true;
+            }
             result_state->setTileColorsDirect(nullptr, 0U);
-            dropped_non_standard_tileset = true;
+            result_state->setCharColorsDirect(nullptr, 0U);
+            if (result_state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_TILE
+                || result_state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF) {
+                result_state->setForegroundColorModeDirect(
+                    want_map ? State::FOREGROUND_COLOR_PER_CHAR : State::FOREGROUND_COLOR_GLOBAL);
+            }
         }
         if (!want_materials) {
             result_state->setCharMaterialsDirect(nullptr, 0U);

@@ -84,19 +84,6 @@ private:
     QUndoStack* stack_ = nullptr;
 };
 
-// Returns the total number of new Charset/Tileset banks required by `payload`
-// and `selection`.
-[[nodiscard]] int RequiredNewCharsetBankCount(
-    const vchar64::ViceMergePayload& payload,
-    const vchar64::ViceMergeSelection& selection) noexcept
-{
-    if (!selection.importCharset) {
-        return 0;
-    }
-    const int primary_new = (selection.charsetMode == vchar64::ViceCharsetMergeMode::kAddNewBank) ? 1 : 0;
-    return primary_new + static_cast<int>(payload.extraCharsetBanks.size());
-}
-
 // Validates all selection constraints, mode compatibility, buffer dimensions,
 // and map/bank capacity limits before opening a QUndoStack macro. Returns ok()
 // when the merge can proceed safely, or an error describing the first violation.
@@ -242,22 +229,12 @@ private:
                     .arg(map_height));
         }
 
-        if (selection.mapMode == vchar64::ViceMapMergeMode::kAddNewMapTab) {
-            if (!target.canAddMap(payload.mapSize)) {
-                return vchar64::Result<void>::err(
-                    vchar64::ErrorCode::InvalidDimensions,
-                    QStringLiteral("Cannot add a new %1x%2 map tab: project map count or total cell limit reached.")
-                        .arg(map_width)
-                        .arg(map_height));
-            }
-        } else {
-            if (!target.canResizeActiveMapTo(payload.mapSize)) {
-                return vchar64::Result<void>::err(
-                    vchar64::ErrorCode::InvalidDimensions,
-                    QStringLiteral("Cannot resize active map to %1x%2: project total cell limit exceeded.")
-                        .arg(map_width)
-                        .arg(map_height));
-            }
+        const vchar64::Result<void> map_capacity = vchar64::CheckViceMergeMapCapacity(
+            target,
+            payload.mapSize,
+            selection.mapMode);
+        if (!map_capacity.isOk()) {
+            return map_capacity;
         }
     }
 
@@ -277,9 +254,9 @@ void ApplyMapMerge(
     const int map_height = payload.mapSize.height();
     const size_t expected_cells = static_cast<size_t>(map_width)
         * static_cast<size_t>(map_height);
-    const uint16_t max_tile = static_cast<uint16_t>(std::max(0, target.maxTiles() - 1));
 
     if (selection.mapMode == vchar64::ViceMapMergeMode::kAddNewMapTab) {
+        const uint16_t max_tile = static_cast<uint16_t>(std::max(0, target.maxTiles() - 1));
         State::MapBuffer clamped_cells(expected_cells, 0U);
         for (size_t cell_index = 0U; cell_index < expected_cells; ++cell_index) {
             clamped_cells[cell_index] = std::min<uint16_t>(payload.mapCells[cell_index], max_tile);
@@ -313,7 +290,10 @@ void ApplyMapMerge(
                     + static_cast<size_t>(col);
                 State::MapCellEdit edit;
                 edit.coord = QPoint(col, row);
-                edit.tile = std::min<uint16_t>(payload.mapCells[cell_index], max_tile);
+                // Pass raw tile indices so `State::mapPaintCells()` clamps each
+                // cell against its bound bank's tile count rather than a stale
+                // or unrelated active bank.
+                edit.tile = payload.mapCells[cell_index];
                 if (cell_index < payload.colorCells.size()) {
                     edit.applyColor = true;
                     edit.color = static_cast<uint8_t>(payload.colorCells[cell_index] & 0x0FU);
@@ -578,7 +558,22 @@ Result<void> CheckViceMergeBankCapacity(
     const ViceMergePayload& payload,
     const ViceMergeSelection& selection)
 {
-    const int new_banks = RequiredNewCharsetBankCount(payload, selection);
+    return CheckViceMergeBankCapacity(
+        target,
+        static_cast<int>(payload.extraCharsetBanks.size()),
+        selection);
+}
+
+Result<void> CheckViceMergeBankCapacity(
+    const State& target,
+    int extra_bank_count,
+    const ViceMergeSelection& selection)
+{
+    if (!selection.importCharset) {
+        return Result<void>::ok();
+    }
+    const int primary_new = (selection.charsetMode == ViceCharsetMergeMode::kAddNewBank) ? 1 : 0;
+    const int new_banks = primary_new + std::max(0, extra_bank_count);
     if (new_banks <= 0) {
         return Result<void>::ok();
     }
@@ -594,6 +589,39 @@ Result<void> CheckViceMergeBankCapacity(
                 .arg(new_banks)
                 .arg(State::kMaxCharsetBanks)
                 .arg(target.bankCount()));
+    }
+    return Result<void>::ok();
+}
+
+Result<void> CheckViceMergeMapCapacity(
+    const State& target,
+    const QSize& map_size,
+    ViceMapMergeMode map_mode)
+{
+    const int map_width = map_size.width();
+    const int map_height = map_size.height();
+    if (map_width < 1 || map_width > State::kMaxMapDim
+        || map_height < 1 || map_height > State::kMaxMapDim) {
+        return Result<void>::err(
+            ErrorCode::InvalidDimensions,
+            QStringLiteral("VICE map dimensions (%1x%2) are out of valid bounds.")
+                .arg(map_width)
+                .arg(map_height));
+    }
+    if (map_mode == ViceMapMergeMode::kAddNewMapTab) {
+        if (!target.canAddMap(map_size)) {
+            return Result<void>::err(
+                ErrorCode::InvalidDimensions,
+                QStringLiteral("Cannot add a new %1x%2 map tab: project map count or total cell limit reached.")
+                    .arg(map_width)
+                    .arg(map_height));
+        }
+    } else if (!target.canResizeActiveMapTo(map_size)) {
+        return Result<void>::err(
+            ErrorCode::InvalidDimensions,
+            QStringLiteral("Cannot resize active map to %1x%2: project total cell limit exceeded.")
+                .arg(map_width)
+                .arg(map_height));
     }
     return Result<void>::ok();
 }
@@ -697,11 +725,26 @@ Result<ImportReport> ApplyViceMergeToState(
     }
 
     // 4. Map merge (runs BEFORE VIC colors so newly added tabs update base project pens
-    //    instead of mutating a previous map's MapColorOverride). When a new primary bank
-    //    was created, bind the imported map to `primary_bank_index`.
+    //    instead of mutating a previous map's MapColorOverride). When replacing the active
+    //    map alongside a new/merged primary bank, bind the active map (and clear stale
+    //    room bank overrides) BEFORE painting cells so `mapPaintCells()` clamps against
+    //    `primary_bank_index` rather than the previous bank. New map tabs always bind to
+    //    `primary_bank_index` when banks are supported.
     if (selection.importMap) {
+        const bool bind_replace_to_primary = target.supportsCharsetBanks()
+            && primary_bank_index >= 0
+            && (adds_primary_bank || selection.importCharset || selection.importTileset);
+        if (selection.mapMode == ViceMapMergeMode::kReplaceActiveMap
+            && bind_replace_to_primary) {
+            if (target.hasRoomBankOverrides(target.getMapIndex())) {
+                target.clearRoomBankOverridesForMap(target.getMapIndex());
+            }
+            target.setMapBankIndex(target.getMapIndex(), primary_bank_index);
+        }
         ApplyMapMerge(target, payload, selection, report);
-        if (adds_primary_bank && primary_bank_index >= 0) {
+        if (selection.mapMode == ViceMapMergeMode::kAddNewMapTab
+            && target.supportsCharsetBanks()
+            && primary_bank_index >= 0) {
             target.setMapBankIndex(target.getMapIndex(), primary_bank_index);
         }
     }

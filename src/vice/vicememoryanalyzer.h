@@ -159,6 +159,8 @@ struct TilesetDiscovery {
     int screenOffsetY = 0;
     // True when live-screen blocks follow a regular charset stride pattern.
     bool isFormulaic = false;
+    // True when discovered directly from live Screen RAM (Pass-A/Pass-B live scan).
+    bool matchedLiveScreen = false;
     // Dimensions of extractedMapCells for kLiveScreenBlocks extractions.
     QSize extractedMapSize { 0, 0 };
     // Explicit row-major tile table for kLiveScreenBlocks extractions.
@@ -343,7 +345,8 @@ void ApplyTilesetDiscoveryToConfig(
     const std::vector<MapDiscovery>& pairedMaps = { },
     const std::vector<std::pair<int, int>>& excludeRanges = { },
     const std::atomic<bool>* cancelFlag = nullptr,
-    int maxCandidates = 8);
+    int maxCandidates = 8,
+    bool isEcm = false);
 
 // Pass B (Interactive Map Rescan): scans ramBank for world maps using
 // maxTileIndex, mapLayout, and excludeRanges, then annotates duplicate halves.
