@@ -103,6 +103,7 @@ target_link_libraries(vchar64_core
 # Layer 1b: Headless VICE Snapshot Studio Library (`vchar64_vice`)
 # ---------------------------------------------------------------------------
 set(VCHAR64_VICE_SOURCES
+    vice/vicedormantscanner.cpp
     vice/vicememoryanalyzer.cpp
     vice/vicememoryanalyzer.h
     vice/vicemerge.cpp
@@ -115,6 +116,7 @@ set(VCHAR64_VICE_SOURCES
     vice/vicesnapshot.h
     vice/vicetilesetscanner.cpp
     vice/vicetilesetscanner.h
+    vice/vicetilesetscanner_internal.h
 )
 
 qt_add_library(vchar64_vice STATIC

@@ -680,12 +680,12 @@ Result<std::unique_ptr<State>> ViceRipSession::buildFinalizedNewProjectState(
             LoadDefaultC64RomCharset(*result_state);
         }
         bool dropped_non_standard_tileset = false;
-        const State::TileProperties preview_tile_properties = result_state->getTileProperties();
-        const bool is_non_standard_tileset = result_state->isArbitraryTileLayout()
-            || (preview_tile_properties.layoutMode != State::TILE_LAYOUT_FORMULA)
-            || (preview_tile_properties.size != QSize(1, 1))
-            || (preview_tile_properties.interleaved != 1);
         if (!want_tileset && !result_state->isBitmapMode()) {
+            const State::TileProperties preview_tile_properties = result_state->getTileProperties();
+            const bool is_non_standard_tileset = result_state->isArbitraryTileLayout()
+                || (preview_tile_properties.layoutMode != State::TILE_LAYOUT_FORMULA)
+                || (preview_tile_properties.size != QSize(1, 1))
+                || (preview_tile_properties.interleaved != 1);
             if (is_non_standard_tileset) {
                 // Drop the preview's multi-char/Arbitrary tileset before blank-map
                 // replacement so tile size, maxTiles(), and colors reflect standard

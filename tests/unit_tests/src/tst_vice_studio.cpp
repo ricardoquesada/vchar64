@@ -309,6 +309,7 @@ private slots:
     void testWave2ViceMergeBankBindingBeforeMapReplaceAndNewTab();
     void testWave3VicClusterPassBScanSessionClearAndCapacity();
     void testPonytailAuditWave5ViceRegressions();
+    void testPonytailAudit1x1PerTileColorsAndVic2ScModule();
 };
 
 void TestViceStudio::initTestCase()
@@ -7595,6 +7596,91 @@ void TestViceStudio::testPonytailAuditWave5ViceRegressions()
         QCOMPARE(target.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_TILE);
         QCOMPARE(target.charColors()[3], uint8_t { 5U });
         QCOMPARE(target.charColors()[42], uint8_t { 9U });
+    }
+}
+
+void TestViceStudio::testPonytailAudit1x1PerTileColorsAndVic2ScModule()
+{
+    // 1. #8: 1x1 Standard snapshot with PER_TILE preserves colors when importTileset == true
+    //    (exposed via ImportVICEDialog's "Tileset (1x1)" toggle in both New Project and Merge modes).
+    {
+        QByteArray ram(65536, '\x00');
+        for (int i = 0; i < 256; ++i) {
+            ram[0x3000 + i] = static_cast<char>((i % 15) + 1);
+        }
+        QByteArray c64mem(4 + 65536, '\x00');
+        std::memcpy(c64mem.data() + 4, ram.constData(), 65536U);
+        QByteArray cia2(static_cast<qsizetype>(sizeof(vchar64::vice::VICESnapshotCIA2)), '\x00');
+        cia2[0] = static_cast<char>(0x03U);
+        vchar64::vice::VICESnapshotVICII vic2 { };
+        vic2.registers[0x11] = 0x1BU;
+        vic2.registers[0x16] = 0x08U;
+        vic2.registers[0x18] = 0x14U;
+        vic2.color_ram[0] = 0x05U;
+
+        QByteArray vsf = MakeViceHeaderPrefix("C64");
+        AppendViceModule(vsf, "C64MEM", c64mem);
+        AppendViceModule(vsf, "CIA2", cia2);
+        AppendViceModule(vsf, "VIC-II", QByteArray(reinterpret_cast<const char*>(&vic2), sizeof(vic2)));
+
+        QBuffer snapshot_buffer(&vsf);
+        const vchar64::Result<std::shared_ptr<const vchar64::vice::ViceSnapshot>> loaded
+            = vchar64::vice::ViceSnapshot::loadFromDevice(snapshot_buffer);
+        QVERIFY2(loaded.isOk(), qPrintable(loaded.isOk() ? QString() : loaded.error().detail));
+        const std::shared_ptr<const vchar64::vice::ViceSnapshot> snapshot = loaded.value();
+
+        vchar64::vice::ViceRipSession session;
+        session.setSnapshot(snapshot);
+        vchar64::vice::ViceRipConfig config = vchar64::vice::ViceRipSession::makeDefaultConfig(*snapshot);
+        config.tilesetMode = vchar64::vice::ViceTilesetMode::kStandard1x1;
+        config.foregroundColorMode = static_cast<uint8_t>(State::FOREGROUND_COLOR_PER_TILE);
+        config.tileOrCharColorRamAddress = 0x3000;
+        session.setConfig(config);
+        QVERIFY(session.syncDirtyStages() != 0U);
+
+        vchar64::ViceMergeSelection selection;
+        selection.importCharset = true;
+        selection.importTileset = true;
+        selection.importMap = true;
+        selection.importVicColors = true;
+        const vchar64::Result<std::unique_ptr<State>> finalized
+            = session.buildFinalizedNewProjectState(selection);
+        QVERIFY2(finalized.isOk(), qPrintable(finalized.isOk() ? QString() : finalized.error().detail));
+        QCOMPARE(finalized.value()->getForegroundColorMode(), State::FOREGROUND_COLOR_PER_TILE);
+        QCOMPARE(finalized.value()->tileColors()[5], uint8_t { 6U });
+    }
+
+    // 2. #17: VIC-IISC v1.4+ module accepted when >= 1,785 bytes and rejected when truncated.
+    {
+        QByteArray c64mem(4 + 65536, '\x00');
+        QByteArray cia2(static_cast<qsizetype>(sizeof(vchar64::vice::VICESnapshotCIA2)), '\x00');
+        cia2[0] = static_cast<char>(0x03U);
+
+        QByteArray valid_vic2sc(1785, '\x00');
+        valid_vic2sc[1 + 0x11] = static_cast<char>(0x1BU);
+        valid_vic2sc[1 + 0x18] = static_cast<char>(0x14U);
+        valid_vic2sc[1 + 0x21] = static_cast<char>(0x06U);
+        valid_vic2sc[761 + 0] = static_cast<char>(0x0EU);
+
+        QByteArray valid_vsf = MakeViceHeaderPrefix("C64");
+        AppendViceModule(valid_vsf, "C64MEM", c64mem);
+        AppendViceModule(valid_vsf, "CIA2", cia2);
+        AppendViceModule(valid_vsf, "VIC-IISC", valid_vic2sc);
+        QBuffer valid_buffer(&valid_vsf);
+        const vchar64::Result<std::shared_ptr<const vchar64::vice::ViceSnapshot>> valid_snapshot
+            = vchar64::vice::ViceSnapshot::loadFromDevice(valid_buffer);
+        QVERIFY2(valid_snapshot.isOk(), qPrintable(valid_snapshot.isOk() ? QString() : valid_snapshot.error().detail));
+        QCOMPARE(static_cast<uint8_t>(valid_snapshot.value()->rawVicRegisters()[0x21] & 0x0FU), uint8_t { 6U });
+        QCOMPARE(valid_snapshot.value()->colorRam()[0], uint8_t { 0x0EU });
+
+        QByteArray truncated_vsf = MakeViceHeaderPrefix("C64");
+        AppendViceModule(truncated_vsf, "C64MEM", c64mem);
+        AppendViceModule(truncated_vsf, "CIA2", cia2);
+        AppendViceModule(truncated_vsf, "VIC-IISC", QByteArray(1000, '\x00'));
+        QBuffer truncated_buffer(&truncated_vsf);
+        const vchar64::Result<std::shared_ptr<const vchar64::vice::ViceSnapshot>> truncated_snapshot
+            = vchar64::vice::ViceSnapshot::loadFromDevice(truncated_buffer);
+        QVERIFY(!truncated_snapshot.isOk());
     }
 }
 

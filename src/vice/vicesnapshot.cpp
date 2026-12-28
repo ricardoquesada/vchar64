@@ -32,10 +32,14 @@ limitations under the License.
 #include <QtEndian>
 #include <QtGlobal>
 
+#include "core/binaryio.h"
 #include "core/result.h"
 #include "state.h"
 
 namespace {
+
+using ::vchar64::EnsureOpenReadOnly;
+using ::vchar64::ReadExactBytes;
 
 constexpr std::array<char, 19> kViceHeaderMagic = {
     'V', 'I', 'C', 'E', ' ', 'S', 'n', 'a', 'p', 's', 'h', 'o', 't', ' ', 'F', 'i', 'l', 'e', '\032'
@@ -80,29 +84,6 @@ constexpr qint64 kC64CpuHeaderBytes = 4;
         }
     }
     return true;
-}
-
-// Ensures `device` is open for reading without reopening already-open streams.
-// Returns true when `device` is readable.
-[[nodiscard]] bool EnsureOpenReadOnly(QIODevice& device)
-{
-    if (device.isOpen()) {
-        return device.isReadable();
-    }
-    return device.open(QIODevice::ReadOnly);
-}
-
-// Reads exactly `byte_count` bytes into `dest`, returning false on negative
-// counts, EOF, or short reads.
-[[nodiscard]] bool ReadExactBytes(QIODevice& device, void* dest, qint64 byte_count)
-{
-    if (byte_count < 0) {
-        return false;
-    }
-    if (byte_count == 0) {
-        return true;
-    }
-    return device.read(static_cast<char*>(dest), byte_count) == byte_count;
 }
 
 // Returns true when any byte in `bank` is non-zero.
