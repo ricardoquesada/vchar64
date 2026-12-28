@@ -49,6 +49,9 @@ public:
     [[nodiscard]] const vchar64::MapEntityLayer& editedLayer() const noexcept { return _layer; }
     [[nodiscard]] const QImage& mapSnapshot() const noexcept { return _mapSnapshot; }
 
+protected:
+    void accept() override;
+
 private slots:
     void onTypeSelectionChanged(int row);
     void onAddType();
@@ -76,9 +79,6 @@ private slots:
     void onZoneNameEditingFinished();
     void onZoneFieldEdited();
     void onTabChanged(int index);
-
-protected:
-    void accept() override;
 
 private:
     class BadgePreviewWidget;

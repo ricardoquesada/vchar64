@@ -21,6 +21,8 @@ limitations under the License.
 #include <optional>
 #include <vector>
 
+#include <QAction>
+#include <QByteArray>
 #include <QCloseEvent>
 #include <QColor>
 #include <QComboBox>
@@ -32,6 +34,7 @@ limitations under the License.
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
+#include <QList>
 #include <QMainWindow>
 #include <QMenu>
 #include <QMetaObject>
@@ -460,7 +463,7 @@ private:
         std::vector<QMetaObject::Connection> sessionConnections;
     };
 
-    static constexpr int MAX_RECENT_FILES = 20;
+    static constexpr int kMaxRecentFiles = 20;
 
     [[nodiscard]] DocumentSession* findSessionByState(const State* targetState) noexcept;
     [[nodiscard]] const DocumentSession* findSessionByState(const State* targetState) const noexcept;

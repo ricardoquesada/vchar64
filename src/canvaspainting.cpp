@@ -21,12 +21,18 @@ limitations under the License.
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <vector>
 
 #include <QColor>
+#include <QImage>
 #include <QPainter>
 #include <QPen>
+#include <QPoint>
 #include <QRect>
+#include <QRectF>
+#include <QRgb>
 #include <QString>
+#include <QtGlobal>
 
 #include "core/documentimagerenderer.h"
 #include "core/gridselection.h"
@@ -84,8 +90,8 @@ namespace {
         const int active_bank = params.state->activeBankIndex();
         const bool is_bitmap_mode = params.state->isBitmapMode();
         const bool use_micro = allow_micro_thumbnail && params.useMicroThumbnail;
-        const int room_scratch_w = use_micro ? params.tileWidth : tile_pixel_width;
-        const int room_scratch_h = use_micro ? params.tileHeight : tile_pixel_height;
+        const int room_scratch_width = use_micro ? params.tileWidth : tile_pixel_width;
+        const int room_scratch_height = use_micro ? params.tileHeight : tile_pixel_height;
 
         // Cache each accessed C64 color sheet for the duration of this paint call so
         // `atlasImageForColor` runs context validation at most 16 times per repaint.
@@ -95,7 +101,7 @@ namespace {
         int cached_room_tile_index = -1;
         int cached_room_id = -1;
         int cached_room_bank = -1;
-        int cached_room_fg = -1;
+        int cached_room_foreground = -1;
         int cached_room_screen = -1;
 
         for (int row = params.startRow; row < params.endRow; ++row) {
@@ -121,7 +127,7 @@ namespace {
                 const bool needs_scratch = (cell_bank != active_bank)
                     || (has_room_overrides && params.state->roomColorOverride(-1, room_index) != nullptr);
                 if (needs_scratch && room_scratch != nullptr) {
-                    if (EnsureCanvasScratchBuffer(*room_scratch, room_scratch_w, room_scratch_h)) {
+                    if (EnsureCanvasScratchBuffer(*room_scratch, room_scratch_width, room_scratch_height)) {
                         const int forced_foreground = params.usePerCharColors
                             ? params.state->getColorFromMap(cell)
                             : -1;
@@ -132,7 +138,7 @@ namespace {
                             || tile_index != cached_room_tile_index
                             || room_index != cached_room_id
                             || cell_bank != cached_room_bank
-                            || forced_foreground != cached_room_fg
+                            || forced_foreground != cached_room_foreground
                             || forced_screen != cached_room_screen) {
                             if (use_micro) {
                                 DocumentImageRenderer::rasterizeTileMicroThumbnail(
@@ -165,7 +171,7 @@ namespace {
                             cached_room_tile_index = tile_index;
                             cached_room_id = room_index;
                             cached_room_bank = cell_bank;
-                            cached_room_fg = forced_foreground;
+                            cached_room_foreground = forced_foreground;
                             cached_room_screen = forced_screen;
                         }
                         painter.drawImage(dest_rect, *room_scratch);

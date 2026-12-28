@@ -20,7 +20,6 @@ limitations under the License.
 #include <QDialog>
 #include <QLineEdit>
 #include <QPushButton>
-#include <QString>
 
 // Modal dialog for importing raw binary charset, screen-map, and per-tile color
 // dumps into a new 40-column document.

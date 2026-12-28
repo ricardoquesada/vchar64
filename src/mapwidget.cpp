@@ -310,6 +310,39 @@ struct CycledGlyphCacheKeyHash {
     }
 };
 
+// Builds a single-cell `State::MapCellEdit` for `coord` with `tile_index`,
+// populating per-char `$D800` and bitmap screen colors from optional stamp
+// overrides or `state`'s active pens when in per-char foreground mode.
+[[nodiscard]] State::MapCellEdit MakeCellEdit(
+    const State& state,
+    const QPoint& coord,
+    uint16_t tile_index,
+    std::optional<uint8_t> stamp_color = std::nullopt,
+    std::optional<uint8_t> stamp_screen_color = std::nullopt)
+{
+    State::MapCellEdit edit;
+    edit.coord = coord;
+    edit.tile = tile_index;
+    const bool per_char = (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR);
+    if (per_char) {
+        edit.applyColor = true;
+        edit.color = stamp_color.has_value()
+            ? static_cast<uint8_t>(*stamp_color & 0x0FU)
+            : static_cast<uint8_t>(state.getGlobalColorForPen(State::PEN_FOREGROUND) & 0x0F);
+        if (state.isBitmapMode()) {
+            edit.applyScreenColor = true;
+            if (stamp_screen_color.has_value()) {
+                edit.screenColor = *stamp_screen_color;
+            } else {
+                const unsigned int high_nibble = static_cast<unsigned int>(state.getGlobalColorForPen(State::PEN_MULTICOLOR1)) & 0x0FU;
+                const unsigned int low_nibble = static_cast<unsigned int>(state.getGlobalColorForPen(State::PEN_MULTICOLOR2)) & 0x0FU;
+                edit.screenColor = static_cast<uint8_t>((high_nibble << 4U) | low_nibble);
+            }
+        }
+    }
+    return edit;
+}
+
 } // namespace
 
 MapWidget::MapWidget(QWidget* parent)
@@ -1301,7 +1334,7 @@ void MapWidget::paintEvent(QPaintEvent* event)
         rect_pen.setWidthF(2.0);
         rect_pen.setCosmetic(true);
         painter.setPen(rect_pen);
-        painter.setBrush((!draw_per_cell_ghosts && filled) ? QBrush(QColor(120, 220, 255, 64)) : Qt::NoBrush);
+        painter.setBrush((!draw_per_cell_ghosts && filled) ? QBrush(QColor(120, 220, 255, 64)) : QBrush(Qt::NoBrush));
         painter.drawRect(QRectF(
             static_cast<qreal>(preview_rect.x() * tile_pixel_width),
             static_cast<qreal>(preview_rect.y() * tile_pixel_height),
@@ -1746,13 +1779,13 @@ void MapWidget::mouseMoveEvent(QMouseEvent* event)
         const bool over_minimap = _displayMinimap
             && !minimap_rect.isEmpty()
             && minimap_rect.contains(event->position());
-        const std::optional<int> hovered_badge = over_minimap ? std::nullopt : roomBadgeAt(event->position());
+        const std::optional<int> hovered_badge = over_minimap ? std::optional<int>() : roomBadgeAt(event->position());
         if (hovered_badge.has_value()) {
             setCursor(Qt::PointingHandCursor);
         } else {
             applyModeCursor();
         }
-        const std::optional<QPoint> hovered_cell = over_minimap ? std::nullopt : cellAt(event->position());
+        const std::optional<QPoint> hovered_cell = over_minimap ? std::optional<QPoint>() : cellAt(event->position());
         if (hovered_cell != _hoverCell) {
             _hoverCell = hovered_cell;
             update();
@@ -2092,7 +2125,7 @@ void MapWidget::keyPressEvent(QKeyEvent* event)
             edits.reserve(_highlightedCells.size());
             const uint16_t replacement = static_cast<uint16_t>(std::max(0, state->getTileIndex()));
             for (const QPoint& cell : _highlightedCells) {
-                edits.push_back(makeCellEdit(*state, cell, replacement));
+                edits.push_back(MakeCellEdit(*state, cell, replacement));
             }
             state->mapPaintCells(edits, false, tr("Replace Highlighted Tiles"));
         } else {
@@ -2418,7 +2451,7 @@ void MapWidget::appendStampEdits(
         return;
     }
     if (!_activeStamp.isValid()) {
-        out_edits->push_back(makeCellEdit(state, origin, static_cast<uint16_t>(std::max(0, state.getTileIndex()))));
+        out_edits->push_back(MakeCellEdit(state, origin, static_cast<uint16_t>(std::max(0, state.getTileIndex()))));
         return;
     }
     if (_randomStampMode && _activeStamp.isMultiTile()) {
@@ -2445,54 +2478,24 @@ State::MapCellEdit MapWidget::makeStampCellEdit(
     bool use_random)
 {
     if (!_activeStamp.isValid()) {
-        return makeCellEdit(state, coord, static_cast<uint16_t>(std::max(0, state.getTileIndex())));
+        return MakeCellEdit(state, coord, static_cast<uint16_t>(std::max(0, state.getTileIndex())));
     }
     if (use_random) {
         const size_t picked_index = _activeStamp.pickRandomCellIndex(++_randomSeed);
         const std::optional<uint8_t> stamp_color = _activeStamp.colors.empty()
-            ? std::nullopt
+            ? std::optional<uint8_t>()
             : std::optional<uint8_t>(_activeStamp.colors[picked_index]);
         const std::optional<uint8_t> stamp_screen_color = _activeStamp.screenColors.empty()
-            ? std::nullopt
+            ? std::optional<uint8_t>()
             : std::optional<uint8_t>(_activeStamp.screenColors[picked_index]);
-        return makeCellEdit(state, coord, _activeStamp.tiles[picked_index], stamp_color, stamp_screen_color);
+        return MakeCellEdit(state, coord, _activeStamp.tiles[picked_index], stamp_color, stamp_screen_color);
     }
-    return makeCellEdit(
+    return MakeCellEdit(
         state,
         coord,
         _activeStamp.tileAtWrapped(delta_x, delta_y),
         _activeStamp.colorAtWrapped(delta_x, delta_y),
         _activeStamp.screenColorAtWrapped(delta_x, delta_y));
-}
-
-State::MapCellEdit MapWidget::makeCellEdit(
-    const State& state,
-    const QPoint& coord,
-    uint16_t tile_index,
-    std::optional<uint8_t> stamp_color,
-    std::optional<uint8_t> stamp_screen_color) const
-{
-    State::MapCellEdit edit;
-    edit.coord = coord;
-    edit.tile = tile_index;
-    const bool per_char = (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR);
-    if (per_char) {
-        edit.applyColor = true;
-        edit.color = stamp_color.has_value()
-            ? static_cast<uint8_t>(*stamp_color & 0x0FU)
-            : static_cast<uint8_t>(state.getGlobalColorForPen(State::PEN_FOREGROUND) & 0x0F);
-        if (state.isBitmapMode()) {
-            edit.applyScreenColor = true;
-            if (stamp_screen_color.has_value()) {
-                edit.screenColor = *stamp_screen_color;
-            } else {
-                const unsigned int high_nibble = static_cast<unsigned int>(state.getGlobalColorForPen(State::PEN_MULTICOLOR1)) & 0x0FU;
-                const unsigned int low_nibble = static_cast<unsigned int>(state.getGlobalColorForPen(State::PEN_MULTICOLOR2)) & 0x0FU;
-                edit.screenColor = static_cast<uint8_t>((high_nibble << 4U) | low_nibble);
-            }
-        }
-    }
-    return edit;
 }
 
 void MapWidget::paintStampAt(State& state, const QPoint& origin, bool mergeable)
@@ -2608,7 +2611,7 @@ bool MapWidget::paintTerrainAt(State& state, const QPoint& cell, bool erase, boo
     std::vector<State::MapCellEdit> edits;
     edits.reserve(updates.size());
     for (const vchar64::TerrainCellUpdate& terrain_update : updates) {
-        edits.push_back(makeCellEdit(state, terrain_update.coord, terrain_update.tileIndex));
+        edits.push_back(MakeCellEdit(state, terrain_update.coord, terrain_update.tileIndex));
     }
     state.mapPaintCells(edits, mergeable, erase ? tr("Erase Terrain") : tr("Paint Terrain"));
     return true;

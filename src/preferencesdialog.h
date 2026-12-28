@@ -22,6 +22,7 @@ limitations under the License.
 
 #include <QColor>
 #include <QDialog>
+#include <QString>
 
 #include "externalcommand.h"
 

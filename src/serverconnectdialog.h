@@ -18,6 +18,7 @@ limitations under the License.
 #define VCHAR64_SERVERCONNECTDIALOG_H_
 
 #include <QDialog>
+#include <QString>
 
 namespace Ui {
 class ConnectDialog;

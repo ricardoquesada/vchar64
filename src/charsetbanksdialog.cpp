@@ -17,16 +17,18 @@ limitations under the License.
 #include "charsetbanksdialog.h"
 
 #include <algorithm>
-#include <utility>
 
+#include <QAbstractItemView>
 #include <QDialogButtonBox>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFont>
 #include <QHBoxLayout>
 #include <QIcon>
 #include <QImage>
 #include <QInputDialog>
 #include <QLabel>
+#include <QLineEdit>
 #include <QListWidget>
 #include <QListWidgetItem>
 #include <QMessageBox>
@@ -34,12 +36,14 @@ limitations under the License.
 #include <QPixmap>
 #include <QPointer>
 #include <QPushButton>
+#include <QRect>
 #include <QSignalBlocker>
 #include <QSize>
 #include <QString>
 #include <QVBoxLayout>
 
 #include "core/documentimagerenderer.h"
+#include "core/result.h"
 #include "palette.h"
 #include "state.h"
 #include "stateimport.h"

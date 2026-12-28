@@ -33,7 +33,6 @@ limitations under the License.
 #include <QComboBox>
 #include <QLabel>
 #include <QListWidget>
-#include <QListWidgetItem>
 #include <QPushButton>
 #include <QRadioButton>
 #include <QRect>
@@ -223,6 +222,14 @@ signals:
     void bitmapModeChanged(bool multicolor);
 
 private:
+    struct CharsetRowWidgets {
+        QLabel* thumbLabel = nullptr;
+        QLabel* addressLabel = nullptr;
+        QLabel* tagsLabel = nullptr;
+        QLabel* primaryBadge = nullptr;
+        QPushButton* bankToggleBtn = nullptr;
+    };
+
     void buildUi();
     [[nodiscard]] QWidget* buildCharsetPage();
     [[nodiscard]] QWidget* buildTilesetPage();
@@ -257,14 +264,6 @@ private:
     void refreshBitmapThumbnails(const uint8_t* ram64k, const uint8_t* colorRam);
     void updateDuplicateHalfCropChip();
     void updateFormulaicControlsUi(uint8_t characterMode);
-
-    struct CharsetRowWidgets {
-        QLabel* thumbLabel = nullptr;
-        QLabel* addressLabel = nullptr;
-        QLabel* tagsLabel = nullptr;
-        QLabel* primaryBadge = nullptr;
-        QPushButton* bankToggleBtn = nullptr;
-    };
 
     uint8_t _cachedCharacterMode = 0U;
     uint16_t _primaryCharsetAddress = 0x1000U;

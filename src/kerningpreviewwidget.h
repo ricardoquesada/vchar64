@@ -27,9 +27,11 @@ limitations under the License.
 #include <QPaintEvent>
 #include <QPointer>
 #include <QShowEvent>
+#include <QSize>
 #include <QString>
 #include <QTimer>
 #include <QWidget>
+#include <QtGlobal>
 
 #include "core/fontkerning.h"
 

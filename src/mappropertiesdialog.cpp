@@ -340,62 +340,6 @@ MapPropertiesDialog::~MapPropertiesDialog()
     delete ui;
 }
 
-int MapPropertiesDialog::totalVirtualBankCount() const noexcept
-{
-    if (_state.isNull()) {
-        return 0;
-    }
-    return _state->bankCount() + static_cast<int>(_pendingBankDuplicateSources.size());
-}
-
-QString MapPropertiesDialog::virtualBankLabel(int bank_index) const
-{
-    if (_state.isNull()) {
-        return tr("Bank %1").arg(bank_index);
-    }
-    if (bank_index < _state->bankCount()) {
-        const QString custom = _state->rawBankName(bank_index);
-        return custom.isEmpty()
-            ? tr("Bank %1").arg(bank_index)
-            : tr("Bank %1: %2").arg(bank_index).arg(custom);
-    }
-    return tr("Bank %1 (new)").arg(bank_index);
-}
-
-void MapPropertiesDialog::populateBankCombos()
-{
-    if (_state.isNull() || !_state->supportsCharsetBanks()) {
-        return;
-    }
-    const int total_banks = totalVirtualBankCount();
-    _stagedMapBankIndex = std::clamp(_stagedMapBankIndex, 0, total_banks - 1);
-
-    if (_mapBankCombo != nullptr) {
-        const QSignalBlocker blocker(_mapBankCombo);
-        _mapBankCombo->clear();
-        for (int bank_index = 0; bank_index < total_banks; ++bank_index) {
-            _mapBankCombo->addItem(virtualBankLabel(bank_index), bank_index);
-        }
-        _mapBankCombo->setCurrentIndex(_stagedMapBankIndex);
-    }
-    if (_duplicateMapBankButton != nullptr) {
-        _duplicateMapBankButton->setEnabled(total_banks < State::kMaxCharsetBanks);
-    }
-    if (_roomBankCombo != nullptr) {
-        const QSignalBlocker blocker(_roomBankCombo);
-        _roomBankCombo->clear();
-        const QString default_bank_name = (_stagedMapBankIndex < _state->bankCount())
-            ? _state->bankName(_stagedMapBankIndex)
-            : tr("Bank %1 (new)").arg(_stagedMapBankIndex);
-        _roomBankCombo->addItem(
-            tr("Inherit Map Default (%1)").arg(default_bank_name),
-            -1);
-        for (int bank_index = 0; bank_index < total_banks; ++bank_index) {
-            _roomBankCombo->addItem(virtualBankLabel(bank_index), bank_index);
-        }
-    }
-}
-
 void MapPropertiesDialog::updateRoomRangeAndSummary()
 {
     if (_roomIndexSpin == nullptr || _roomGridWSpin == nullptr || _roomGridHSpin == nullptr) {
@@ -418,7 +362,7 @@ void MapPropertiesDialog::updateRoomRangeAndSummary()
 
     int custom_count = 0;
     for (const auto& [room_id, entry] : _stagedRoomOverrides) {
-        (void)room_id;
+        static_cast<void>(room_id);
         if (entry.enabled) {
             ++custom_count;
         }
@@ -486,6 +430,62 @@ void MapPropertiesDialog::syncRoomColorControls()
     }
     _updatingRoomUi = false;
     updateRoomRangeAndSummary();
+}
+
+void MapPropertiesDialog::populateBankCombos()
+{
+    if (_state.isNull() || !_state->supportsCharsetBanks()) {
+        return;
+    }
+    const int total_banks = totalVirtualBankCount();
+    _stagedMapBankIndex = std::clamp(_stagedMapBankIndex, 0, total_banks - 1);
+
+    if (_mapBankCombo != nullptr) {
+        const QSignalBlocker blocker(_mapBankCombo);
+        _mapBankCombo->clear();
+        for (int bank_index = 0; bank_index < total_banks; ++bank_index) {
+            _mapBankCombo->addItem(virtualBankLabel(bank_index), bank_index);
+        }
+        _mapBankCombo->setCurrentIndex(_stagedMapBankIndex);
+    }
+    if (_duplicateMapBankButton != nullptr) {
+        _duplicateMapBankButton->setEnabled(total_banks < State::kMaxCharsetBanks);
+    }
+    if (_roomBankCombo != nullptr) {
+        const QSignalBlocker blocker(_roomBankCombo);
+        _roomBankCombo->clear();
+        const QString default_bank_name = (_stagedMapBankIndex < _state->bankCount())
+            ? _state->bankName(_stagedMapBankIndex)
+            : tr("Bank %1 (new)").arg(_stagedMapBankIndex);
+        _roomBankCombo->addItem(
+            tr("Inherit Map Default (%1)").arg(default_bank_name),
+            -1);
+        for (int bank_index = 0; bank_index < total_banks; ++bank_index) {
+            _roomBankCombo->addItem(virtualBankLabel(bank_index), bank_index);
+        }
+    }
+}
+
+int MapPropertiesDialog::totalVirtualBankCount() const noexcept
+{
+    if (_state.isNull()) {
+        return 0;
+    }
+    return _state->bankCount() + static_cast<int>(_pendingBankDuplicateSources.size());
+}
+
+QString MapPropertiesDialog::virtualBankLabel(int bank_index) const
+{
+    if (_state.isNull()) {
+        return tr("Bank %1").arg(bank_index);
+    }
+    if (bank_index < _state->bankCount()) {
+        const QString custom = _state->rawBankName(bank_index);
+        return custom.isEmpty()
+            ? tr("Bank %1").arg(bank_index)
+            : tr("Bank %1: %2").arg(bank_index).arg(custom);
+    }
+    return tr("Bank %1 (new)").arg(bank_index);
 }
 
 void MapPropertiesDialog::commitCurrentRoomControlValues()
@@ -612,7 +612,7 @@ void MapPropertiesDialog::accept()
         }
         if (room_banks_changed) {
             for (const auto& [room_id, old_bank] : existing_room_banks) {
-                (void)old_bank;
+                static_cast<void>(old_bank);
                 if (_stagedRoomBankOverrides.find(room_id) == _stagedRoomBankOverrides.end()) {
                     _state->setRoomBankOverride(active_map, room_id, -1);
                 }

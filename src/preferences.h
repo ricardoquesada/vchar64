@@ -17,10 +17,13 @@ limitations under the License.
 #ifndef VCHAR64_PREFERENCES_H_
 #define VCHAR64_PREFERENCES_H_
 
+#include <QByteArray>
 #include <QColor>
 #include <QDateTime>
 #include <QObject>
 #include <QSettings>
+#include <QString>
+#include <QStringList>
 
 // Process-wide QSettings persistence singleton storing UI layout, recent and
 // session files, active C64 palette selection, update-check timestamps, and

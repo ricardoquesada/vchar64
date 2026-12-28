@@ -50,6 +50,7 @@ limitations under the License.
 #include "bigcharwidget.h"
 #include "canvaspainting.h"
 #include "core/indexformat.h"
+#include "core/materialpalette.h"
 #include "mainwindow.h"
 #include "preferences.h"
 #include "scrollareazoomcontroller.h"

@@ -33,6 +33,7 @@ limitations under the License.
 #include <QString>
 #include <QVariant>
 
+#include "core/assetoptimizer.h"
 #include "state.h"
 
 namespace {

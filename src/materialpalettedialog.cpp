@@ -21,6 +21,7 @@ limitations under the License.
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <utility>
 #include <vector>
 
 #include <QAction>
@@ -246,15 +247,15 @@ protected:
         painter.setFont(id_font);
 
         const int count = static_cast<int>(_glyphs.size());
-        for (int idx = 0; idx < count; ++idx) {
-            const QRect cell = cellRect(idx);
+        for (int char_index = 0; char_index < count; ++char_index) {
+            const QRect cell = cellRect(char_index);
             if (!cell.intersects(event->rect())) {
                 continue;
             }
-            painter.drawPixmap(cell.topLeft(), _glyphs[static_cast<size_t>(idx)]);
+            painter.drawPixmap(cell.topLeft(), _glyphs[static_cast<size_t>(char_index)]);
 
-            const uint8_t mat_id = (_charMaterials != nullptr && static_cast<size_t>(idx) < _charMaterials->size())
-                ? static_cast<uint8_t>((*_charMaterials)[static_cast<size_t>(idx)] & 0x0FU)
+            const uint8_t mat_id = (_charMaterials != nullptr && static_cast<size_t>(char_index) < _charMaterials->size())
+                ? static_cast<uint8_t>((*_charMaterials)[static_cast<size_t>(char_index)] & 0x0FU)
                 : 0U;
 
             if (_palette != nullptr) {
@@ -280,7 +281,7 @@ protected:
                 }
             }
 
-            if (idx == _hoverIndex) {
+            if (char_index == _hoverIndex) {
                 painter.setPen(QPen(QColor(255, 232, 102, 255), 2.0));
                 painter.drawRect(cell.adjusted(1, 1, -1, -1));
             } else {
@@ -370,10 +371,10 @@ private:
         _glyphs.clear();
         const int char_count = (_state != nullptr) ? std::max(0, _state->activeCharCount()) : 0;
         _glyphs.reserve(static_cast<size_t>(char_count));
-        for (int idx = 0; idx < char_count; ++idx) {
+        for (int char_index = 0; char_index < char_count; ++char_index) {
             QImage img(8, 8, QImage::Format_ARGB32);
-            const int owning_tile = ResolveOwningTileIndex(_state, idx);
-            DocumentImageRenderer::drawCharToImage(*_state, img, 0, 0, idx, owning_tile, false);
+            const int owning_tile = ResolveOwningTileIndex(_state, char_index);
+            DocumentImageRenderer::drawCharToImage(*_state, img, 0, 0, char_index, owning_tile, false);
             _glyphs.push_back(QPixmap::fromImage(img.scaled(kCharCellPx, kCharCellPx, Qt::IgnoreAspectRatio, Qt::FastTransformation)));
         }
         const int rows = std::max(1, (char_count + kCharCols - 1) / kCharCols);
@@ -383,10 +384,10 @@ private:
         resize(width, height);
     }
 
-    [[nodiscard]] QRect cellRect(int idx) const noexcept
+    [[nodiscard]] QRect cellRect(int char_index) const noexcept
     {
-        const int col = idx % kCharCols;
-        const int row = idx / kCharCols;
+        const int col = char_index % kCharCols;
+        const int row = char_index / kCharCols;
         return QRect(
             kGridPaddingPx + col * (kCharCellPx + kCharGapPx),
             kGridPaddingPx + row * (kCharCellPx + kCharGapPx),
@@ -407,8 +408,8 @@ private:
         if (col >= kCharCols || (x % step) >= kCharCellPx || (y % step) >= kCharCellPx) {
             return -1;
         }
-        const int idx = row * kCharCols + col;
-        return (idx >= 0 && idx < static_cast<int>(_glyphs.size())) ? idx : -1;
+        const int char_index = row * kCharCols + col;
+        return (char_index >= 0 && char_index < static_cast<int>(_glyphs.size())) ? char_index : -1;
     }
 
     QPointer<const State> _state;
@@ -444,8 +445,8 @@ MaterialPaletteDialog::MaterialPaletteDialog(
     if (state != nullptr) {
         const int char_count = std::max(0, state->activeCharCount());
         _workingCharMaterials.resize(static_cast<size_t>(char_count), 0U);
-        for (int idx = 0; idx < char_count; ++idx) {
-            _workingCharMaterials[static_cast<size_t>(idx)] = state->getCharMaterial(idx);
+        for (int char_index = 0; char_index < char_count; ++char_index) {
+            _workingCharMaterials[static_cast<size_t>(char_index)] = state->getCharMaterial(char_index);
         }
         _initialCharMaterials = _workingCharMaterials;
     }
@@ -680,10 +681,10 @@ void MaterialPaletteDialog::buildUi()
                 const int owning_tile = ResolveOwningTileIndex(_state, char_idx);
                 QString tile_info;
                 if (owning_tile >= 0) {
-                    const QString tname = _state->getTileName(owning_tile);
-                    tile_info = tname.isEmpty()
+                    const QString tile_name = _state->getTileName(owning_tile);
+                    tile_info = tile_name.isEmpty()
                         ? tr(" · Tile #%1").arg(owning_tile)
-                        : tr(" · Tile #%1 (%2)").arg(owning_tile).arg(tname);
+                        : tr(" · Tile #%1 (%2)").arg(owning_tile).arg(tile_name);
                 }
                 const QString hex_code = QStringLiteral("%1")
                                              .arg(char_idx, 2, 16, QLatin1Char('0'))

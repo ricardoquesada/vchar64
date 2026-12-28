@@ -21,7 +21,6 @@ limitations under the License.
 #include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <optional>
 #include <set>
 #include <utility>
 #include <vector>
@@ -31,6 +30,7 @@ limitations under the License.
 #include <QColor>
 #include <QComboBox>
 #include <QDialogButtonBox>
+#include <QEvent>
 #include <QFont>
 #include <QFontDatabase>
 #include <QFormLayout>
@@ -55,6 +55,7 @@ limitations under the License.
 #include <QPushButton>
 #include <QRect>
 #include <QScrollArea>
+#include <QSignalBlocker>
 #include <QSize>
 #include <QSpinBox>
 #include <QSplitter>
@@ -131,8 +132,8 @@ void ApplyMutedLabelPalette(QLabel* label)
     const size_t seq_len = (animation.pingPong && count > 2U) ? (2U * count - 2U) : count;
     uint64_t total = 0ULL;
     for (size_t i = 0U; i < seq_len; ++i) {
-        const size_t idx = (i < count) ? i : (seq_len - i);
-        total += std::max<uint16_t>(1U, animation.frames[idx].durationFrames);
+        const size_t frame_index = (i < count) ? i : (seq_len - i);
+        total += std::max<uint16_t>(1U, animation.frames[frame_index].durationFrames);
     }
     return total;
 }
@@ -155,12 +156,12 @@ void ApplyMutedLabelPalette(QLabel* label)
     }
     uint64_t phase = frame_tick % total;
     for (size_t i = 0U; i < seq_len; ++i) {
-        const size_t idx = (i < count) ? i : (seq_len - i);
-        const uint64_t dur = std::max<uint16_t>(1U, animation.frames[idx].durationFrames);
-        if (phase < dur) {
-            return static_cast<int>(idx);
+        const size_t frame_index = (i < count) ? i : (seq_len - i);
+        const uint64_t duration = std::max<uint16_t>(1U, animation.frames[frame_index].durationFrames);
+        if (phase < duration) {
+            return static_cast<int>(frame_index);
         }
-        phase -= dur;
+        phase -= duration;
     }
     return 0;
 }
@@ -220,10 +221,10 @@ void ApplyMutedLabelPalette(QLabel* label)
         return out;
     }
     const State::TileProperties props = state->tileProperties();
-    const int tw = std::max(1, props.size.width());
-    const int th = std::max(1, props.size.height());
-    QImage img(tw * 8, th * 8, QImage::Format_ARGB32);
-    DocumentImageRenderer::drawTileToImage(*state, img, 0, 0, tile_index, tw, th, false, -1, -1, -1, resolved_bank);
+    const int tile_width = std::max(1, props.size.width());
+    const int tile_height = std::max(1, props.size.height());
+    QImage img(tile_width * 8, tile_height * 8, QImage::Format_ARGB32);
+    DocumentImageRenderer::drawTileToImage(*state, img, 0, 0, tile_index, tile_width, tile_height, false, -1, -1, -1, resolved_bank);
     const QPixmap scaled = QPixmap::fromImage(img.scaled(edge_px, edge_px, Qt::KeepAspectRatio, Qt::FastTransformation));
     QPainter painter(&out);
     painter.drawPixmap((edge_px - scaled.width()) / 2, (edge_px - scaled.height()) / 2, scaled);
@@ -354,9 +355,9 @@ public:
         _onRightClick = std::move(on_right_click);
     }
 
-    [[nodiscard]] QPoint cellCenter(int idx) const noexcept
+    [[nodiscard]] QPoint cellCenter(int tile_index) const noexcept
     {
-        return cellRect(std::max(0, idx)).center();
+        return cellRect(std::max(0, tile_index)).center();
     }
 
 protected:
@@ -371,17 +372,17 @@ protected:
         painter.setFont(badge_font);
 
         const int count = static_cast<int>(_thumbnails.size());
-        for (int idx = 0; idx < count; ++idx) {
-            const QRect cell = cellRect(idx);
+        for (int tile_index = 0; tile_index < count; ++tile_index) {
+            const QRect cell = cellRect(tile_index);
             if (!cell.intersects(event->rect())) {
                 continue;
             }
-            painter.drawPixmap(cell.topLeft(), _thumbnails[static_cast<size_t>(idx)]);
+            painter.drawPixmap(cell.topLeft(), _thumbnails[static_cast<size_t>(tile_index)]);
 
-            const bool is_source = (idx == _sourceTile);
-            const bool is_selected = (idx == _selectedFrameTile);
-            const bool is_used = (_usedFrameTiles.count(idx) > 0U);
-            const bool is_hover = (idx == _hoverIndex);
+            const bool is_source = (tile_index == _sourceTile);
+            const bool is_selected = (tile_index == _selectedFrameTile);
+            const bool is_used = (_usedFrameTiles.count(tile_index) > 0U);
+            const bool is_hover = (tile_index == _hoverIndex);
 
             if (is_selected) {
                 painter.setPen(QPen(QColor(86, 204, 242, 255), 2.0));
@@ -404,7 +405,7 @@ protected:
             const QRect num_bg(cell.left() + 1, cell.top() + 1, 18, 11);
             painter.fillRect(num_bg, QColor(14, 15, 19, 185));
             painter.setPen(QColor(232, 236, 244));
-            painter.drawText(num_bg, Qt::AlignCenter, QString::number(idx));
+            painter.drawText(num_bg, Qt::AlignCenter, QString::number(tile_index));
 
             // Small gold "S" marker on the animation's Source Tile.
             if (is_source) {
@@ -482,8 +483,8 @@ private:
         _thumbnails.clear();
         const int tile_count = (_state != nullptr) ? std::max(0, _state->maxTilesForBank(_bankIndex)) : 0;
         _thumbnails.reserve(static_cast<size_t>(tile_count));
-        for (int idx = 0; idx < tile_count; ++idx) {
-            _thumbnails.push_back(RenderTileThumbnail(_state, idx, kTilePickerCellPx, _bankIndex));
+        for (int tile_index = 0; tile_index < tile_count; ++tile_index) {
+            _thumbnails.push_back(RenderTileThumbnail(_state, tile_index, kTilePickerCellPx, _bankIndex));
         }
         const int rows = std::max(1, (tile_count + kTilePickerCols - 1) / kTilePickerCols);
         const int width = kGridPaddingPx * 2 + kTilePickerCols * (kTilePickerCellPx + kTilePickerGapPx) - kTilePickerGapPx;
@@ -492,10 +493,10 @@ private:
         resize(width, height);
     }
 
-    [[nodiscard]] QRect cellRect(int idx) const noexcept
+    [[nodiscard]] QRect cellRect(int tile_index) const noexcept
     {
-        const int col = idx % kTilePickerCols;
-        const int row = idx / kTilePickerCols;
+        const int col = tile_index % kTilePickerCols;
+        const int row = tile_index / kTilePickerCols;
         return QRect(
             kGridPaddingPx + col * (kTilePickerCellPx + kTilePickerGapPx),
             kGridPaddingPx + row * (kTilePickerCellPx + kTilePickerGapPx),
@@ -516,8 +517,8 @@ private:
         if (col >= kTilePickerCols || (x % step) >= kTilePickerCellPx || (y % step) >= kTilePickerCellPx) {
             return -1;
         }
-        const int idx = row * kTilePickerCols + col;
-        return (idx >= 0 && idx < static_cast<int>(_thumbnails.size())) ? idx : -1;
+        const int tile_index = row * kTilePickerCols + col;
+        return (tile_index >= 0 && tile_index < static_cast<int>(_thumbnails.size())) ? tile_index : -1;
     }
 
     QPointer<const State> _state;
@@ -575,9 +576,9 @@ public:
         _onRightClick = std::move(on_right_click);
     }
 
-    [[nodiscard]] QPoint cellCenter(int idx) const noexcept
+    [[nodiscard]] QPoint cellCenter(int char_index) const noexcept
     {
-        return cellRect(std::max(0, idx)).center();
+        return cellRect(std::max(0, char_index)).center();
     }
 
 protected:
@@ -587,16 +588,16 @@ protected:
         painter.fillRect(event->rect(), QColor(24, 25, 30));
 
         const int count = static_cast<int>(_thumbnails.size());
-        for (int idx = 0; idx < count; ++idx) {
-            const QRect cell = cellRect(idx);
+        for (int char_index = 0; char_index < count; ++char_index) {
+            const QRect cell = cellRect(char_index);
             if (!cell.intersects(event->rect())) {
                 continue;
             }
-            painter.drawPixmap(cell.topLeft(), _thumbnails[static_cast<size_t>(idx)]);
+            painter.drawPixmap(cell.topLeft(), _thumbnails[static_cast<size_t>(char_index)]);
 
-            const bool is_selected = (idx == _selectedChar);
-            const bool is_cycling = (_cyclingChars.count(idx) > 0U);
-            const bool is_hover = (idx == _hoverIndex);
+            const bool is_selected = (char_index == _selectedChar);
+            const bool is_cycling = (_cyclingChars.count(char_index) > 0U);
+            const bool is_hover = (char_index == _hoverIndex);
 
             if (is_selected) {
                 painter.setPen(QPen(QColor(86, 204, 242, 255), 2.0));
@@ -659,8 +660,8 @@ private:
         _thumbnails.clear();
         const int char_count = (_state != nullptr) ? std::max(0, _state->activeCharCount()) : 0;
         _thumbnails.reserve(static_cast<size_t>(char_count));
-        for (int idx = 0; idx < char_count; ++idx) {
-            _thumbnails.push_back(RenderCharThumbnail(_state, idx, kCharPickerCellPx, _bankIndex));
+        for (int char_index = 0; char_index < char_count; ++char_index) {
+            _thumbnails.push_back(RenderCharThumbnail(_state, char_index, kCharPickerCellPx, _bankIndex));
         }
         const int rows = std::max(1, (char_count + kCharPickerCols - 1) / kCharPickerCols);
         const int width = kGridPaddingPx * 2 + kCharPickerCols * (kCharPickerCellPx + kCharPickerGapPx) - kCharPickerGapPx;
@@ -669,10 +670,10 @@ private:
         resize(width, height);
     }
 
-    [[nodiscard]] QRect cellRect(int idx) const noexcept
+    [[nodiscard]] QRect cellRect(int char_index) const noexcept
     {
-        const int col = idx % kCharPickerCols;
-        const int row = idx / kCharPickerCols;
+        const int col = char_index % kCharPickerCols;
+        const int row = char_index / kCharPickerCols;
         return QRect(
             kGridPaddingPx + col * (kCharPickerCellPx + kCharPickerGapPx),
             kGridPaddingPx + row * (kCharPickerCellPx + kCharPickerGapPx),
@@ -693,8 +694,8 @@ private:
         if (col >= kCharPickerCols || (x % step) >= kCharPickerCellPx || (y % step) >= kCharPickerCellPx) {
             return -1;
         }
-        const int idx = row * kCharPickerCols + col;
-        return (idx >= 0 && idx < static_cast<int>(_thumbnails.size())) ? idx : -1;
+        const int char_index = row * kCharPickerCols + col;
+        return (char_index >= 0 && char_index < static_cast<int>(_thumbnails.size())) ? char_index : -1;
     }
 
     QPointer<const State> _state;
@@ -1190,6 +1191,17 @@ AnimationEditorDialog::~AnimationEditorDialog()
     }
 }
 
+void AnimationEditorDialog::accept()
+{
+    for (vchar64::TileAnimation& animation : _animSet.tileAnimations) {
+        animation.name = animation.name.trimmed();
+    }
+    for (vchar64::CharCycleAnimation& cycle : _animSet.charCycles) {
+        cycle.name = cycle.name.trimmed();
+    }
+    QDialog::accept();
+}
+
 void AnimationEditorDialog::onVideoStandardChanged(int index)
 {
     _animSet.videoStandard = (index == 1)
@@ -1672,17 +1684,6 @@ void AnimationEditorDialog::onCycleDirectionClicked(int dir_id)
 {
     Q_UNUSED(dir_id)
     onCycleFieldEdited();
-}
-
-void AnimationEditorDialog::accept()
-{
-    for (vchar64::TileAnimation& animation : _animSet.tileAnimations) {
-        animation.name = animation.name.trimmed();
-    }
-    for (vchar64::CharCycleAnimation& cycle : _animSet.charCycles) {
-        cycle.name = cycle.name.trimmed();
-    }
-    QDialog::accept();
 }
 
 int AnimationEditorDialog::activeFrameIntervalMs() const noexcept

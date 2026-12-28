@@ -22,7 +22,6 @@ limitations under the License.
 #include <cstdint>
 #include <limits>
 #include <unordered_map>
-#include <utility>
 #include <vector>
 
 #include <QColor>

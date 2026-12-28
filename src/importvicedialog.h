@@ -44,7 +44,6 @@ limitations under the License.
 #include <QPushButton>
 #include <QRadioButton>
 #include <QRect>
-#include <QSize>
 #include <QSplitter>
 #include <QStackedWidget>
 #include <QString>
@@ -199,7 +198,6 @@ private:
     void onTargetRadioChanged();
     void onLoadNamedPreset(const QString& presetName);
     void onSaveRipPreset();
-    void onDeleteNamedPreset(const QString& presetName);
     void onImportRecipeClicked();
     void onExportRecipeClicked();
 

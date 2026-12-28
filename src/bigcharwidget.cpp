@@ -39,6 +39,7 @@ limitations under the License.
 #include <QMouseEvent>
 #include <QPaintEvent>
 #include <QPainter>
+#include <QPalette>
 #include <QPen>
 #include <QPoint>
 #include <QPointF>
@@ -46,6 +47,7 @@ limitations under the License.
 #include <QRectF>
 #include <QSizeF>
 #include <QString>
+#include <QUndoStack>
 #include <QWidget>
 #include <QtEndian>
 

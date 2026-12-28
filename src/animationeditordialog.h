@@ -30,6 +30,7 @@ limitations under the License.
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSpinBox>
+#include <QString>
 #include <QTabWidget>
 #include <QTimer>
 
@@ -48,6 +49,9 @@ public:
     ~AnimationEditorDialog() override;
 
     [[nodiscard]] const vchar64::AnimationSet& animationSet() const noexcept { return _animSet; }
+
+protected:
+    void accept() override;
 
 private slots:
     void onVideoStandardChanged(int index);
@@ -82,12 +86,17 @@ private slots:
     void onCycleFieldEdited();
     void onCycleDirectionClicked(int dirId);
 
-protected:
-    void accept() override;
-
 private:
     class TileGridPickerWidget;
     class CharGridPickerWidget;
+    struct PendingTilePickerClick {
+        bool valid = false;
+        int animRow = -1;
+        int frameRow = -1;
+        int clickedTile = -1;
+        uint16_t previousTile = 0U;
+        bool wasAppended = false;
+    };
 
     [[nodiscard]] int activeFrameIntervalMs() const noexcept;
     [[nodiscard]] int maxTileIndexForBank(int bankIndex) const noexcept;
@@ -159,15 +168,6 @@ private:
     QCheckBox* _cycleMcCheck = nullptr;
     QScrollArea* _charPickerScroll = nullptr;
     CharGridPickerWidget* _charPicker = nullptr;
-
-    struct PendingTilePickerClick {
-        bool valid = false;
-        int animRow = -1;
-        int frameRow = -1;
-        int clickedTile = -1;
-        uint16_t previousTile = 0U;
-        bool wasAppended = false;
-    };
 
     QTimer _previewTimer;
     uint64_t _previewTick = 0ULL;

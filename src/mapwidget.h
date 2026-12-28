@@ -239,14 +239,6 @@ private:
         int deltaX,
         int deltaY,
         bool useRandom);
-    // Builds a single-cell MapCellEdit using tileIndex and optional stamp or
-    // active $D800/Screen colors.
-    [[nodiscard]] State::MapCellEdit makeCellEdit(
-        const State& state,
-        const QPoint& coord,
-        uint16_t tileIndex,
-        std::optional<uint8_t> stampColor = std::nullopt,
-        std::optional<uint8_t> stampScreenColor = std::nullopt) const;
     // Paints _activeStamp at origin, or a Bresenham line when Shift is held.
     void paintStampAt(State& state, const QPoint& origin, bool mergeable);
     // Flood-fills the contiguous region at `cell` using the active tile or

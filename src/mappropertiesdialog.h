@@ -27,6 +27,7 @@ limitations under the License.
 #include <QPointer>
 #include <QPushButton>
 #include <QSpinBox>
+#include <QString>
 
 #include "state.h"
 

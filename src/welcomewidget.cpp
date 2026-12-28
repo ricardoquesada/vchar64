@@ -29,6 +29,7 @@ limitations under the License.
 #include <QStringList>
 #include <QVBoxLayout>
 #include <QWidget>
+#include <Qt>
 
 namespace {
 

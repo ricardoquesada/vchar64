@@ -22,7 +22,6 @@ limitations under the License.
 #include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <numeric>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -30,11 +29,11 @@ limitations under the License.
 #include <QColor>
 #include <QColorDialog>
 #include <QComboBox>
+#include <QDialog>
 #include <QDialogButtonBox>
 #include <QFont>
 #include <QFontDatabase>
 #include <QFormLayout>
-#include <QFrame>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QIcon>
@@ -55,13 +54,16 @@ limitations under the License.
 #include <QPushButton>
 #include <QRect>
 #include <QRectF>
+#include <QRgb>
 #include <QSize>
+#include <QSizePolicy>
 #include <QSpinBox>
 #include <QSplitter>
 #include <QString>
 #include <QStringList>
 #include <QTabWidget>
 #include <QVBoxLayout>
+#include <QVariant>
 #include <QWidget>
 #include <QtGlobal>
 
@@ -468,7 +470,7 @@ protected:
         for (size_t i = 0U; i < _layer->zones.size(); ++i) {
             const vchar64::MapTriggerZone& zone = _layer->zones[i];
             const bool is_selected = (_mode == FocusMode::kZones && static_cast<int>(i) == _selectedZoneIndex);
-            const QRectF z_rect(
+            const QRectF zone_rect(
                 map_rect.left() + static_cast<qreal>(zone.x) * cell_w,
                 map_rect.top() + static_cast<qreal>(zone.y) * cell_h,
                 static_cast<qreal>(zone.width) * cell_w,
@@ -480,7 +482,7 @@ protected:
                 is_selected ? Qt::SolidLine : Qt::DashLine);
             painter.setPen(pen);
             painter.setBrush(is_selected ? QColor(110, 235, 190, 72) : QColor(110, 235, 190, 24));
-            painter.drawRect(z_rect);
+            painter.drawRect(zone_rect);
 
             // Visible 4 corner grab handles on the selected zone advertise direct resizing.
             if (is_selected) {
@@ -488,10 +490,10 @@ protected:
                 painter.setPen(QPen(QColor(22, 28, 30, 235), 1.0));
                 painter.setBrush(QColor(235, 255, 245, 250));
                 const std::array<QPointF, 4> corners { {
-                    z_rect.topLeft(),
-                    z_rect.topRight(),
-                    z_rect.bottomLeft(),
-                    z_rect.bottomRight(),
+                    zone_rect.topLeft(),
+                    zone_rect.topRight(),
+                    zone_rect.bottomLeft(),
+                    zone_rect.bottomRight(),
                 } };
                 for (const QPointF& corner : corners) {
                     painter.drawRect(QRectF(
@@ -884,7 +886,7 @@ private:
         const qreal cell_w = map_rect.width() / static_cast<qreal>(_mapSize.width());
         const qreal cell_h = map_rect.height() / static_cast<qreal>(_mapSize.height());
         const vchar64::MapTriggerZone& zone = _layer->zones[static_cast<size_t>(_selectedZoneIndex)];
-        const QRectF z_rect(
+        const QRectF zone_rect(
             map_rect.left() + static_cast<qreal>(zone.x) * cell_w,
             map_rect.top() + static_cast<qreal>(zone.y) * cell_h,
             static_cast<qreal>(zone.width) * cell_w,
@@ -896,35 +898,35 @@ private:
             return std::abs(pos.x() - corner.x()) <= kCornerRadius
                 && std::abs(pos.y() - corner.y()) <= kCornerRadius;
         };
-        if (near_pt(z_rect.topLeft())) {
+        if (near_pt(zone_rect.topLeft())) {
             return ZoneHandle::kNorthWest;
         }
-        if (near_pt(z_rect.topRight())) {
+        if (near_pt(zone_rect.topRight())) {
             return ZoneHandle::kNorthEast;
         }
-        if (near_pt(z_rect.bottomLeft())) {
+        if (near_pt(zone_rect.bottomLeft())) {
             return ZoneHandle::kSouthWest;
         }
-        if (near_pt(z_rect.bottomRight())) {
+        if (near_pt(zone_rect.bottomRight())) {
             return ZoneHandle::kSouthEast;
         }
-        if (pos.x() >= z_rect.left() && pos.x() <= z_rect.right()) {
-            if (std::abs(pos.y() - z_rect.top()) <= kEdgeMargin) {
+        if (pos.x() >= zone_rect.left() && pos.x() <= zone_rect.right()) {
+            if (std::abs(pos.y() - zone_rect.top()) <= kEdgeMargin) {
                 return ZoneHandle::kNorth;
             }
-            if (std::abs(pos.y() - z_rect.bottom()) <= kEdgeMargin) {
+            if (std::abs(pos.y() - zone_rect.bottom()) <= kEdgeMargin) {
                 return ZoneHandle::kSouth;
             }
         }
-        if (pos.y() >= z_rect.top() && pos.y() <= z_rect.bottom()) {
-            if (std::abs(pos.x() - z_rect.left()) <= kEdgeMargin) {
+        if (pos.y() >= zone_rect.top() && pos.y() <= zone_rect.bottom()) {
+            if (std::abs(pos.x() - zone_rect.left()) <= kEdgeMargin) {
                 return ZoneHandle::kWest;
             }
-            if (std::abs(pos.x() - z_rect.right()) <= kEdgeMargin) {
+            if (std::abs(pos.x() - zone_rect.right()) <= kEdgeMargin) {
                 return ZoneHandle::kEast;
             }
         }
-        if (z_rect.contains(pos)) {
+        if (zone_rect.contains(pos)) {
             return ZoneHandle::kMove;
         }
         return ZoneHandle::kNone;
@@ -1269,10 +1271,10 @@ EntityEditorDialog::EntityEditorDialog(State* state, QWidget* parent)
     _entityMapPreview = new MapPreviewWidget(MapPreviewWidget::FocusMode::kEntities, entities_right_pane);
     _entityMapPreview->setObjectName(QStringLiteral("entityMapPreview"));
     _entityMapPreview->setMapContext(_mapSnapshot, _mapSize, _roomGrid);
-    _entityMapPreview->setSelectEntityCallback([this](int idx) { selectEntityByIndex(idx); });
+    _entityMapPreview->setSelectEntityCallback([this](int entity_index) { selectEntityByIndex(entity_index); });
     _entityMapPreview->setMoveEntityCallback([this](int x, int y) {
-        const int idx = selectedEntityIndex();
-        if (idx < 0 || static_cast<size_t>(idx) >= _layer.entities.size()) {
+        const int entity_index = selectedEntityIndex();
+        if (entity_index < 0 || static_cast<size_t>(entity_index) >= _layer.entities.size()) {
             return;
         }
         _entXSpin->setValue(x);
@@ -1374,7 +1376,7 @@ EntityEditorDialog::EntityEditorDialog(State* state, QWidget* parent)
     _zoneMapPreview = new MapPreviewWidget(MapPreviewWidget::FocusMode::kZones, zones_right_pane);
     _zoneMapPreview->setObjectName(QStringLiteral("zoneMapPreview"));
     _zoneMapPreview->setMapContext(_mapSnapshot, _mapSize, _roomGrid);
-    _zoneMapPreview->setSelectZoneCallback([this](int idx) { selectZoneByIndex(idx); });
+    _zoneMapPreview->setSelectZoneCallback([this](int zone_index) { selectZoneByIndex(zone_index); });
     _zoneMapPreview->setResizeZoneCallback([this](const QRect& new_rect) { applyZoneRectToSelected(new_rect); });
     _zoneMapPreview->setAddZoneRectCallback([this](const QRect& new_rect) { addZoneWithRect(new_rect); });
     zones_right_layout->addWidget(_zoneMapPreview, 1);
@@ -1646,8 +1648,8 @@ void EntityEditorDialog::onTypeNameTextEdited()
     const int bytes_per_entity = (wide_coords ? 5 : 3) + active_params;
     QStringList fields { QStringLiteral("x"), QStringLiteral("y"), macro };
     for (int p = 0; p < active_params; ++p) {
-        const QString pname = vchar64::EntityType::sanitizeName(entity_type.paramNames[static_cast<size_t>(p)]);
-        fields.push_back(pname.isEmpty() ? QStringLiteral("p%1").arg(p) : pname);
+        const QString param_name = vchar64::EntityType::sanitizeName(entity_type.paramNames[static_cast<size_t>(p)]);
+        fields.push_back(param_name.isEmpty() ? QStringLiteral("p%1").arg(p) : param_name);
     }
     _typeByteLayoutLabel->setText(
         tr("%1 bytes/entity: %2").arg(bytes_per_entity).arg(fields.join(QStringLiteral(", "))));
@@ -1743,13 +1745,13 @@ void EntityEditorDialog::onAddEntity()
 
 void EntityEditorDialog::onDuplicateEntity()
 {
-    const int idx = selectedEntityIndex();
-    if (idx < 0
-        || static_cast<size_t>(idx) >= _layer.entities.size()
+    const int entity_index = selectedEntityIndex();
+    if (entity_index < 0
+        || static_cast<size_t>(entity_index) >= _layer.entities.size()
         || _layer.entities.size() >= vchar64::MapEntityLayer::kMaxEntitiesPerMap) {
         return;
     }
-    vchar64::MapEntity copy = _layer.entities[static_cast<size_t>(idx)];
+    vchar64::MapEntity copy = _layer.entities[static_cast<size_t>(entity_index)];
     if (static_cast<int>(copy.x) + 1 < _mapSize.width()) {
         copy.x = static_cast<uint16_t>(copy.x + 1U);
     } else if (static_cast<int>(copy.y) + 1 < _mapSize.height()) {
@@ -1764,14 +1766,14 @@ void EntityEditorDialog::onDuplicateEntity()
 
 void EntityEditorDialog::onRemoveEntity()
 {
-    const int idx = selectedEntityIndex();
-    if (idx < 0 || static_cast<size_t>(idx) >= _layer.entities.size()) {
+    const int entity_index = selectedEntityIndex();
+    if (entity_index < 0 || static_cast<size_t>(entity_index) >= _layer.entities.size()) {
         return;
     }
-    _layer.entities.erase(_layer.entities.begin() + static_cast<std::ptrdiff_t>(idx));
-    const int next_idx = std::min(idx, static_cast<int>(_layer.entities.size()) - 1);
+    _layer.entities.erase(_layer.entities.begin() + static_cast<std::ptrdiff_t>(entity_index));
+    const int next_entity_index = std::min(entity_index, static_cast<int>(_layer.entities.size()) - 1);
     refreshEntityFilterCombo();
-    refreshEntitiesList(next_idx);
+    refreshEntitiesList(next_entity_index);
     updateTabTitles();
 }
 
@@ -1780,26 +1782,26 @@ void EntityEditorDialog::onEntityTypeComboChanged(int combo_index)
     if (_updatingUi || combo_index < 0) {
         return;
     }
-    const int idx = selectedEntityIndex();
-    if (idx < 0 || static_cast<size_t>(idx) >= _layer.entities.size()) {
+    const int entity_index = selectedEntityIndex();
+    if (entity_index < 0 || static_cast<size_t>(entity_index) >= _layer.entities.size()) {
         return;
     }
     const int type_id = _entTypeCombo->itemData(combo_index).toInt();
     if (type_id < 0 || type_id > 255) {
         return;
     }
-    _layer.entities[static_cast<size_t>(idx)].typeId = static_cast<uint8_t>(type_id);
+    _layer.entities[static_cast<size_t>(entity_index)].typeId = static_cast<uint8_t>(type_id);
     refreshEntityFilterCombo();
-    refreshEntitiesList(idx);
+    refreshEntitiesList(entity_index);
 }
 
 void EntityEditorDialog::onApplyEntityTypeDefaults()
 {
-    const int idx = selectedEntityIndex();
-    if (idx < 0 || static_cast<size_t>(idx) >= _layer.entities.size()) {
+    const int entity_index = selectedEntityIndex();
+    if (entity_index < 0 || static_cast<size_t>(entity_index) >= _layer.entities.size()) {
         return;
     }
-    vchar64::MapEntity& entity = _layer.entities[static_cast<size_t>(idx)];
+    vchar64::MapEntity& entity = _layer.entities[static_cast<size_t>(entity_index)];
     const vchar64::EntityType* const entity_type = findTypeById(entity.typeId);
     if (entity_type == nullptr) {
         return;
@@ -1816,11 +1818,11 @@ void EntityEditorDialog::onEntityFieldEdited()
     if (_updatingUi) {
         return;
     }
-    const int idx = selectedEntityIndex();
-    if (idx < 0 || static_cast<size_t>(idx) >= _layer.entities.size()) {
+    const int entity_index = selectedEntityIndex();
+    if (entity_index < 0 || static_cast<size_t>(entity_index) >= _layer.entities.size()) {
         return;
     }
-    vchar64::MapEntity& entity = _layer.entities[static_cast<size_t>(idx)];
+    vchar64::MapEntity& entity = _layer.entities[static_cast<size_t>(entity_index)];
     entity.x = static_cast<uint16_t>(_entXSpin->value());
     entity.y = static_cast<uint16_t>(_entYSpin->value());
     for (int param_index = 0; param_index < vchar64::EntityType::kMaxParams; ++param_index) {
@@ -2028,8 +2030,8 @@ QString EntityEditorDialog::formatEntityListItem(const vchar64::MapEntity& entit
         ? std::clamp(static_cast<int>(entity_type->paramCount), 0, vchar64::EntityType::kMaxParams)
         : 0;
     for (int i = 0; i < active_params; ++i) {
-        const QString& p_name = entity_type->paramNames[static_cast<size_t>(i)];
-        const QString label = p_name.isEmpty() ? QStringLiteral("p%1").arg(i) : p_name;
+        const QString& param_name = entity_type->paramNames[static_cast<size_t>(i)];
+        const QString label = param_name.isEmpty() ? QStringLiteral("p%1").arg(i) : param_name;
         param_tokens.push_back(QStringLiteral("%1=%2").arg(label).arg(static_cast<int>(entity.params[static_cast<size_t>(i)])));
     }
     const QString params_suffix = param_tokens.isEmpty()
@@ -2150,26 +2152,26 @@ void EntityEditorDialog::refreshEntitiesList(int select_entity_index)
 
     if (sort_mode == EntityListSortMode::kByX) {
         std::stable_sort(visible_indices.begin(), visible_indices.end(), [this](int a, int b) {
-            const vchar64::MapEntity& ea = _layer.entities[static_cast<size_t>(a)];
-            const vchar64::MapEntity& eb = _layer.entities[static_cast<size_t>(b)];
-            return (ea.x != eb.x) ? (ea.x < eb.x) : (ea.y < eb.y);
+            const vchar64::MapEntity& lhs_entity = _layer.entities[static_cast<size_t>(a)];
+            const vchar64::MapEntity& rhs_entity = _layer.entities[static_cast<size_t>(b)];
+            return (lhs_entity.x != rhs_entity.x) ? (lhs_entity.x < rhs_entity.x) : (lhs_entity.y < rhs_entity.y);
         });
     } else if (sort_mode == EntityListSortMode::kByY) {
         std::stable_sort(visible_indices.begin(), visible_indices.end(), [this](int a, int b) {
-            const vchar64::MapEntity& ea = _layer.entities[static_cast<size_t>(a)];
-            const vchar64::MapEntity& eb = _layer.entities[static_cast<size_t>(b)];
-            return (ea.y != eb.y) ? (ea.y < eb.y) : (ea.x < eb.x);
+            const vchar64::MapEntity& lhs_entity = _layer.entities[static_cast<size_t>(a)];
+            const vchar64::MapEntity& rhs_entity = _layer.entities[static_cast<size_t>(b)];
+            return (lhs_entity.y != rhs_entity.y) ? (lhs_entity.y < rhs_entity.y) : (lhs_entity.x < rhs_entity.x);
         });
     } else if (sort_mode == EntityListSortMode::kByRoom) {
         std::stable_sort(visible_indices.begin(), visible_indices.end(), [this](int a, int b) {
-            const vchar64::MapEntity& ea = _layer.entities[static_cast<size_t>(a)];
-            const vchar64::MapEntity& eb = _layer.entities[static_cast<size_t>(b)];
-            const int ra = ComputeRoomIndex(static_cast<int>(ea.x), static_cast<int>(ea.y), _mapSize, _roomGrid).value_or(0);
-            const int rb = ComputeRoomIndex(static_cast<int>(eb.x), static_cast<int>(eb.y), _mapSize, _roomGrid).value_or(0);
-            if (ra != rb) {
-                return ra < rb;
+            const vchar64::MapEntity& lhs_entity = _layer.entities[static_cast<size_t>(a)];
+            const vchar64::MapEntity& rhs_entity = _layer.entities[static_cast<size_t>(b)];
+            const int lhs_room = ComputeRoomIndex(static_cast<int>(lhs_entity.x), static_cast<int>(lhs_entity.y), _mapSize, _roomGrid).value_or(0);
+            const int rhs_room = ComputeRoomIndex(static_cast<int>(rhs_entity.x), static_cast<int>(rhs_entity.y), _mapSize, _roomGrid).value_or(0);
+            if (lhs_room != rhs_room) {
+                return lhs_room < rhs_room;
             }
-            return (ea.x != eb.x) ? (ea.x < eb.x) : (ea.y < eb.y);
+            return (lhs_entity.x != rhs_entity.x) ? (lhs_entity.x < rhs_entity.x) : (lhs_entity.y < rhs_entity.y);
         });
     }
 
@@ -2177,8 +2179,8 @@ void EntityEditorDialog::refreshEntitiesList(int select_entity_index)
     _entitiesList->clear();
     int row_to_select = visible_indices.empty() ? -1 : 0;
     for (int list_row = 0; list_row < static_cast<int>(visible_indices.size()); ++list_row) {
-        const int idx = visible_indices[static_cast<size_t>(list_row)];
-        const vchar64::MapEntity& entity = _layer.entities[static_cast<size_t>(idx)];
+        const int entity_index = visible_indices[static_cast<size_t>(list_row)];
+        const vchar64::MapEntity& entity = _layer.entities[static_cast<size_t>(entity_index)];
         const vchar64::EntityType* const entity_type = findTypeById(entity.typeId);
         const QColor badge_color = (entity_type != nullptr)
             ? entity_type->color
@@ -2190,9 +2192,9 @@ void EntityEditorDialog::refreshEntitiesList(int select_entity_index)
         QListWidgetItem* const item = new QListWidgetItem(
             BuildEntityBadgeIcon(badge_color, badge_text),
             formatEntityListItem(entity));
-        item->setData(Qt::UserRole, idx);
+        item->setData(Qt::UserRole, entity_index);
         _entitiesList->addItem(item);
-        if (idx == select_entity_index) {
+        if (entity_index == select_entity_index) {
             row_to_select = list_row;
         }
     }
@@ -2260,8 +2262,8 @@ void EntityEditorDialog::syncTypeEditors()
         const int bytes_per_entity = (wide_coords ? 5 : 3) + active_params;
         QStringList fields { QStringLiteral("x"), QStringLiteral("y"), macro };
         for (int p = 0; p < active_params; ++p) {
-            const QString& pname = entity_type.paramNames[static_cast<size_t>(p)];
-            fields.push_back(pname.isEmpty() ? QStringLiteral("p%1").arg(p) : pname);
+            const QString& param_name = entity_type.paramNames[static_cast<size_t>(p)];
+            fields.push_back(param_name.isEmpty() ? QStringLiteral("p%1").arg(p) : param_name);
         }
         _typeByteLayoutLabel->setText(
             tr("%1 bytes/entity: %2").arg(bytes_per_entity).arg(fields.join(QStringLiteral(", "))));
@@ -2300,8 +2302,8 @@ void EntityEditorDialog::syncTypeEditors()
 void EntityEditorDialog::syncEntityEditors()
 {
     _updatingUi = true;
-    const int idx = selectedEntityIndex();
-    const bool is_valid = (idx >= 0 && static_cast<size_t>(idx) < _layer.entities.size());
+    const int entity_index = selectedEntityIndex();
+    const bool is_valid = (entity_index >= 0 && static_cast<size_t>(entity_index) < _layer.entities.size());
     _duplicateEntityBtn->setEnabled(is_valid);
     _removeEntityBtn->setEnabled(is_valid);
     _entTypeCombo->setEnabled(is_valid);
@@ -2309,7 +2311,7 @@ void EntityEditorDialog::syncEntityEditors()
     _entYSpin->setEnabled(is_valid);
 
     const vchar64::EntityType* const entity_type = is_valid
-        ? findTypeById(_layer.entities[static_cast<size_t>(idx)].typeId)
+        ? findTypeById(_layer.entities[static_cast<size_t>(entity_index)].typeId)
         : nullptr;
     _entApplyDefaultsBtn->setEnabled(is_valid && entity_type != nullptr);
 
@@ -2334,7 +2336,7 @@ void EntityEditorDialog::syncEntityEditors()
     }
 
     if (is_valid) {
-        const vchar64::MapEntity& entity = _layer.entities[static_cast<size_t>(idx)];
+        const vchar64::MapEntity& entity = _layer.entities[static_cast<size_t>(entity_index)];
         int combo_row = _entTypeCombo->findData(static_cast<int>(entity.typeId));
         if (combo_row < 0) {
             const QString hex = FormatHexByte(entity.typeId);
@@ -2410,13 +2412,13 @@ void EntityEditorDialog::syncZoneEditors()
 
 void EntityEditorDialog::updateMapPreviews()
 {
-    const int ent_idx = selectedEntityIndex();
-    const int zone_idx = _zonesList->currentRow();
+    const int entity_index = selectedEntityIndex();
+    const int zone_index = _zonesList->currentRow();
     if (_entityMapPreview != nullptr) {
-        _entityMapPreview->setOverlayData(&_types, &_layer, ent_idx, zone_idx);
+        _entityMapPreview->setOverlayData(&_types, &_layer, entity_index, zone_index);
     }
     if (_zoneMapPreview != nullptr) {
-        _zoneMapPreview->setOverlayData(&_types, &_layer, ent_idx, zone_idx);
+        _zoneMapPreview->setOverlayData(&_types, &_layer, entity_index, zone_index);
     }
 }
 

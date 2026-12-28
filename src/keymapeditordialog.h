@@ -19,6 +19,7 @@ limitations under the License.
 
 #include <QComboBox>
 #include <QDialog>
+#include <QString>
 #include <QTableWidget>
 
 #include "core/keymap.h"

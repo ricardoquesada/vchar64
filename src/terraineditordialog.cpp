@@ -39,7 +39,7 @@ limitations under the License.
 #include <QIcon>
 #include <QImage>
 #include <QInputDialog>
-#include <QKeyEvent>
+#include <QKeySequence>
 #include <QLabel>
 #include <QLatin1String>
 #include <QLineEdit>

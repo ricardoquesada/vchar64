@@ -114,7 +114,7 @@ private:
     void syncCursorToState(bool columnsChanged);
     void relayoutForViewport(bool preserveScroll);
     void updateGeometryMetrics();
-    [[nodiscard]] QPoint mapMousePositionToCell(const QPoint& pos, int tw, int th) const noexcept;
+    [[nodiscard]] QPoint mapMousePositionToCell(const QPoint& position, int tileWidth, int tileHeight) const noexcept;
 
     QPointer<State> _activeState;
     QPointer<QWidget> _watchedViewport;

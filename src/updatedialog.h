@@ -18,6 +18,7 @@ limitations under the License.
 #define VCHAR64_UPDATEDIALOG_H_
 
 #include <QDialog>
+#include <QString>
 #include <QUrl>
 
 #include "autoupdater.h"

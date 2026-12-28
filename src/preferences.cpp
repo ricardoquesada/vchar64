@@ -34,6 +34,8 @@ limitations under the License.
 #include <QStringList>
 #include <QTime>
 #include <QVariant>
+#include <Qt>
+#include <QtGlobal>
 
 #include "core/viewportcamera.h"
 #include "palette.h"

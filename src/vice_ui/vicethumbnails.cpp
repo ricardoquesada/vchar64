@@ -23,6 +23,7 @@ limitations under the License.
 #include <vector>
 
 #include <QColor>
+#include <QIcon>
 #include <QImage>
 #include <QPainter>
 #include <QPixmap>
@@ -255,42 +256,42 @@ QIcon RenderBitmapThumb(
     if (ram_64k == nullptr) {
         return QIcon();
     }
-    QImage img(kBitmapThumbW, kBitmapThumbH, QImage::Format_ARGB32);
+    QImage image(kBitmapThumbW, kBitmapThumbH, QImage::Format_ARGB32);
     const QRgb bg = Palette::getColor(static_cast<int>(active_vic.vicBgColors[0] & 0x0FU)).rgba();
-    img.fill(bg);
+    image.fill(bg);
 
-    for (int cy = 0; cy < 25; ++cy) {
-        for (int cx = 0; cx < 40; ++cx) {
-            const int cell = cy * 40 + cx;
+    for (int cell_y = 0; cell_y < 25; ++cell_y) {
+        for (int cell_x = 0; cell_x < 40; ++cell_x) {
+            const int cell = cell_y * 40 + cell_x;
             const uint8_t screen_byte = ram_64k[(static_cast<size_t>(discovery.screenRamAddress) + static_cast<size_t>(cell)) & 0xFFFFU];
-            const QRgb hi_col = Palette::getColor((screen_byte >> 4U) & 0x0FU).rgba();
-            const QRgb lo_col = Palette::getColor(screen_byte & 0x0FU).rgba();
-            const QRgb cr_col = (color_ram_1024 != nullptr)
+            const QRgb high_color = Palette::getColor((screen_byte >> 4U) & 0x0FU).rgba();
+            const QRgb low_color = Palette::getColor(screen_byte & 0x0FU).rgba();
+            const QRgb color_ram_color = (color_ram_1024 != nullptr)
                 ? Palette::getColor(color_ram_1024[cell] & 0x0FU).rgba()
-                : lo_col;
+                : low_color;
 
             for (int sub_y = 0; sub_y < 2; ++sub_y) {
                 const uint8_t row_byte = ram_64k[(static_cast<size_t>(discovery.address) + static_cast<size_t>(cell) * 8U + static_cast<size_t>(sub_y * 4 + 2)) & 0xFFFFU];
-                QRgb* const dst = static_cast<QRgb*>(static_cast<void*>(img.scanLine(cy * 2 + sub_y))) + cx * 2;
+                QRgb* const dst = static_cast<QRgb*>(static_cast<void*>(image.scanLine(cell_y * 2 + sub_y))) + cell_x * 2;
                 for (int sub_x = 0; sub_x < 2; ++sub_x) {
                     if (discovery.suggestedMulticolor) {
                         const unsigned int pair = (static_cast<unsigned int>(row_byte) >> (6U - static_cast<unsigned int>(sub_x) * 4U)) & 0x03U;
-                        dst[sub_x] = (pair == 0U) ? bg : ((pair == 1U) ? hi_col : ((pair == 2U) ? lo_col : cr_col));
+                        dst[sub_x] = (pair == 0U) ? bg : ((pair == 1U) ? high_color : ((pair == 2U) ? low_color : color_ram_color));
                     } else {
                         const bool set = ((static_cast<unsigned int>(row_byte) >> (6U - static_cast<unsigned int>(sub_x) * 4U)) & 0x01U) != 0U;
-                        dst[sub_x] = set ? hi_col : lo_col;
+                        dst[sub_x] = set ? high_color : low_color;
                     }
                 }
             }
         }
     }
 
-    QPixmap pm = QPixmap::fromImage(img);
-    QPainter painter(&pm);
+    QPixmap pixmap = QPixmap::fromImage(image);
+    QPainter painter(&pixmap);
     painter.setPen(QColor(115, 125, 140, 180));
-    painter.drawRect(0, 0, pm.width() - 1, pm.height() - 1);
+    painter.drawRect(0, 0, pixmap.width() - 1, pixmap.height() - 1);
     painter.end();
-    return QIcon(pm);
+    return QIcon(pixmap);
 }
 
 } // namespace vchar64::vice::ui

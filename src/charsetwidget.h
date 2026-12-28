@@ -24,6 +24,7 @@ limitations under the License.
 #include <QPointF>
 #include <QPointer>
 #include <QSize>
+#include <QString>
 #include <QWidget>
 
 #include "core/charsetimagecache.h"

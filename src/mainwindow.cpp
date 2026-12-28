@@ -45,7 +45,6 @@ limitations under the License.
 #include <QActionGroup>
 #include <QApplication>
 #include <QByteArray>
-#include <QChar>
 #include <QClipboard>
 #include <QCloseEvent>
 #include <QColor>
@@ -63,6 +62,7 @@ limitations under the License.
 #include <QEvent>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QFont>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QIcon>
@@ -70,6 +70,8 @@ limitations under the License.
 #include <QKeyEvent>
 #include <QKeySequence>
 #include <QLabel>
+#include <QLatin1Char>
+#include <QLatin1String>
 #include <QLineEdit>
 #include <QList>
 #include <QMenu>
@@ -82,7 +84,6 @@ limitations under the License.
 #include <QPixmap>
 #include <QPoint>
 #include <QPointer>
-#include <QPushButton>
 #include <QRadioButton>
 #include <QRect>
 #include <QResizeEvent>
@@ -1532,7 +1533,7 @@ void MainWindow::saveSettings()
 
 void MainWindow::createActions()
 {
-    for (int i = 0; i < MAX_RECENT_FILES; ++i) {
+    for (int i = 0; i < kMaxRecentFiles; ++i) {
         auto* action = new QAction(this);
         _ui->menuRecentFiles->insertAction(_ui->actionClearRecentFiles, action);
         action->setVisible(false);
@@ -2045,7 +2046,7 @@ void MainWindow::createActions()
     _ui->menuView->insertAction(_ui->actionReset_Layout, _actionMaterialVision);
 
     _ui->menuMap->addSeparator();
-    auto* const action_map_flip_h = _ui->menuMap->addAction(tr("Flip Horizontally"));
+    QAction* const action_map_flip_h = _ui->menuMap->addAction(tr("Flip Horizontally"));
     connect(action_map_flip_h, &QAction::triggered, this, [this]() {
         if (State* const state = getState()) {
             const QRect selection = _ui->mapWidget->selectedCellRect();
@@ -2053,7 +2054,7 @@ void MainWindow::createActions()
             state->mapFlipHorizontally(region);
         }
     });
-    auto* const action_map_flip_v = _ui->menuMap->addAction(tr("Flip Vertically"));
+    QAction* const action_map_flip_v = _ui->menuMap->addAction(tr("Flip Vertically"));
     connect(action_map_flip_v, &QAction::triggered, this, [this]() {
         if (State* const state = getState()) {
             const QRect selection = _ui->mapWidget->selectedCellRect();
@@ -2061,7 +2062,7 @@ void MainWindow::createActions()
             state->mapFlipVertically(region);
         }
     });
-    auto* const action_map_scroll_left = _ui->menuMap->addAction(tr("Scroll Left"));
+    QAction* const action_map_scroll_left = _ui->menuMap->addAction(tr("Scroll Left"));
     connect(action_map_scroll_left, &QAction::triggered, this, [this]() {
         if (State* const state = getState()) {
             const QRect selection = _ui->mapWidget->selectedCellRect();
@@ -2069,7 +2070,7 @@ void MainWindow::createActions()
             state->mapScroll(region, -1, 0);
         }
     });
-    auto* const action_map_scroll_right = _ui->menuMap->addAction(tr("Scroll Right"));
+    QAction* const action_map_scroll_right = _ui->menuMap->addAction(tr("Scroll Right"));
     connect(action_map_scroll_right, &QAction::triggered, this, [this]() {
         if (State* const state = getState()) {
             const QRect selection = _ui->mapWidget->selectedCellRect();
@@ -2077,7 +2078,7 @@ void MainWindow::createActions()
             state->mapScroll(region, +1, 0);
         }
     });
-    auto* const action_map_scroll_up = _ui->menuMap->addAction(tr("Scroll Up"));
+    QAction* const action_map_scroll_up = _ui->menuMap->addAction(tr("Scroll Up"));
     connect(action_map_scroll_up, &QAction::triggered, this, [this]() {
         if (State* const state = getState()) {
             const QRect selection = _ui->mapWidget->selectedCellRect();
@@ -2085,7 +2086,7 @@ void MainWindow::createActions()
             state->mapScroll(region, 0, -1);
         }
     });
-    auto* const action_map_scroll_down = _ui->menuMap->addAction(tr("Scroll Down"));
+    QAction* const action_map_scroll_down = _ui->menuMap->addAction(tr("Scroll Down"));
     connect(action_map_scroll_down, &QAction::triggered, this, [this]() {
         if (State* const state = getState()) {
             const QRect selection = _ui->mapWidget->selectedCellRect();
@@ -2093,7 +2094,7 @@ void MainWindow::createActions()
             state->mapScroll(region, 0, +1);
         }
     });
-    auto* const action_map_crop = _ui->menuMap->addAction(tr("Crop to Selection"));
+    QAction* const action_map_crop = _ui->menuMap->addAction(tr("Crop to Selection"));
     connect(action_map_crop, &QAction::triggered, this, [this]() {
         if (State* const state = getState()) {
             state->mapCrop(_ui->mapWidget->selectedCellRect());
@@ -2101,20 +2102,20 @@ void MainWindow::createActions()
     });
 
     _ui->menuMap->addSeparator();
-    auto* const action_select_same_tile = _ui->menuMap->addAction(tr("Select Same Tile"));
+    QAction* const action_select_same_tile = _ui->menuMap->addAction(tr("Select Same Tile"));
     connect(action_select_same_tile, &QAction::triggered, this, &MainWindow::selectSameTileInMap);
-    auto* const action_find_tile_in_map = _ui->menuMap->addAction(tr("Find Current Tile in Map"));
+    QAction* const action_find_tile_in_map = _ui->menuMap->addAction(tr("Find Current Tile in Map"));
     connect(action_find_tile_in_map, &QAction::triggered, this, &MainWindow::findCurrentTileInMap);
-    auto* const action_find_char_usage = _ui->menuMap->addAction(tr("Find Current Char in Tileset && Map"));
+    QAction* const action_find_char_usage = _ui->menuMap->addAction(tr("Find Current Char in Tileset && Map"));
     connect(action_find_char_usage, &QAction::triggered, this, &MainWindow::findCurrentCharUsage);
     _ui->menuMap->addSeparator();
-    auto* const action_edit_materials = _ui->menuMap->addAction(tr("Edit Materials..."));
+    QAction* const action_edit_materials = _ui->menuMap->addAction(tr("Edit Materials..."));
     connect(action_edit_materials, &QAction::triggered, this, &MainWindow::runMaterialPaletteDialog);
     _actionEditTerrainSets = _ui->menuMap->addAction(tr("Edit Terrain Sets..."));
     _actionEditTerrainSets->setIconVisibleInMenu(false);
     _actionEditTerrainSets->setToolTip(tr("Edit Terrain Sets (Autotiling)..."));
     connect(_actionEditTerrainSets, &QAction::triggered, this, &MainWindow::runTerrainEditorDialog);
-    auto* const action_edit_entities = _ui->menuMap->addAction(tr("Edit Entities && Trigger Zones..."));
+    QAction* const action_edit_entities = _ui->menuMap->addAction(tr("Edit Entities && Trigger Zones..."));
     connect(action_edit_entities, &QAction::triggered, this, &MainWindow::runEntityEditorDialog);
 
     // Tile inspector pixel tools and charset slot actions.
@@ -2156,16 +2157,16 @@ void MainWindow::createActions()
             state->tileReflectVertically(state->getTileIndex());
         }
     });
-    auto* const action_swap_pens = _ui->menuTile->addAction(tr("Swap Pens..."));
+    QAction* const action_swap_pens = _ui->menuTile->addAction(tr("Swap Pens..."));
     connect(action_swap_pens, &QAction::triggered, this, &MainWindow::runSwapPensDialog);
     _ui->menuTile->addSeparator();
-    auto* const action_insert_char_slot = _ui->menuTile->addAction(tr("Insert Char Slot"));
+    QAction* const action_insert_char_slot = _ui->menuTile->addAction(tr("Insert Char Slot"));
     connect(action_insert_char_slot, &QAction::triggered, this, [this]() {
         if (State* const state = getState()) {
             state->charInsertAt(state->getCharIndex());
         }
     });
-    auto* const action_delete_char_slot = _ui->menuTile->addAction(tr("Delete Char Slot"));
+    QAction* const action_delete_char_slot = _ui->menuTile->addAction(tr("Delete Char Slot"));
     connect(action_delete_char_slot, &QAction::triggered, this, [this]() {
         if (State* const state = getState()) {
             state->charDeleteAt(state->getCharIndex());
@@ -2201,7 +2202,7 @@ void MainWindow::createActions()
         _ui->paletteWidget->setLuminanceOrder(checked);
         Preferences::getInstance().setPaletteLuminanceOrder(checked);
     });
-    auto* const action_load_vpl_palette = _ui->menuPalette->addAction(tr("Load Custom VICE Palette (.vpl)..."));
+    QAction* const action_load_vpl_palette = _ui->menuPalette->addAction(tr("Load Custom VICE Palette (.vpl)..."));
     connect(action_load_vpl_palette, &QAction::triggered, this, &MainWindow::runLoadVplPaletteDialog);
 
     // Tools -> External Build / Run Commands (F5).
@@ -2211,7 +2212,7 @@ void MainWindow::createActions()
     _actionRunExternalCommand->setToolTip(
         tr("Save/export and execute configured external assembler or emulator command (F5)"));
     connect(_actionRunExternalCommand, &QAction::triggered, this, &MainWindow::runExternalCommand);
-    auto* const action_configure_external_command = _ui->menuTools->addAction(tr("External Command Settings..."));
+    QAction* const action_configure_external_command = _ui->menuTools->addAction(tr("External Command Settings..."));
     action_configure_external_command->setObjectName(QStringLiteral("actionExternalCommandSettings"));
     // Keep this action in Tools on macOS; Qt's TextHeuristicRole otherwise
     // treats "Settings"/"Configure" as PreferencesRole and hijacks Cmd+,.
@@ -2224,7 +2225,7 @@ void MainWindow::createActions()
 
     // Tier 3: Tile/Charset Animations, Hardware Profiles, and Key Maps.
     _ui->menuMap->addSeparator();
-    auto* const action_edit_animations = _ui->menuMap->addAction(tr("Edit Animations..."));
+    QAction* const action_edit_animations = _ui->menuMap->addAction(tr("Edit Animations..."));
     connect(action_edit_animations, &QAction::triggered, this, &MainWindow::runAnimationEditorDialog);
     _actionPlayAnimations = _ui->menuMap->addAction(tr("Play Animations"));
     _actionPlayAnimations->setCheckable(true);
@@ -2232,11 +2233,11 @@ void MainWindow::createActions()
     connect(_actionPlayAnimations, &QAction::toggled, this, [this](bool playing) {
         _ui->mapWidget->setAnimationPlaying(playing);
     });
-    auto* const action_key_map_editor = _ui->menuMap->addAction(tr("Text Mode Key Map..."));
+    QAction* const action_key_map_editor = _ui->menuMap->addAction(tr("Text Mode Key Map..."));
     connect(action_key_map_editor, &QAction::triggered, this, &MainWindow::runKeyMapEditorDialog);
 
     _ui->menuTools->addSeparator();
-    auto* const action_hardware_profile = _ui->menuTools->addAction(tr("Target Hardware Profile..."));
+    QAction* const action_hardware_profile = _ui->menuTools->addAction(tr("Target Hardware Profile..."));
     action_hardware_profile->setToolTip(tr("Select target 8-bit hardware profile (C64, Atari 8-bit, TED, VDC, ZX Spectrum)"));
     connect(action_hardware_profile, &QAction::triggered, this, &MainWindow::runHardwareProfileDialog);
 
@@ -3518,7 +3519,7 @@ void MainWindow::runExternalCommand()
     const QString cli_name = QStringLiteral("vchar64-cli");
 #endif
     QString cli_binary_path = QDir(QCoreApplication::applicationDirPath()).filePath(cli_name);
-#ifdef Q_OS_MAC
+#ifdef Q_OS_MACOS
     if (!QFileInfo::exists(cli_binary_path)) {
         const QString bundle_sibling_cli = QDir::cleanPath(
             QCoreApplication::applicationDirPath() + QStringLiteral("/../../../vchar64-cli"));
@@ -4711,7 +4712,7 @@ void MainWindow::syncRoomPaletteDockControls()
     const int active_room = state->activeRoomIndex();
     int custom_count = 0;
     for (const auto& [room_id, entry] : state->roomColorOverridesForMap()) {
-        (void)room_id;
+        Q_UNUSED(room_id)
         if (entry.enabled) {
             ++custom_count;
         }
@@ -4756,7 +4757,7 @@ void MainWindow::syncRoomPaletteDockControls()
                 }
             }
             for (const auto& [room_id, bank_id] : bank_overrides) {
-                (void)bank_id;
+                Q_UNUSED(bank_id)
                 if (room_id >= 0 && room_id < room_count && room_id != active_room) {
                     listed_rooms.push_back(room_id);
                 }
@@ -5017,7 +5018,7 @@ void MainWindow::checkForUpdates()
 void MainWindow::updateRecentFiles()
 {
     const QStringList files = Preferences::getInstance().getRecentFiles();
-    const int num_recent_files = std::min(static_cast<int>(files.size()), MAX_RECENT_FILES);
+    const int num_recent_files = std::min(static_cast<int>(files.size()), kMaxRecentFiles);
 
     for (int i = 0; i < num_recent_files; ++i) {
         const qsizetype list_index = static_cast<qsizetype>(i);
@@ -5026,7 +5027,7 @@ void MainWindow::updateRecentFiles()
         _recentFiles[list_index]->setVisible(true);
         _recentFiles[list_index]->setEnabled(QFileInfo::exists(files[list_index]));
     }
-    for (int j = num_recent_files; j < MAX_RECENT_FILES; ++j) {
+    for (int j = num_recent_files; j < kMaxRecentFiles; ++j) {
         _recentFiles[static_cast<qsizetype>(j)]->setVisible(false);
     }
     _ui->menuRecentFiles->setEnabled(num_recent_files > 0);
@@ -5046,7 +5047,7 @@ void MainWindow::setRecentFile(const QString& file_name)
     QStringList files = preferences.getRecentFiles();
     files.removeAll(canonical_file_path);
     files.prepend(canonical_file_path);
-    while (files.size() > static_cast<qsizetype>(MAX_RECENT_FILES)) {
+    while (files.size() > static_cast<qsizetype>(kMaxRecentFiles)) {
         files.removeLast();
     }
 

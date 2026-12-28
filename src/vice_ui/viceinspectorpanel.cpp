@@ -652,11 +652,11 @@ bool ViceInspectorPanel::isThumbnailStageDirty(ViceViewportToolbar::StageKind st
 
 int ViceInspectorPanel::stageThumbnailRefreshCount(ViceViewportToolbar::StageKind stage) const noexcept
 {
-    const size_t idx = static_cast<size_t>(stage);
-    if (idx >= _stageThumbnailRefreshCounts.size()) {
+    const size_t stage_index = static_cast<size_t>(stage);
+    if (stage_index >= _stageThumbnailRefreshCounts.size()) {
         return 0;
     }
-    return _stageThumbnailRefreshCounts[idx];
+    return _stageThumbnailRefreshCounts[stage_index];
 }
 
 void ViceInspectorPanel::clearAnalysis()
@@ -769,9 +769,9 @@ int ViceInspectorPanel::rememberedCustomMapAddress() const noexcept
 
 QSize ViceInspectorPanel::rememberedCustomMapSize() const noexcept
 {
-    const int w = (_mapWidthSpin != nullptr) ? _mapWidthSpin->value() : 16;
-    const int h = (_mapHeightSpin != nullptr) ? _mapHeightSpin->value() : 25;
-    return QSize(w, h);
+    const int width = (_mapWidthSpin != nullptr) ? _mapWidthSpin->value() : 16;
+    const int height = (_mapHeightSpin != nullptr) ? _mapHeightSpin->value() : 25;
+    return QSize(width, height);
 }
 
 vchar64::vice::ViceMapLayout ViceInspectorPanel::rememberedMapLayout() const noexcept
@@ -922,16 +922,16 @@ QWidget* ViceInspectorPanel::buildCharsetPage()
 
     // Candidates: 6502 Palettes (hidden when empty).
     _palettesSection = new QWidget(page);
-    auto* const pal_vbox = new QVBoxLayout(_palettesSection);
-    pal_vbox->setContentsMargins(0, 2, 0, 0);
-    pal_vbox->setSpacing(4);
-    pal_vbox->addWidget(MakeSectionHeader(tr("6502 Palettes"), _palettesSection));
+    auto* const palettes_layout = new QVBoxLayout(_palettesSection);
+    palettes_layout->setContentsMargins(0, 2, 0, 0);
+    palettes_layout->setSpacing(4);
+    palettes_layout->addWidget(MakeSectionHeader(tr("6502 Palettes"), _palettesSection));
     _paletteListWidget = new QListWidget(_palettesSection);
     _paletteListWidget->setObjectName(QStringLiteral("paletteCandidateListWidget"));
     _paletteListWidget->setIconSize(QSize(56, 14));
     _paletteListWidget->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
     _paletteListWidget->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    pal_vbox->addWidget(_paletteListWidget);
+    palettes_layout->addWidget(_paletteListWidget);
     _palettesSection->setVisible(false);
     layout->addWidget(_palettesSection);
 
@@ -1038,9 +1038,9 @@ QWidget* ViceInspectorPanel::buildCharsetPage()
     _charsetAdvancedDrawer = new QFrame(page);
     _charsetAdvancedDrawer->setObjectName(QStringLiteral("charsetAdvancedDrawer"));
     static_cast<QFrame*>(_charsetAdvancedDrawer)->setFrameShape(QFrame::StyledPanel);
-    auto* const adv = new QVBoxLayout(_charsetAdvancedDrawer);
-    adv->setContentsMargins(6, 6, 6, 6);
-    adv->setSpacing(5);
+    auto* const advanced_layout = new QVBoxLayout(_charsetAdvancedDrawer);
+    advanced_layout->setContentsMargins(6, 6, 6, 6);
+    advanced_layout->setSpacing(5);
 
     auto* const bank_row = new QHBoxLayout();
     bank_row->setSpacing(3);
@@ -1056,11 +1056,11 @@ QWidget* ViceInspectorPanel::buildCharsetPage()
         bank_row->addWidget(button);
     }
     bank_row->addStretch(1);
-    adv->addLayout(bank_row);
+    advanced_layout->addLayout(bank_row);
 
     _allowUnalignedCheck = new QCheckBox(tr("Allow unaligned addresses"), _charsetAdvancedDrawer);
     _allowUnalignedCheck->setObjectName(QStringLiteral("allowUnalignedCheck"));
-    adv->addWidget(_allowUnalignedCheck);
+    advanced_layout->addWidget(_allowUnalignedCheck);
 
     auto* const cs_step_row = new QHBoxLayout();
     cs_step_row->addWidget(new QLabel(tr("CS Step:"), _charsetAdvancedDrawer));
@@ -1072,7 +1072,7 @@ QWidget* ViceInspectorPanel::buildCharsetPage()
     _charsetStepCombo->addItem(tr("8 B ($08)"), 8);
     _charsetStepCombo->addItem(tr("1 B ($01)"), 1);
     cs_step_row->addWidget(_charsetStepCombo, 1);
-    adv->addLayout(cs_step_row);
+    advanced_layout->addLayout(cs_step_row);
 
     auto* const sr_step_row = new QHBoxLayout();
     sr_step_row->addWidget(new QLabel(tr("SR Step:"), _charsetAdvancedDrawer));
@@ -1084,7 +1084,7 @@ QWidget* ViceInspectorPanel::buildCharsetPage()
     _screenStepCombo->addItem(tr("8 B ($08)"), 8);
     _screenStepCombo->addItem(tr("1 B ($01)"), 1);
     sr_step_row->addWidget(_screenStepCombo, 1);
-    adv->addLayout(sr_step_row);
+    advanced_layout->addLayout(sr_step_row);
 
     auto* const cram_row = new QHBoxLayout();
     _customColorRamCheck = new QCheckBox(tr("Color RAM @"), _charsetAdvancedDrawer);
@@ -1092,7 +1092,7 @@ QWidget* ViceInspectorPanel::buildCharsetPage()
     _colorRamAddrSpin = MakeHexSpinBox(_charsetAdvancedDrawer, QStringLiteral("colorRamAddrSpin"), 0xFFFF, 256, 0xD800);
     cram_row->addWidget(_customColorRamCheck);
     cram_row->addWidget(_colorRamAddrSpin, 1);
-    adv->addLayout(cram_row);
+    advanced_layout->addLayout(cram_row);
 
     _charsetAdvancedDrawer->setVisible(false);
     layout->addWidget(_charsetAdvancedDrawer);
@@ -1220,12 +1220,12 @@ QWidget* ViceInspectorPanel::buildTilesetPage()
     layout->addWidget(_formulaicControlsWidget);
 
     _tileTableControlsWidget = new QWidget(page);
-    auto* const tt_vbox = new QVBoxLayout(_tileTableControlsWidget);
-    tt_vbox->setContentsMargins(0, 0, 0, 0);
-    tt_vbox->setSpacing(5);
+    auto* const tile_table_layout = new QVBoxLayout(_tileTableControlsWidget);
+    tile_table_layout->setContentsMargins(0, 0, 0, 0);
+    tile_table_layout->setSpacing(5);
 
     AddAddressScrubberRow(
-        tt_vbox,
+        tile_table_layout,
         _tileTableControlsWidget,
         tr("Address:"),
         QStringLiteral("tileTableAddrSpin"),
@@ -1237,16 +1237,16 @@ QWidget* ViceInspectorPanel::buildTilesetPage()
         0x3000,
         { &_tileTablePrevBtn, &_tileTableAddrSpin, &_tileTableNextBtn, &_tileTableSlider });
 
-    auto* const lay_row = new QHBoxLayout();
-    lay_row->addWidget(new QLabel(tr("Layout:"), _tileTableControlsWidget));
+    auto* const layout_row = new QHBoxLayout();
+    layout_row->addWidget(new QLabel(tr("Layout:"), _tileTableControlsWidget));
     _tileLayoutCombo = new QComboBox(_tileTableControlsWidget);
     _tileLayoutCombo->setObjectName(QStringLiteral("tileLayoutCombo"));
     _tileLayoutCombo->addItem(tr("Interleaved (Row-Major)"));
     _tileLayoutCombo->addItem(tr("Interleaved (Flip-Y)"));
     _tileLayoutCombo->addItem(tr("Interleaved (Col-Major)"));
     _tileLayoutCombo->addItem(tr("Planar (CharPad)"));
-    lay_row->addWidget(_tileLayoutCombo, 1);
-    tt_vbox->addLayout(lay_row);
+    layout_row->addWidget(_tileLayoutCombo, 1);
+    tile_table_layout->addLayout(layout_row);
 
     _tileTableControlsWidget->setVisible(false);
     layout->addWidget(_tileTableControlsWidget);
@@ -1266,29 +1266,29 @@ QWidget* ViceInspectorPanel::buildTilesetPage()
     _tilesAdvancedDrawer = new QFrame(page);
     _tilesAdvancedDrawer->setObjectName(QStringLiteral("tilesAdvancedDrawer"));
     static_cast<QFrame*>(_tilesAdvancedDrawer)->setFrameShape(QFrame::StyledPanel);
-    auto* const adv = new QVBoxLayout(_tilesAdvancedDrawer);
-    adv->setContentsMargins(6, 6, 6, 6);
-    adv->setSpacing(5);
+    auto* const advanced_layout = new QVBoxLayout(_tilesAdvancedDrawer);
+    advanced_layout->setContentsMargins(6, 6, 6, 6);
+    advanced_layout->setSpacing(5);
 
-    auto* const tc_row = new QHBoxLayout();
+    auto* const tile_color_row = new QHBoxLayout();
     _tileColorRamCheck = new QCheckBox(tr("Tile Colors @"), _tilesAdvancedDrawer);
     _tileColorRamCheck->setObjectName(QStringLiteral("tileColorRamCheck"));
     _tileColorRamAddrSpin = MakeHexSpinBox(_tilesAdvancedDrawer, QStringLiteral("tileColorRamAddrSpin"), 0xFFFF, 256, 0x3800);
-    tc_row->addWidget(_tileColorRamCheck);
-    tc_row->addWidget(_tileColorRamAddrSpin, 1);
-    adv->addLayout(tc_row);
+    tile_color_row->addWidget(_tileColorRamCheck);
+    tile_color_row->addWidget(_tileColorRamAddrSpin, 1);
+    advanced_layout->addLayout(tile_color_row);
 
-    auto* const mat_row = new QHBoxLayout();
+    auto* const materials_row = new QHBoxLayout();
     _materialsRamCheck = new QCheckBox(tr("Materials @"), _tilesAdvancedDrawer);
     _materialsRamCheck->setObjectName(QStringLiteral("materialsRamCheck"));
     _materialsRamAddrSpin = MakeHexSpinBox(_tilesAdvancedDrawer, QStringLiteral("materialsRamAddrSpin"), 0xFFFF, 256, 0x3800);
-    mat_row->addWidget(_materialsRamCheck);
-    mat_row->addWidget(_materialsRamAddrSpin, 1);
-    adv->addLayout(mat_row);
+    materials_row->addWidget(_materialsRamCheck);
+    materials_row->addWidget(_materialsRamAddrSpin, 1);
+    advanced_layout->addLayout(materials_row);
 
     _materialsHighNibbleCheck = new QCheckBox(tr("High Nibble (bits 4-7)"), _tilesAdvancedDrawer);
     _materialsHighNibbleCheck->setObjectName(QStringLiteral("materialsHighNibbleCheck"));
-    adv->addWidget(_materialsHighNibbleCheck);
+    advanced_layout->addWidget(_materialsHighNibbleCheck);
 
     _tilesAdvancedDrawer->setVisible(false);
     layout->addWidget(_tilesAdvancedDrawer);
@@ -1352,12 +1352,12 @@ QWidget* ViceInspectorPanel::buildMapPage()
 
     _customMapControlsWidget = new QWidget(page);
     _customMapControlsWidget->setObjectName(QStringLiteral("customMapControlsWidget"));
-    auto* const cm = new QVBoxLayout(_customMapControlsWidget);
-    cm->setContentsMargins(0, 0, 0, 0);
-    cm->setSpacing(5);
+    auto* const custom_map_layout = new QVBoxLayout(_customMapControlsWidget);
+    custom_map_layout->setContentsMargins(0, 0, 0, 0);
+    custom_map_layout->setSpacing(5);
 
     AddAddressScrubberRow(
-        cm,
+        custom_map_layout,
         _customMapControlsWidget,
         tr("Address:"),
         QStringLiteral("mapAddrSpin"),
@@ -1379,7 +1379,7 @@ QWidget* ViceInspectorPanel::buildMapPage()
     _mapStepCombo->addItem(tr("256 B ($100)"), 256);
     _mapStepCombo->addItem(tr("1 KiB ($400)"), 1024);
     step_row->addWidget(_mapStepCombo, 1);
-    cm->addLayout(step_row);
+    custom_map_layout->addLayout(step_row);
 
     auto* const w_row = new QHBoxLayout();
     w_row->setSpacing(4);
@@ -1393,7 +1393,7 @@ QWidget* ViceInspectorPanel::buildMapPage()
     w_row->addWidget(_mapWidthSpin, 1);
     w_row->addWidget(_mapWidthHalfBtn);
     w_row->addWidget(_mapWidthDoubleBtn);
-    cm->addLayout(w_row);
+    custom_map_layout->addLayout(w_row);
 
     auto* const h_row = new QHBoxLayout();
     h_row->setSpacing(4);
@@ -1405,21 +1405,21 @@ QWidget* ViceInspectorPanel::buildMapPage()
     _mapAutoHeightBtn = MakeCompactPushButton(tr("Auto H"), _customMapControlsWidget, QStringLiteral("mapAutoHeightButton"));
     h_row->addWidget(_mapHeightSpin, 1);
     h_row->addWidget(_mapAutoHeightBtn);
-    cm->addLayout(h_row);
+    custom_map_layout->addLayout(h_row);
 
-    auto* const lay_row = new QHBoxLayout();
-    lay_row->addWidget(new QLabel(tr("Layout:"), _customMapControlsWidget));
+    auto* const layout_row = new QHBoxLayout();
+    layout_row->addWidget(new QLabel(tr("Layout:"), _customMapControlsWidget));
     _mapLayoutCombo = new QComboBox(_customMapControlsWidget);
     _mapLayoutCombo->setObjectName(QStringLiteral("mapLayoutCombo"));
     _mapLayoutCombo->addItem(tr("Row-Major"));
     _mapLayoutCombo->addItem(tr("Row-Major (Flip-Y)"));
     _mapLayoutCombo->addItem(tr("Column-Major"));
-    lay_row->addWidget(_mapLayoutCombo, 1);
-    cm->addLayout(lay_row);
+    layout_row->addWidget(_mapLayoutCombo, 1);
+    custom_map_layout->addLayout(layout_row);
 
     _map16BitCheck = new QCheckBox(tr("16-bit LE indices"), _customMapControlsWidget);
     _map16BitCheck->setObjectName(QStringLiteral("map16BitCheck"));
-    cm->addWidget(_map16BitCheck);
+    custom_map_layout->addWidget(_map16BitCheck);
 
     _customMapControlsWidget->setVisible(false);
     layout->addWidget(_customMapControlsWidget);
@@ -1514,13 +1514,13 @@ QWidget* ViceInspectorPanel::buildBitmapPage()
     _bitmapAdvancedDrawer = new QFrame(page);
     _bitmapAdvancedDrawer->setObjectName(QStringLiteral("bitmapAdvancedDrawer"));
     static_cast<QFrame*>(_bitmapAdvancedDrawer)->setFrameShape(QFrame::StyledPanel);
-    auto* const adv = new QVBoxLayout(_bitmapAdvancedDrawer);
-    adv->setContentsMargins(6, 6, 6, 6);
-    adv->setSpacing(5);
+    auto* const advanced_layout = new QVBoxLayout(_bitmapAdvancedDrawer);
+    advanced_layout->setContentsMargins(6, 6, 6, 6);
+    advanced_layout->setSpacing(5);
 
     _bitmapAllowUnalignedCheck = new QCheckBox(tr("Allow unaligned addresses"), _bitmapAdvancedDrawer);
     _bitmapAllowUnalignedCheck->setObjectName(QStringLiteral("bitmapAllowUnalignedCheck"));
-    adv->addWidget(_bitmapAllowUnalignedCheck);
+    advanced_layout->addWidget(_bitmapAllowUnalignedCheck);
 
     auto* const cram_row = new QHBoxLayout();
     _bitmapCustomColorRamCheck = new QCheckBox(tr("Color RAM @"), _bitmapAdvancedDrawer);
@@ -1528,7 +1528,7 @@ QWidget* ViceInspectorPanel::buildBitmapPage()
     _bitmapColorRamAddrSpin = MakeHexSpinBox(_bitmapAdvancedDrawer, QStringLiteral("bitmapColorRamAddrSpin"), 0xFFFF, 256, 0xD800);
     cram_row->addWidget(_bitmapCustomColorRamCheck);
     cram_row->addWidget(_bitmapColorRamAddrSpin, 1);
-    adv->addLayout(cram_row);
+    advanced_layout->addLayout(cram_row);
 
     _bitmapAdvancedDrawer->setVisible(false);
     layout->addWidget(_bitmapAdvancedDrawer);

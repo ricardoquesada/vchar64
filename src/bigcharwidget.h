@@ -25,12 +25,16 @@ limitations under the License.
 #include <QDropEvent>
 #include <QEvent>
 #include <QImage>
+#include <QKeyEvent>
+#include <QMouseEvent>
+#include <QPaintEvent>
+#include <QPainter>
 #include <QPoint>
 #include <QPointF>
 #include <QPointer>
 #include <QRectF>
-#include <QSize>
 #include <QSizeF>
+#include <QWidget>
 
 #include "state.h"
 #include "viewportcanvas.h"

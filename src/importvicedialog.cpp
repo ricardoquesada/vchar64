@@ -18,7 +18,6 @@ limitations under the License.
 
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -174,15 +173,15 @@ void ClearExtractedTileOverrides(vchar64::vice::ViceRipConfig& config) noexcept
     const uint32_t page_end = std::min<uint32_t>(65536U, page_start + 256U);
     const vchar64::vice::MapDiscovery* page_match = nullptr;
 
-    for (const vchar64::vice::MapDiscovery& disc : discoveries) {
-        const uint32_t start = static_cast<uint32_t>(disc.address);
-        const int raw_len = (disc.byteLength > 0) ? disc.byteLength : (disc.width * disc.height);
+    for (const vchar64::vice::MapDiscovery& discovery : discoveries) {
+        const uint32_t start = static_cast<uint32_t>(discovery.address);
+        const int raw_len = (discovery.byteLength > 0) ? discovery.byteLength : (discovery.width * discovery.height);
         const uint32_t end = std::min<uint32_t>(65536U, start + static_cast<uint32_t>(std::max(1, raw_len)));
         if (target >= start && target < end) {
-            return &disc;
+            return &discovery;
         }
         if (page_match == nullptr && start < page_end && end > page_start) {
-            page_match = &disc;
+            page_match = &discovery;
         }
     }
     return page_match;
@@ -248,10 +247,10 @@ void ClearExtractedTileOverrides(vchar64::vice::ViceRipConfig& config) noexcept
             config.mapLayout);
     } else if (!config.pictureRipMode && config.tilesetMode == vchar64::vice::ViceTilesetMode::kFormulaic) {
         const QSize tile_size = preview_state.getTileProperties().size;
-        const int tile_w = std::max(1, tile_size.width());
-        const int tile_h = std::max(1, tile_size.height());
-        source_index = static_cast<size_t>(cell.y() * tile_h) * 40U
-            + static_cast<size_t>(cell.x() * tile_w);
+        const int tile_width = std::max(1, tile_size.width());
+        const int tile_height = std::max(1, tile_size.height());
+        source_index = static_cast<size_t>(cell.y() * tile_height) * 40U
+            + static_cast<size_t>(cell.x() * tile_width);
     } else {
         source_index = vchar64::vice::MapSourceCellIndex(
             cell.x(),
@@ -346,6 +345,15 @@ void ClearExtractedTileOverrides(vchar64::vice::ViceRipConfig& config) noexcept
         return ImportVICEDialog::tr("Tile #%1 @ %2").arg(tile_hex, FormatHex4(ram_address));
     }
     return ImportVICEDialog::tr("Tile #%1").arg(tile_hex);
+}
+
+// Removes a saved VICE rip preset by name from user preferences.
+void DeleteNamedPreset(const QString& preset_name)
+{
+    if (preset_name.isEmpty()) {
+        return;
+    }
+    Preferences::getInstance().deleteViceRipPreset(preset_name);
 }
 
 } // namespace
@@ -571,13 +579,13 @@ void ImportVICEDialog::buildUi()
     _memoryMapPanel = new QFrame(this);
     _memoryMapPanel->setObjectName(QStringLiteral("memoryMapPanel"));
     static_cast<QFrame*>(_memoryMapPanel)->setFrameShape(QFrame::StyledPanel);
-    auto* const mm_layout = new QVBoxLayout(_memoryMapPanel);
-    mm_layout->setContentsMargins(6, 4, 6, 4);
-    mm_layout->setSpacing(3);
+    auto* const memory_map_layout = new QVBoxLayout(_memoryMapPanel);
+    memory_map_layout->setContentsMargins(6, 4, 6, 4);
+    memory_map_layout->setSpacing(3);
 
     _memoryMapBar = new ViceMemoryMapBar(_memoryMapPanel);
     _memoryMapBar->setObjectName(QStringLiteral("viceMemoryMapBar"));
-    mm_layout->addWidget(_memoryMapBar);
+    memory_map_layout->addWidget(_memoryMapBar);
 
     auto* const legend_row = new QHBoxLayout();
     legend_row->setContentsMargins(6, 0, 6, 0);
@@ -591,7 +599,7 @@ void ImportVICEDialog::buildUi()
     legend_row->addWidget(MakeLegendChip(ViceMemoryMapBar::regionKindColor(MemoryRegionKind::kSpriteData), tr("Sprites"), _memoryMapPanel));
     legend_row->addWidget(MakeLegendChip(ViceMemoryMapBar::regionKindColor(MemoryRegionKind::kCode6502), tr("6502 Code"), _memoryMapPanel));
     legend_row->addStretch(1);
-    mm_layout->addLayout(legend_row);
+    memory_map_layout->addLayout(legend_row);
     _memoryMapPanel->setVisible(false);
     root_layout->addWidget(_memoryMapPanel);
 
@@ -1389,8 +1397,8 @@ void ImportVICEDialog::rebuildRecipesMenu()
         empty->setEnabled(false);
     } else {
         for (const QString& name : preset_names) {
-            connect(delete_menu->addAction(name), &QAction::triggered, this, [this, name]() {
-                onDeleteNamedPreset(name);
+            connect(delete_menu->addAction(name), &QAction::triggered, this, [name]() {
+                DeleteNamedPreset(name);
             });
         }
     }
@@ -2775,14 +2783,6 @@ void ImportVICEDialog::onSaveRipPreset()
     Preferences::getInstance().saveViceRipPreset(trimmed, payload);
 }
 
-void ImportVICEDialog::onDeleteNamedPreset(const QString& preset_name)
-{
-    if (preset_name.isEmpty()) {
-        return;
-    }
-    Preferences::getInstance().deleteViceRipPreset(preset_name);
-}
-
 void ImportVICEDialog::onImportRecipeClicked()
 {
     if (!_validVICEFile) {
@@ -2797,9 +2797,9 @@ void ImportVICEDialog::onImportRecipeClicked()
     if (picked.isEmpty()) {
         return;
     }
-    QString err;
-    if (!importRecipeFromFile(picked, &err)) {
-        QMessageBox::warning(this, tr("Recipe Import Error"), err);
+    QString error_message;
+    if (!importRecipeFromFile(picked, &error_message)) {
+        QMessageBox::warning(this, tr("Recipe Import Error"), error_message);
     }
 }
 
@@ -3113,9 +3113,9 @@ void ImportVICEDialog::onCharsetCanvasHovered(const QPoint& cell)
         _viewportToolbar->setHoverText(tr("Alt+Wheel: scrub RAM"));
         return;
     }
-    const int ch = cell.y() * 16 + cell.x();
-    const unsigned int addr = (static_cast<unsigned int>(_session.config().charsetOrBitmapAddress) + static_cast<unsigned int>(ch) * 8U) & 0xFFFFU;
-    _viewportToolbar->setHoverText(tr("Char #%1 @ %2").arg(FormatHex2(static_cast<unsigned int>(ch)), FormatHex4(addr)));
+    const int char_index = cell.y() * 16 + cell.x();
+    const unsigned int address = (static_cast<unsigned int>(_session.config().charsetOrBitmapAddress) + static_cast<unsigned int>(char_index) * 8U) & 0xFFFFU;
+    _viewportToolbar->setHoverText(tr("Char #%1 @ %2").arg(FormatHex2(static_cast<unsigned int>(char_index)), FormatHex4(address)));
 }
 
 void ImportVICEDialog::onScreenCanvasHovered(const QPoint& cell)

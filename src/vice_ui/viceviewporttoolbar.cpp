@@ -23,6 +23,8 @@ limitations under the License.
 #include <QSizePolicy>
 #include <QString>
 #include <QToolButton>
+#include <QWidget>
+#include <Qt>
 
 #include "vice_ui/viceuicommon.h"
 

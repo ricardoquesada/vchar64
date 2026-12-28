@@ -47,14 +47,16 @@ limitations under the License.
 #include <QPushButton>
 #include <QRadioButton>
 #include <QSignalBlocker>
-#include <QSize>
 #include <QSpinBox>
 #include <QStatusBar>
 #include <QString>
 #include <QStringList>
 #include <QVariant>
 #include <QWidget>
+#include <QtGlobal>
 
+#include "core/asmdialect.h"
+#include "core/entitylayer.h"
 #include "core/result.h"
 #include "fileutils.h"
 #include "mainwindow.h"

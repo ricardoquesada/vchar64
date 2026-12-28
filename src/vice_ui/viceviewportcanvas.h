@@ -20,7 +20,6 @@ limitations under the License.
 #include <array>
 #include <cstdint>
 #include <optional>
-#include <vector>
 
 #include <QEvent>
 #include <QImage>
@@ -35,7 +34,6 @@ limitations under the License.
 #include <QSizeF>
 
 #include "state.h"
-#include "vice/viceripper.h"
 #include "viewportcanvas.h"
 
 class TileAtlasCache;
