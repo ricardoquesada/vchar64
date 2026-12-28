@@ -29,6 +29,7 @@ limitations under the License.
 #include <QByteArray>
 #include <QFile>
 #include <QIODevice>
+#include <QLatin1Char>
 #include <QRect>
 #include <QSize>
 #include <QString>

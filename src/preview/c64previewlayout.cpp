@@ -16,6 +16,7 @@ limitations under the License.
 
 #include "preview/c64previewlayout.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 

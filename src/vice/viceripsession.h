@@ -24,6 +24,7 @@ limitations under the License.
 #include <vector>
 
 #include <QRect>
+#include <QString>
 
 #include "core/result.h"
 #include "core/tileatlascache.h"

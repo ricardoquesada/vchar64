@@ -92,6 +92,72 @@ void AppendUint16LE(QByteArray& packet, quint16 value)
     packet.append(bytes.data(), static_cast<qsizetype>(bytes.size()));
 }
 
+// Builds a little-endian `TYPE_POKE` wire packet writing `value` to `address`.
+[[nodiscard]] QByteArray MakePokePacket(quint16 address, uint8_t value)
+{
+    QByteArray packet;
+    packet.reserve(4);
+    packet.append(static_cast<char>(static_cast<uint8_t>(TYPE_POKE)));
+    AppendUint16LE(packet, address);
+    packet.append(static_cast<char>(value));
+    return packet;
+}
+
+// Builds a little-endian `TYPE_FILL` wire packet filling `count` bytes at
+// `address` with `value`.
+[[nodiscard]] QByteArray MakeFillPacket(quint16 address, uint8_t value, quint16 count)
+{
+    QByteArray packet;
+    packet.reserve(6);
+    packet.append(static_cast<char>(static_cast<uint8_t>(TYPE_FILL)));
+    AppendUint16LE(packet, address);
+    packet.append(static_cast<char>(value));
+    AppendUint16LE(packet, count);
+    return packet;
+}
+
+// Builds a little-endian `TYPE_SET_MEM` wire packet copying `count` bytes from
+// `memory_bytes` to `address`.
+[[nodiscard]] QByteArray MakeSetMemPacket(quint16 address, const uint8_t* memory_bytes, quint16 count)
+{
+    QByteArray packet;
+    packet.reserve(5 + static_cast<qsizetype>(count));
+    packet.append(static_cast<char>(static_cast<uint8_t>(TYPE_SET_MEM)));
+    AppendUint16LE(packet, address);
+    AppendUint16LE(packet, count);
+    packet.append(reinterpret_cast<const char*>(memory_bytes), static_cast<qsizetype>(count));
+    return packet;
+}
+
+// Builds a `TYPE_SET_CHAR` wire packet updating one 8-byte glyph at
+// `char_index`.
+[[nodiscard]] QByteArray MakeSetCharPacket(uint8_t char_index, const uint8_t* char_bytes)
+{
+    QByteArray packet;
+    packet.reserve(10);
+    packet.append(static_cast<char>(static_cast<uint8_t>(TYPE_SET_CHAR)));
+    packet.append(static_cast<char>(char_index));
+    packet.append(reinterpret_cast<const char*>(char_bytes), 8);
+    return packet;
+}
+
+// Builds a `TYPE_SET_CHARS` wire packet updating `count` consecutive glyphs
+// starting at `char_index`.
+[[nodiscard]] QByteArray MakeSetCharsChunkPacket(
+    uint8_t char_index,
+    const uint8_t* char_buffer,
+    uint8_t count)
+{
+    const qsizetype payload_bytes = static_cast<qsizetype>(count) * 8;
+    QByteArray packet;
+    packet.reserve(3 + payload_bytes);
+    packet.append(static_cast<char>(static_cast<uint8_t>(TYPE_SET_CHARS)));
+    packet.append(static_cast<char>(char_index));
+    packet.append(static_cast<char>(count));
+    packet.append(reinterpret_cast<const char*>(char_buffer), payload_bytes);
+    return packet;
+}
+
 // Extracts the low 4-bit C64 VIC-II color nibble for a global pen index.
 [[nodiscard]] uint8_t MaskedGlobalPenColor(const State& state, int pen)
 {
@@ -302,6 +368,31 @@ void ServerPreview::setConnectTimeoutMs(int timeout_ms) noexcept
 void ServerPreview::setPongTimeoutMs(int timeout_ms) noexcept
 {
     _pongTimer.setInterval(std::max(1, timeout_ms));
+}
+
+void ServerPreview::requestFullSync()
+{
+    if (!isConnected() || _activeState == nullptr) {
+        return;
+    }
+
+    _txQueue.clear();
+    _queuedBytes = 0;
+
+    if (_activeState->isBitmapMode()) {
+        _fullSyncPending = false;
+        _hasSyncedMode = false;
+        return;
+    }
+
+    if (_awaitingPong) {
+        _fullSyncPending = true;
+        return;
+    }
+
+    _fullSyncPending = false;
+    enqueueFullSyncPackets();
+    drainTxQueue();
 }
 
 void ServerPreview::charsetUpdated()
@@ -587,31 +678,6 @@ void ServerPreview::abortTransport(const QString& error_message)
     }
 }
 
-void ServerPreview::requestFullSync()
-{
-    if (!isConnected() || _activeState == nullptr) {
-        return;
-    }
-
-    _txQueue.clear();
-    _queuedBytes = 0;
-
-    if (_activeState->isBitmapMode()) {
-        _fullSyncPending = false;
-        _hasSyncedMode = false;
-        return;
-    }
-
-    if (_awaitingPong) {
-        _fullSyncPending = true;
-        return;
-    }
-
-    _fullSyncPending = false;
-    enqueueFullSyncPackets();
-    drainTxQueue();
-}
-
 void ServerPreview::enqueueFullSyncPackets()
 {
     if (_activeState == nullptr || _activeState->isBitmapMode()) {
@@ -724,71 +790,14 @@ void ServerPreview::writeRawToSocket(const QByteArray& bytes)
     _inFlightBytes += static_cast<int>(bytes.size());
 }
 
-QByteArray ServerPreview::makePokePacket(quint16 address, uint8_t value)
-{
-    QByteArray packet;
-    packet.reserve(4);
-    packet.append(static_cast<char>(static_cast<uint8_t>(TYPE_POKE)));
-    AppendUint16LE(packet, address);
-    packet.append(static_cast<char>(value));
-    return packet;
-}
-
-QByteArray ServerPreview::makeFillPacket(quint16 address, uint8_t value, quint16 count)
-{
-    QByteArray packet;
-    packet.reserve(6);
-    packet.append(static_cast<char>(static_cast<uint8_t>(TYPE_FILL)));
-    AppendUint16LE(packet, address);
-    packet.append(static_cast<char>(value));
-    AppendUint16LE(packet, count);
-    return packet;
-}
-
-QByteArray ServerPreview::makeSetMemPacket(quint16 address, const uint8_t* memory_bytes, quint16 count)
-{
-    QByteArray packet;
-    packet.reserve(5 + static_cast<qsizetype>(count));
-    packet.append(static_cast<char>(static_cast<uint8_t>(TYPE_SET_MEM)));
-    AppendUint16LE(packet, address);
-    AppendUint16LE(packet, count);
-    packet.append(reinterpret_cast<const char*>(memory_bytes), static_cast<qsizetype>(count));
-    return packet;
-}
-
-QByteArray ServerPreview::makeSetCharPacket(uint8_t char_index, const uint8_t* char_bytes)
-{
-    QByteArray packet;
-    packet.reserve(10);
-    packet.append(static_cast<char>(static_cast<uint8_t>(TYPE_SET_CHAR)));
-    packet.append(static_cast<char>(char_index));
-    packet.append(reinterpret_cast<const char*>(char_bytes), 8);
-    return packet;
-}
-
-QByteArray ServerPreview::makeSetCharsChunkPacket(
-    uint8_t char_index,
-    const uint8_t* char_buffer,
-    uint8_t count)
-{
-    const qsizetype payload_bytes = static_cast<qsizetype>(count) * 8;
-    QByteArray packet;
-    packet.reserve(3 + payload_bytes);
-    packet.append(static_cast<char>(static_cast<uint8_t>(TYPE_SET_CHARS)));
-    packet.append(static_cast<char>(char_index));
-    packet.append(static_cast<char>(count));
-    packet.append(reinterpret_cast<const char*>(char_buffer), payload_bytes);
-    return packet;
-}
-
 void ServerPreview::protoPoke(quint16 address, uint8_t value)
 {
-    enqueuePacket(makePokePacket(address, value));
+    enqueuePacket(MakePokePacket(address, value));
 }
 
 void ServerPreview::protoFill(quint16 address, uint8_t value, quint16 count)
 {
-    enqueuePacket(makeFillPacket(address, value, count));
+    enqueuePacket(MakeFillPacket(address, value, count));
 }
 
 void ServerPreview::protoSetMem(quint16 address, const uint8_t* memory_bytes, quint16 count)
@@ -796,7 +805,7 @@ void ServerPreview::protoSetMem(quint16 address, const uint8_t* memory_bytes, qu
     if (memory_bytes == nullptr || count == 0U) {
         return;
     }
-    enqueuePacket(makeSetMemPacket(address, memory_bytes, count));
+    enqueuePacket(MakeSetMemPacket(address, memory_bytes, count));
 }
 
 void ServerPreview::protoSetChar(int char_index, const uint8_t* char_buffer)
@@ -804,7 +813,7 @@ void ServerPreview::protoSetChar(int char_index, const uint8_t* char_buffer)
     if (char_buffer == nullptr || char_index < 0 || char_index >= 256) {
         return;
     }
-    enqueuePacket(makeSetCharPacket(static_cast<uint8_t>(char_index), char_buffer));
+    enqueuePacket(MakeSetCharPacket(static_cast<uint8_t>(char_index), char_buffer));
 }
 
 void ServerPreview::protoSetChars(int char_index, const uint8_t* char_buffer, int total_chars)
@@ -819,7 +828,7 @@ void ServerPreview::protoSetChars(int char_index, const uint8_t* char_buffer, in
 
     while (remaining > 0) {
         const int chunk_chars = std::min(remaining, kMaxCharsPerPacket);
-        enqueuePacket(makeSetCharsChunkPacket(
+        enqueuePacket(MakeSetCharsChunkPacket(
             static_cast<uint8_t>(current_index),
             current_char_bytes,
             static_cast<uint8_t>(chunk_chars)));

@@ -24,6 +24,7 @@ limitations under the License.
 
 #include <QByteArray>
 #include <QByteArrayView>
+#include <QChar>
 #include <QCoreApplication>
 #include <QIODevice>
 #include <QJsonDocument>

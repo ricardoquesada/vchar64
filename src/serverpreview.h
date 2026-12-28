@@ -151,21 +151,12 @@ private:
     void sendPingBarrier();
     void writeRawToSocket(const QByteArray& bytes);
 
-    // Wire-packet builders (little-endian, zero host-pointer struct packing).
-    [[nodiscard]] static QByteArray makePokePacket(quint16 addr, uint8_t value);
-    [[nodiscard]] static QByteArray makeFillPacket(quint16 addr, uint8_t value, quint16 count);
-    [[nodiscard]] static QByteArray makeSetMemPacket(quint16 addr, const uint8_t* data, quint16 count);
-    [[nodiscard]] static QByteArray makeSetCharPacket(uint8_t charIdx, const uint8_t* charData8);
-    [[nodiscard]] static QByteArray makeSetCharsChunkPacket(
-        uint8_t charIdx,
-        const uint8_t* charBuf,
-        uint8_t count);
-
-    void protoPoke(quint16 addr, uint8_t value);
-    void protoFill(quint16 addr, uint8_t value, quint16 count);
-    void protoSetMem(quint16 addr, const uint8_t* data, quint16 count);
-    void protoSetChar(int charIdx, const uint8_t* charBuf);
-    void protoSetChars(int charIdx, const uint8_t* charBuf, int totalChars);
+    // Wire-packet emitters.
+    void protoPoke(quint16 address, uint8_t value);
+    void protoFill(quint16 address, uint8_t value, quint16 count);
+    void protoSetMem(quint16 address, const uint8_t* data, quint16 count);
+    void protoSetChar(int charIndex, const uint8_t* charBuffer);
+    void protoSetChars(int charIndex, const uint8_t* charBuffer, int totalChars);
 
     void enqueueBackgroundColorPackets();
     void enqueueMulticolor1Packet();

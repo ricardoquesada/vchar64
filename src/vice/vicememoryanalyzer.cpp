@@ -549,34 +549,34 @@ struct CharsetSlotMetrics {
 
     // Stride-1 (8x8 charset row) vs Stride-3 (24x21 hardware sprite row)
     // bit correlation over non-empty byte pairs.
-    int s1_same = 0;
-    int s1_total = 0;
-    int s3_same = 0;
-    int s3_total = 0;
+    int stride1_same = 0;
+    int stride1_total = 0;
+    int stride3_same = 0;
+    int stride3_total = 0;
     for (int i = 0; i < byte_count - 3; ++i) {
-        const uint8_t cur = block[i];
+        const uint8_t current_byte = block[i];
         const uint8_t next1 = block[i + 1];
-        if (cur != 0U || next1 != 0U) {
-            s1_same += 8 - std::popcount(static_cast<uint8_t>(cur ^ next1));
-            s1_total += 8;
+        if (current_byte != 0U || next1 != 0U) {
+            stride1_same += 8 - std::popcount(static_cast<uint8_t>(current_byte ^ next1));
+            stride1_total += 8;
         }
         const uint8_t next3 = block[i + 3];
-        if (cur != 0U || next3 != 0U) {
-            s3_same += 8 - std::popcount(static_cast<uint8_t>(cur ^ next3));
-            s3_total += 8;
+        if (current_byte != 0U || next3 != 0U) {
+            stride3_same += 8 - std::popcount(static_cast<uint8_t>(current_byte ^ next3));
+            stride3_total += 8;
         }
     }
-    metrics.stride1_corr = (s1_total > 0) ? (static_cast<double>(s1_same) / static_cast<double>(s1_total)) : 0.0;
-    metrics.stride3_corr = (s3_total > 0) ? (static_cast<double>(s3_same) / static_cast<double>(s3_total)) : 0.0;
+    metrics.stride1_corr = (stride1_total > 0) ? (static_cast<double>(stride1_same) / static_cast<double>(stride1_total)) : 0.0;
+    metrics.stride3_corr = (stride3_total > 0) ? (static_cast<double>(stride3_same) / static_cast<double>(stride3_total)) : 0.0;
 
     // 64-byte hardware sprite padding check (every 64th byte offset 63 is unused).
     const int sprite_slots = byte_count / 64;
     if (sprite_slots >= 16) {
-        std::array<int, 256> pad_freq { };
+        std::array<int, 256> pad_frequencies { };
         int max_pad = 0;
-        for (int s = 0; s < sprite_slots; ++s) {
-            const uint8_t pad = block[s * 64 + 63];
-            max_pad = std::max(max_pad, ++pad_freq[pad]);
+        for (int slot = 0; slot < sprite_slots; ++slot) {
+            const uint8_t pad = block[slot * 64 + 63];
+            max_pad = std::max(max_pad, ++pad_frequencies[pad]);
         }
         metrics.sprite_pad63_ratio = static_cast<double>(max_pad) / static_cast<double>(sprite_slots);
     }
@@ -621,9 +621,9 @@ struct CharsetSlotMetrics {
             ++intra_pairs;
         }
         if (glyph < glyph_count - 1) {
-            const uint8_t bdiff = static_cast<uint8_t>(block[glyph_base + 7] ^ block[glyph_base + 8]);
-            inter_same_1bpp += 8 - std::popcount(bdiff);
-            const uint8_t pair_diff = static_cast<uint8_t>((bdiff | (bdiff >> 1U)) & 0x55U);
+            const uint8_t boundary_diff = static_cast<uint8_t>(block[glyph_base + 7] ^ block[glyph_base + 8]);
+            inter_same_1bpp += 8 - std::popcount(boundary_diff);
+            const uint8_t pair_diff = static_cast<uint8_t>((boundary_diff | (boundary_diff >> 1U)) & 0x55U);
             inter_same_2bpp += 4 - std::popcount(pair_diff);
             ++inter_pairs;
         }
@@ -717,23 +717,23 @@ struct BitmapDetectionOutput {
             continue;
         }
 
-        const uint8_t* const blk = ram_64k + slot_address;
-        std::array<int, 256> freq { };
+        const uint8_t* const block = ram_64k + slot_address;
+        std::array<int, 256> byte_frequencies { };
         int non_zero_bytes = 0;
         for (int i = 0; i < 8000; ++i) {
-            ++freq[blk[i]];
-            if (blk[i] != 0U) {
+            ++byte_frequencies[block[i]];
+            if (block[i] != 0U) {
                 ++non_zero_bytes;
             }
         }
         int distinct = 0;
         double entropy = 0.0;
         constexpr double kInv8000 = 1.0 / 8000.0;
-        for (int count : freq) {
+        for (int count : byte_frequencies) {
             if (count > 0) {
                 ++distinct;
-                const double p = static_cast<double>(count) * kInv8000;
-                entropy -= p * std::log2(p);
+                const double probability = static_cast<double>(count) * kInv8000;
+                entropy -= probability * std::log2(probability);
             }
         }
 
@@ -741,50 +741,50 @@ struct BitmapDetectionOutput {
         // continuity vs horizontal cell-edge continuity across the 1,000 cells.
         int intra_same = 0;
         int intra_total = 0;
-        int s320_same = 0;
-        int s320_total = 0;
-        int s8_same = 0;
-        int s8_total = 0;
+        int stride320_same = 0;
+        int stride320_total = 0;
+        int stride8_same = 0;
+        int stride8_total = 0;
 
         for (int cell = 0; cell < 1000; ++cell) {
             const int base = cell * 8;
-            for (int r = 0; r < 7; ++r) {
-                if (blk[base + r] != 0U || blk[base + r + 1] != 0U) {
-                    intra_same += 8 - std::popcount(static_cast<uint8_t>(blk[base + r] ^ blk[base + r + 1]));
+            for (int row = 0; row < 7; ++row) {
+                if (block[base + row] != 0U || block[base + row + 1] != 0U) {
+                    intra_same += 8 - std::popcount(static_cast<uint8_t>(block[base + row] ^ block[base + row + 1]));
                     intra_total += 8;
                 }
             }
             if (cell + 40 < 1000) {
-                const uint8_t b7 = blk[base + 7];
-                const uint8_t next_row0 = blk[(cell + 40) * 8];
-                if (b7 != 0U || next_row0 != 0U) {
-                    s320_same += 8 - std::popcount(static_cast<uint8_t>(b7 ^ next_row0));
-                    s320_total += 8;
+                const uint8_t bottom_row = block[base + 7];
+                const uint8_t next_row0 = block[(cell + 40) * 8];
+                if (bottom_row != 0U || next_row0 != 0U) {
+                    stride320_same += 8 - std::popcount(static_cast<uint8_t>(bottom_row ^ next_row0));
+                    stride320_total += 8;
                 }
             }
             if (cell + 1 < 1000) {
-                const uint8_t b7 = blk[base + 7];
-                const uint8_t next_c0 = blk[(cell + 1) * 8];
-                if (b7 != 0U || next_c0 != 0U) {
-                    s8_same += 8 - std::popcount(static_cast<uint8_t>(b7 ^ next_c0));
-                    s8_total += 8;
+                const uint8_t bottom_row = block[base + 7];
+                const uint8_t next_cell_row0 = block[(cell + 1) * 8];
+                if (bottom_row != 0U || next_cell_row0 != 0U) {
+                    stride8_same += 8 - std::popcount(static_cast<uint8_t>(bottom_row ^ next_cell_row0));
+                    stride8_total += 8;
                 }
             }
         }
 
         const double intra_corr = (intra_total > 0) ? (static_cast<double>(intra_same) / static_cast<double>(intra_total)) : 0.0;
-        const double s320_corr = (s320_total > 0) ? (static_cast<double>(s320_same) / static_cast<double>(s320_total)) : 0.0;
-        const double s8_corr = (s8_total > 0) ? (static_cast<double>(s8_same) / static_cast<double>(s8_total)) : 0.0;
+        const double stride320_corr = (stride320_total > 0) ? (static_cast<double>(stride320_same) / static_cast<double>(stride320_total)) : 0.0;
+        const double stride8_corr = (stride8_total > 0) ? (static_cast<double>(stride8_same) / static_cast<double>(stride8_total)) : 0.0;
 
         // A true 320x200 / 160x200 bitmap has strong vertical continuity both
         // within cells AND across 320-byte screen-row boundaries, significantly
-        // exceeding random cell-to-cell boundary correlation (s8_corr).
+        // exceeding random cell-to-cell boundary correlation (stride8_corr).
         const bool passes = (non_zero_bytes >= 1600)
             && (distinct >= 32)
             && (entropy >= 2.5)
             && (intra_corr >= 0.72)
-            && (s320_corr >= 0.68)
-            && ((s320_corr - s8_corr) >= 0.065);
+            && (stride320_corr >= 0.68)
+            && ((stride320_corr - stride8_corr) >= 0.065);
 
         if (!is_active && !passes) {
             continue;
@@ -793,8 +793,8 @@ struct BitmapDetectionOutput {
         vchar64::vice::BitmapDiscovery discovery;
         discovery.address = is_active ? active_vic.bitmapAddress : slot_address;
         discovery.isActiveVic = is_active;
-        discovery.stride320Correlation = s320_corr;
-        discovery.score = is_active ? 2.0 : (s320_corr + (s320_corr - s8_corr) * 2.0);
+        discovery.stride320Correlation = stride320_corr;
+        discovery.score = is_active ? 2.0 : (stride320_corr + (stride320_corr - stride8_corr) * 2.0);
         if (is_active) {
             discovery.screenRamAddress = active_vic.screenRamAddress;
             discovery.suggestedMulticolor = (active_vic.characterMode == static_cast<uint8_t>(State::CHARACTER_MODE_BITMAP_MULTICOLOR));
@@ -802,11 +802,11 @@ struct BitmapDetectionOutput {
             // Look for a 6502 cluster targeting the same 16 KiB VIC bank.
             const uint8_t target_bank = static_cast<uint8_t>((slot_address >> 14U) & 0x03U);
             discovery.screenRamAddress = static_cast<uint16_t>(static_cast<uint32_t>(target_bank) * 0x4000U + 0x0400U);
-            discovery.suggestedMulticolor = EstimateMulticolorCharsetHint(blk, 4096);
+            discovery.suggestedMulticolor = EstimateMulticolorCharsetHint(block, 4096);
             for (const vchar64::vice::VicRegisterCluster& cluster : vic_clusters) {
                 if (cluster.resolvedVicBank(active_vic.vicBank) == target_bank) {
-                    if (const std::optional<uint16_t> sr = cluster.resolvedScreenAddress(active_vic.vicBank)) {
-                        discovery.screenRamAddress = *sr;
+                    if (const std::optional<uint16_t> screen_address = cluster.resolvedScreenAddress(active_vic.vicBank)) {
+                        discovery.screenRamAddress = *screen_address;
                     }
                     if (const std::optional<uint8_t> mode = cluster.resolvedCharacterMode()) {
                         discovery.suggestedMulticolor = (*mode == static_cast<uint8_t>(State::CHARACTER_MODE_BITMAP_MULTICOLOR))

@@ -57,6 +57,11 @@ class AutoUpdater : public QObject {
     Q_OBJECT
 
 public:
+    // Factory creating the `QNetworkAccessManager` inside the background
+    // worker thread (overridable by offline tests to exercise `NetworkWorker`
+    // without live internet traffic).
+    using NetworkAccessManagerFactory = std::function<std::unique_ptr<QNetworkAccessManager>(QObject*)>;
+
     // Canonical GitHub REST API endpoint returning the latest published release.
     static constexpr const char* kDefaultReleaseApiUrl = "https://api.github.com/repos/ricardoquesada/vchar64/releases/latest";
     // Hard streaming response cap (256 KiB) preventing memory exhaustion while
@@ -73,15 +78,9 @@ public:
     static void deleteInstance();
 
     explicit AutoUpdater(QObject* parent = nullptr);
-    ~AutoUpdater() override;
-
     AutoUpdater(const AutoUpdater&) = delete;
     AutoUpdater& operator=(const AutoUpdater&) = delete;
-
-    // Factory creating the `QNetworkAccessManager` inside the background
-    // worker thread (overridable by offline tests to exercise `NetworkWorker`
-    // without live internet traffic).
-    using NetworkAccessManagerFactory = std::function<std::unique_ptr<QNetworkAccessManager>(QObject*)>;
+    ~AutoUpdater() override;
 
     void setCurrentVersion(const QString& version);
     // Overrides the transfer/inactivity timeout in milliseconds (clamped to
