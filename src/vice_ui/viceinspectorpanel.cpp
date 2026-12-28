@@ -2316,10 +2316,6 @@ void ViceInspectorPanel::syncBitmapControls(vchar64::vice::ViceRipSession& sessi
 {
     const vchar64::vice::ViceRipConfig& config = session.config();
     const bool is_bitmap = config.pictureRipMode;
-    _primaryCharsetAddress = config.charsetOrBitmapAddress;
-    _multiCharsetEnabled = !is_bitmap;
-    _extraCharsetAddresses = session.extraCharsetAddresses();
-    syncCharsetListRowStates();
     const int max_bitmap = _allowUnaligned ? 0xFFFF : kMaxBitmapOffset;
     const int max_screen = _allowUnaligned ? 0xFFFF : kMaxScreenRamOffset;
     const int clamped_bitmap = std::clamp(static_cast<int>(config.charsetOrBitmapAddress), 0, max_bitmap);

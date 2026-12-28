@@ -1133,11 +1133,16 @@ void MarkPages(
     int byte_length,
     vchar64::vice::MemoryRegionKind kind) noexcept
 {
-    if (byte_length <= 0) {
+    if (byte_length <= 0 || start_address >= kRamSizeBytes) {
         return;
     }
-    const int clamped_start = std::clamp(start_address, 0, kRamSizeBytes - 1);
-    const int clamped_end = std::clamp(start_address + byte_length, clamped_start, kRamSizeBytes);
+    const int64_t raw_start = static_cast<int64_t>(start_address);
+    const int64_t raw_end = raw_start + static_cast<int64_t>(byte_length);
+    if (raw_end <= 0) {
+        return;
+    }
+    const int clamped_start = static_cast<int>(std::clamp<int64_t>(raw_start, 0, kRamSizeBytes));
+    const int clamped_end = static_cast<int>(std::clamp<int64_t>(raw_end, clamped_start, kRamSizeBytes));
     if (clamped_end <= clamped_start) {
         return;
     }

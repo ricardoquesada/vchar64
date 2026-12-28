@@ -139,11 +139,16 @@ struct MapBorderSeamSamples {
 {
     std::vector<uint8_t> excluded(static_cast<size_t>(kRamSizeBytes), 0U);
     for (const std::pair<int, int>& range : exclude_ranges) {
-        if (range.second <= 0) {
+        if (range.second <= 0 || range.first >= kRamSizeBytes) {
             continue;
         }
-        const int clamped_start = std::clamp(range.first, 0, kRamSizeBytes - 1);
-        const int clamped_end = std::clamp(range.first + range.second, clamped_start, kRamSizeBytes);
+        const int64_t raw_start = static_cast<int64_t>(range.first);
+        const int64_t raw_end = raw_start + static_cast<int64_t>(range.second);
+        if (raw_end <= 0) {
+            continue;
+        }
+        const int clamped_start = static_cast<int>(std::clamp<int64_t>(raw_start, 0, kRamSizeBytes));
+        const int clamped_end = static_cast<int>(std::clamp<int64_t>(raw_end, clamped_start, kRamSizeBytes));
         for (int address = clamped_start; address < clamped_end; ++address) {
             excluded[static_cast<size_t>(address)] = 1U;
         }
@@ -338,10 +343,12 @@ inline void AccumulateFormulaicSeamSample(
     if (map_width < 2 || map_height < 2 || tile_count < 2) {
         return samples;
     }
-    const int map_start = static_cast<int>(map_discovery.address);
-    if (map_start + map_width * map_height > kRamSizeBytes) {
+    const int64_t map_start_i64 = static_cast<int64_t>(map_discovery.address);
+    const int64_t map_cells = static_cast<int64_t>(map_width) * static_cast<int64_t>(map_height);
+    if (map_start_i64 + map_cells > static_cast<int64_t>(kRamSizeBytes)) {
         return samples;
     }
+    const int map_start = static_cast<int>(map_discovery.address);
 
     const int row_step = std::max(1, (map_height - 1) / 32);
     for (int row = 0; row < map_height - 1; row += row_step) {
@@ -4559,12 +4566,13 @@ InferredMapLayout InferMapLayoutByVisualSeams(
     const int tile_width = tileset.tileSize.width();
     const int tile_height = tileset.tileSize.height();
     const int tile_count = tileset.tileCount;
-    const int map_start = static_cast<int>(map_discovery.address);
-    const int map_cells = map_width * map_height;
+    const int64_t map_start_i64 = static_cast<int64_t>(map_discovery.address);
+    const int64_t map_cells = static_cast<int64_t>(map_width) * static_cast<int64_t>(map_height);
     if (map_width < 2 || map_height < 2 || tile_width < 1 || tile_height < 1 || tile_count < 2
-        || map_start + map_cells > kRamSizeBytes) {
+        || map_start_i64 + map_cells > static_cast<int64_t>(kRamSizeBytes)) {
         return result;
     }
+    const int map_start = static_cast<int>(map_discovery.address);
 
     const int row_step = std::max(1, (map_height - 1) / 48);
 
