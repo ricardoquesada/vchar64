@@ -498,17 +498,20 @@ void AutoUpdater::processReleasePayload(const QByteArray& utf8_json)
         &is_prerelease_tag);
 
     QString normalized_current_version;
+    bool current_is_prerelease = false;
     const QVersionNumber current_version = ParseSemanticVersion(
         _currentVersion,
         &normalized_current_version,
-        nullptr);
+        &current_is_prerelease);
 
     if (raw_tag.isEmpty() || new_version.isNull() || current_version.isNull()) {
         failCheck(tr("Invalid or missing version tag in GitHub release response."));
         return;
     }
 
-    if (is_prerelease_tag || new_version <= current_version) {
+    const bool is_newer_release = (new_version > current_version)
+        || (new_version == current_version && current_is_prerelease && !is_prerelease_tag);
+    if (is_prerelease_tag || !is_newer_release) {
         emit upToDate();
         emit updateCheckFinished();
         return;

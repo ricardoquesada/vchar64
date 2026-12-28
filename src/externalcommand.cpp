@@ -196,6 +196,7 @@ struct PosixQuoteFrame {
     bool in_single_quote = false;
     bool just_opened_quote = false;
     bool at_command_position = true;
+    bool at_word_start = true;
     int paren_depth = 0;
     int case_depth = 0;
 };
@@ -312,6 +313,23 @@ constexpr int kMaxBacktickRecursionDepth = 32;
     while (cursor < length) {
         const QChar current = segment.at(cursor);
 
+        // Per POSIX 2.3 rule 10, an unquoted `#` at word start begins a comment
+        // running to the next newline (not including the newline); copy it
+        // verbatim without altering quote state or expanding macros inside.
+        {
+            PosixQuoteFrame& comment_frame = quote_stack.back();
+            if (!comment_frame.in_single_quote && !comment_frame.in_double_quote
+                && comment_frame.at_word_start && current == QLatin1Char('#')) {
+                while (cursor < length && segment.at(cursor) != QLatin1Char('\n')) {
+                    expanded.append(segment.at(cursor));
+                    ++cursor;
+                }
+                comment_frame.just_opened_quote = false;
+                comment_frame.at_word_start = true;
+                continue;
+            }
+        }
+
         if (current == QLatin1Char('%')) {
             qsizetype matched_length = 0;
             size_t matched_index = 0U;
@@ -330,6 +348,7 @@ constexpr int kMaxBacktickRecursionDepth = 32;
                 const bool has_next = (next_cursor < length);
                 PosixQuoteFrame& frame = quote_stack.back();
                 frame.at_command_position = false;
+                frame.at_word_start = false;
 
                 if (frame.in_single_quote) {
                     if (frame.just_opened_quote && has_next
@@ -387,12 +406,14 @@ constexpr int kMaxBacktickRecursionDepth = 32;
             cursor += 2;
             frame.just_opened_quote = false;
             frame.at_command_position = false;
+            frame.at_word_start = false;
             continue;
         }
         if (current == QLatin1Char('$') && !frame.in_single_quote
             && cursor + 1 < length && segment.at(cursor + 1) == QLatin1Char('(')) {
             frame.just_opened_quote = false;
             frame.at_command_position = false;
+            frame.at_word_start = false;
             PosixQuoteFrame nested;
             nested.kind = PosixQuoteFrame::Kind::kDollarParen;
             quote_stack.push_back(nested);
@@ -404,6 +425,7 @@ constexpr int kMaxBacktickRecursionDepth = 32;
             const bool parent_in_double_quote = frame.in_double_quote;
             frame.just_opened_quote = false;
             frame.at_command_position = false;
+            frame.at_word_start = false;
             const qsizetype close_pos = FindClosingBacktick(segment, cursor);
             const QStringView raw_inner = (close_pos >= 0)
                 ? segment.mid(cursor + 1, close_pos - cursor - 1)
@@ -429,6 +451,7 @@ constexpr int kMaxBacktickRecursionDepth = 32;
                 ++frame.case_depth;
                 frame.just_opened_quote = false;
                 frame.at_command_position = false;
+                frame.at_word_start = false;
                 expanded.append(QStringLiteral("case"));
                 cursor += 4;
                 continue;
@@ -438,6 +461,7 @@ constexpr int kMaxBacktickRecursionDepth = 32;
                 --frame.case_depth;
                 frame.just_opened_quote = false;
                 frame.at_command_position = false;
+                frame.at_word_start = false;
                 expanded.append(QStringLiteral("esac"));
                 cursor += 4;
                 continue;
@@ -456,6 +480,7 @@ constexpr int kMaxBacktickRecursionDepth = 32;
                         cursor += kw.size();
                         frame.just_opened_quote = false;
                         frame.at_command_position = true;
+                        frame.at_word_start = false;
                         matched_intro = true;
                         break;
                     }
@@ -469,6 +494,7 @@ constexpr int kMaxBacktickRecursionDepth = 32;
                     ++frame.paren_depth;
                     frame.just_opened_quote = false;
                     frame.at_command_position = true;
+                    frame.at_word_start = true;
                     expanded.append(current);
                     ++cursor;
                     continue;
@@ -478,15 +504,18 @@ constexpr int kMaxBacktickRecursionDepth = 32;
                         --frame.paren_depth;
                         frame.just_opened_quote = false;
                         frame.at_command_position = true;
+                        frame.at_word_start = true;
                     } else if (frame.case_depth > 0) {
                         // Case pattern terminator `pattern)` inside `case ... esac`
                         // does not close the enclosing `$(...)`.
                         frame.just_opened_quote = false;
                         frame.at_command_position = true;
+                        frame.at_word_start = true;
                     } else {
                         quote_stack.pop_back();
                         quote_stack.back().just_opened_quote = false;
                         quote_stack.back().at_command_position = false;
+                        quote_stack.back().at_word_start = false;
                     }
                     expanded.append(current);
                     ++cursor;
@@ -498,6 +527,7 @@ constexpr int kMaxBacktickRecursionDepth = 32;
             frame.in_single_quote = !frame.in_single_quote;
             frame.just_opened_quote = frame.in_single_quote;
             frame.at_command_position = false;
+            frame.at_word_start = false;
             expanded.append(current);
             ++cursor;
             continue;
@@ -506,6 +536,7 @@ constexpr int kMaxBacktickRecursionDepth = 32;
             frame.in_double_quote = !frame.in_double_quote;
             frame.just_opened_quote = frame.in_double_quote;
             frame.at_command_position = false;
+            frame.at_word_start = false;
             expanded.append(current);
             ++cursor;
             continue;
@@ -516,8 +547,12 @@ constexpr int kMaxBacktickRecursionDepth = 32;
                 || current == QLatin1Char('|') || current == QLatin1Char('\n')
                 || current == QLatin1Char('(') || current == QLatin1Char(')')) {
                 frame.at_command_position = true;
-            } else if (!current.isSpace()) {
+                frame.at_word_start = true;
+            } else if (current.isSpace() || current == QLatin1Char('<') || current == QLatin1Char('>')) {
+                frame.at_word_start = true;
+            } else {
                 frame.at_command_position = false;
+                frame.at_word_start = false;
             }
         }
         frame.just_opened_quote = false;

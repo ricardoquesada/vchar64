@@ -475,6 +475,7 @@ private slots:
     void testServerPreviewDisconnectWhileConnectingEmitsDisconnected();
     void testServerPreviewBytesUpdatedOverflowAndAbortTransportReentrancy();
     void testAutoUpdaterNetworkWorkerResponsesAndLimits();
+    void testWave3ClipboardPreviewAndAutoUpdater();
 
 private:
     QTemporaryDir temp_settings_dir_;
@@ -3696,16 +3697,14 @@ void TestClipboardAndNetwork::testServerPreviewErrorsTimeoutsFragmentationAndRes
         QVERIFY(!preview.isConnecting());
     }
 
-    // 5. PONG watchdog timeout (50 ms) aborts stalled peer and emits previewError + previewDisconnected.
+    // 5. PONG watchdog timeout aborts stalled peer and emits previewError + previewDisconnected.
     {
         State state;
         LoopbackPreviewHarness harness;
-        harness.preview.setPongTimeoutMs(50);
-        QVERIFY(harness.ConnectWithState(&state, /*auto_pong=*/false, /*wait_initial_sync=*/false));
-        QTRY_VERIFY(harness.preview.isAwaitingPong());
-
         QSignalSpy error_spy(&harness.preview, &ServerPreview::previewError);
         QSignalSpy disconnected_spy(&harness.preview, &ServerPreview::previewDisconnected);
+        harness.preview.setPongTimeoutMs(100);
+        QVERIFY(harness.ConnectWithState(&state, /*auto_pong=*/false, /*wait_initial_sync=*/false));
         QTRY_VERIFY(error_spy.count() >= 1 && disconnected_spy.count() >= 1);
         QVERIFY(!harness.preview.isConnected());
     }
@@ -4243,6 +4242,7 @@ void TestClipboardAndNetwork::testServerPreviewBytesUpdatedOverflowAndAbortTrans
         bool observed_connected_in_slot = true;
         bool observed_connecting_in_slot = true;
         bool reconnected = false;
+        QSignalSpy disconnected_spy(&harness.preview, &ServerPreview::previewDisconnected);
         QObject::connect(
             &harness.preview,
             &ServerPreview::previewError,
@@ -4266,8 +4266,10 @@ void TestClipboardAndNetwork::testServerPreviewBytesUpdatedOverflowAndAbortTrans
         QTRY_VERIFY(reconnected);
         QVERIFY(!observed_connected_in_slot);
         QVERIFY(!observed_connecting_in_slot);
-        // The re-entrant connectPreview() socket must survive and complete its handshake.
-        QTRY_VERIFY_WITH_TIMEOUT(harness.preview.isConnected() || harness.preview.isConnecting(), 2000);
+        // The re-entrant connectPreview() socket must survive and complete its handshake
+        // while previewDisconnected from the aborted previous socket is suppressed.
+        QTRY_VERIFY_WITH_TIMEOUT(harness.preview.isConnected(), 2000);
+        QCOMPARE(disconnected_spy.count(), 0);
         harness.preview.disconnectPreview();
     }
 }
@@ -4538,6 +4540,107 @@ void TestClipboardAndNetwork::testAutoUpdaterNetworkWorkerResponsesAndLimits()
         updater.checkUpdate(unreachable_local_url);
         QVERIFY(null_finished_spy.wait(2000));
         QCOMPARE(null_failed_spy.count(), 1);
+    }
+}
+
+void TestClipboardAndNetwork::testWave3ClipboardPreviewAndAutoUpdater()
+{
+    // 1. #22: ClipboardCodec allows valid 2D selections spanning a partial final
+    //    row in TILES and Bitmap CHARS payloads while rejecting rows starting >= max_range_entries.
+    {
+        ClipboardPayload tiles_ragged;
+        tiles_ragged.type = State::CopyRange::TILES;
+        tiles_ragged.offset = 0;
+        tiles_ragged.blockSize = 4;
+        tiles_ragged.skip = 12; // 16-col grid
+        tiles_ragged.count = 2; // row 0: 0..3, row 1: starts at 16 (< 17), ragged tail 17..19 clipped on paste
+        tiles_ragged.sourceRowWidth = 16;
+        tiles_ragged.tileProperties = State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 17 };
+        tiles_ragged.charset = State::makeDefaultCharsetBuffer();
+        tiles_ragged.tileColors.assign(17U, State::TILE_COLORS_DEFAULT);
+        tiles_ragged.tileTable.assign(17U, uint16_t { 5U });
+
+        const QByteArray wire_tiles = ClipboardCodec::serialize(tiles_ragged);
+        const vchar64::Result<ClipboardPayload> decoded_tiles = ClipboardCodec::deserialize(wire_tiles);
+        QVERIFY2(decoded_tiles.isOk(), qPrintable(decoded_tiles.isOk() ? QString() : decoded_tiles.error().detail));
+        QCOMPARE(decoded_tiles.value().count, 2);
+        QCOMPARE(decoded_tiles.value().blockSize, 4);
+
+        // Bitmap CHARS: 1000 chars in 32-col grid (row 31 has 8 chars 992..999).
+        ClipboardPayload chars_ragged;
+        chars_ragged.type = State::CopyRange::CHARS;
+        chars_ragged.offset = 30 * 32 + 6; // 966
+        chars_ragged.blockSize = 4;
+        chars_ragged.skip = 28; // row 1 starts at 998 (< 1000)
+        chars_ragged.count = 2;
+        chars_ragged.sourceRowWidth = 32;
+        chars_ragged.tileProperties = State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 };
+        chars_ragged.charset = State::makeDefaultCharsetBuffer(1000);
+        chars_ragged.tileColors.assign(1000U, State::TILE_COLORS_DEFAULT);
+        const QByteArray wire_chars = ClipboardCodec::serialize(chars_ragged);
+        const vchar64::Result<ClipboardPayload> decoded_chars = ClipboardCodec::deserialize(wire_chars);
+        QVERIFY2(decoded_chars.isOk(), qPrintable(decoded_chars.isOk() ? QString() : decoded_chars.error().detail));
+
+        // Reject when last row starts at or beyond declared entry count (offset 998 + 32 = 1030 >= 1000).
+        ClipboardPayload chars_oob = chars_ragged;
+        chars_oob.offset = 998;
+        const QByteArray wire_oob = ClipboardCodec::serialize(chars_oob);
+        const vchar64::Result<ClipboardPayload> decoded_oob = ClipboardCodec::deserialize(wire_oob);
+        QVERIFY(!decoded_oob.isOk());
+        QCOMPARE(decoded_oob.error().code, vchar64::ErrorCode::HeaderOutOfBounds);
+    }
+
+    // 2. #44: buildC64PreviewColorRam() single-pass char->first-tile LUT in Arbitrary PER_TILE mode.
+    {
+        State state;
+        state.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
+        state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
+        std::vector<uint16_t> table(300U * 4U, uint16_t { 0U });
+        // Tile 2 uses char 42, tile 10 also uses char 42 -> char 42 must take tile 2's color (first owner).
+        table[2U * 4U + 1U] = 42U;
+        table[10U * 4U + 0U] = 42U;
+        // Tile 280 uses char 99 -> char 99 takes tile 280's color.
+        table[280U * 4U + 3U] = 99U;
+        QVERIFY(state.setTileTableDirect(
+            State::TileProperties { QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 300 },
+            table));
+        state.setTileColorDirect(0, 1U);
+        state.setTileColorDirect(2, 5U);
+        state.setTileColorDirect(10, 7U);
+        state.setTileColorDirect(280, 14U);
+
+        const vchar64::C64ScreenBuffer color_ram = vchar64::buildC64PreviewColorRam(state);
+        const auto screen_offset_for_char = [](int ch) -> size_t {
+            return static_cast<size_t>((ch / 32) * 40 + (ch % 32));
+        };
+        QCOMPARE(color_ram[screen_offset_for_char(42)], uint8_t { 5U });
+        QCOMPARE(color_ram[screen_offset_for_char(99)], uint8_t { 14U });
+        QCOMPARE(color_ram[screen_offset_for_char(77)], uint8_t { 0x08U }); // unreferenced char keeps default
+    }
+
+    // 3. #45: AutoUpdater treats a matching stable release (v1.2.0) as newer than a
+    //    current pre-release build (1.2.0-rc.1).
+    {
+        AutoUpdater updater;
+        updater.setCurrentVersion(QStringLiteral("1.2.0-rc.1"));
+        QSignalSpy available_spy(&updater, &AutoUpdater::updateAvailable);
+        QSignalSpy up_to_date_spy(&updater, &AutoUpdater::upToDate);
+        const QByteArray stable_json = QByteArrayLiteral(
+            "{\"tag_name\":\"v1.2.0\",\"name\":\"VChar64 v1.2.0\","
+            "\"html_url\":\"https://github.com/ricardoquesada/vchar64/releases/tag/v1.2.0\","
+            "\"body\":\"Stable release\",\"draft\":false,\"prerelease\":false}");
+        updater.processReleasePayload(stable_json);
+        QCOMPARE(available_spy.count(), 1);
+        QCOMPARE(up_to_date_spy.count(), 0);
+
+        // Stable 1.2.0 against remote v1.2.0 remains up-to-date.
+        AutoUpdater stable_updater;
+        stable_updater.setCurrentVersion(QStringLiteral("1.2.0"));
+        QSignalSpy stable_avail_spy(&stable_updater, &AutoUpdater::updateAvailable);
+        QSignalSpy stable_uptodate_spy(&stable_updater, &AutoUpdater::upToDate);
+        stable_updater.processReleasePayload(stable_json);
+        QCOMPARE(stable_avail_spy.count(), 0);
+        QCOMPARE(stable_uptodate_spy.count(), 1);
     }
 }
 

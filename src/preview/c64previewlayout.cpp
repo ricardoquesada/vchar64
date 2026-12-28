@@ -187,6 +187,30 @@ C64ScreenBuffer buildC64PreviewColorRam(const State& state) noexcept
     color_ram.fill(0x08U);
     const bool is_per_char_def = (foreground_mode == State::FOREGROUND_COLOR_PER_CHAR_DEF);
     const State::TileColorsBuffer& tile_colors = state.getTileColors();
+    const State::TileProperties tile_properties = state.getTileProperties();
+
+    // In Arbitrary PER_TILE mode, precompute char->first-tile in one O(T*W*H)
+    // pass instead of invoking `getTileIndexFromCharIndex()` 256 times.
+    const bool use_arbitrary_lut = !is_per_char_def && state.isArbitraryTileLayout();
+    std::array<int, 256> char_to_tile { };
+    if (use_arbitrary_lut) {
+        char_to_tile.fill(-1);
+        if (HasValidTileGeometry(tile_properties)) {
+            const int lut_tile_w = tile_properties.size.width();
+            const int lut_tile_h = tile_properties.size.height();
+            const int lut_max_tiles = state.maxTiles();
+            for (int tile_index = 0; tile_index < lut_max_tiles; ++tile_index) {
+                for (int sub_y = 0; sub_y < lut_tile_h; ++sub_y) {
+                    for (int sub_x = 0; sub_x < lut_tile_w; ++sub_x) {
+                        const int ch = state.getTileCharIndex(tile_index, sub_x, sub_y);
+                        if (ch >= 0 && ch < 256 && char_to_tile[static_cast<size_t>(ch)] < 0) {
+                            char_to_tile[static_cast<size_t>(ch)] = tile_index;
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     // Top 8 rows (columns 0..31): per-char or per-tile foreground color for charset glyphs 0..255.
     for (int row = 0; row < kC64CharsetRows; ++row) {
@@ -197,7 +221,9 @@ C64ScreenBuffer buildC64PreviewColorRam(const State& state) noexcept
                 color_ram[offset] = static_cast<uint8_t>(
                     static_cast<unsigned int>(state.getColorForPenForChar(State::PEN_FOREGROUND, char_index)) & 0x0FU);
             } else {
-                const int tile_index = state.getTileIndexFromCharIndex(char_index);
+                const int tile_index = use_arbitrary_lut
+                    ? char_to_tile[static_cast<size_t>(char_index)]
+                    : state.getTileIndexFromCharIndex(char_index);
                 if (tile_index >= 0 && tile_index < static_cast<int>(tile_colors.size())) {
                     color_ram[offset] = static_cast<uint8_t>(
                         tile_colors[static_cast<size_t>(tile_index)] & 0x0FU);
@@ -206,7 +232,6 @@ C64ScreenBuffer buildC64PreviewColorRam(const State& state) noexcept
         }
     }
 
-    const State::TileProperties tile_properties = state.getTileProperties();
     if (!HasValidTileGeometry(tile_properties)) {
         return color_ram;
     }
