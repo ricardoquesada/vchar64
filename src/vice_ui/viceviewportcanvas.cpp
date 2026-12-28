@@ -70,39 +70,6 @@ constexpr qreal kMinScanlineZoom = 2.0;
 // Screen-space corner handle dimension (logical px) for the interactive Crop box.
 constexpr qreal kCropHandleSizePx = 7.0;
 
-// Builds and returns a single-pass map from effective character index [0..255]
-// to the lowest tile index referencing it (or -1 if unreferenced), avoiding
-// O(256 * tiles * tileArea) rescans in Arbitrary layout +
-// FOREGROUND_COLOR_PER_TILE mode.
-[[nodiscard]] std::array<int, kCharsetCharCount> BuildFirstTileForEffectiveChar256(
-    const State& state) noexcept
-{
-    std::array<int, kCharsetCharCount> first_tile;
-    first_tile.fill(-1);
-
-    const State::TileProperties tile_properties = state.getTileProperties();
-    const int tile_width = std::clamp(tile_properties.size.width(), 1, State::MAX_TILE_WIDTH);
-    const int tile_height = std::clamp(tile_properties.size.height(), 1, State::MAX_TILE_HEIGHT);
-    const int max_tiles = std::max(1, state.maxTiles());
-
-    for (int tile_index = 0; tile_index < max_tiles; ++tile_index) {
-        for (int sub_y = 0; sub_y < tile_height; ++sub_y) {
-            for (int sub_x = 0; sub_x < tile_width; ++sub_x) {
-                const int sub_char = state.getTileCharIndex(tile_index, sub_x, sub_y);
-                if (sub_char < 0) {
-                    continue;
-                }
-                const int effective_char = state.effectiveCharIndex(sub_char);
-                if (effective_char >= 0 && effective_char < kCharsetCharCount
-                    && first_tile[static_cast<size_t>(effective_char)] < 0) {
-                    first_tile[static_cast<size_t>(effective_char)] = tile_index;
-                }
-            }
-        }
-    }
-    return first_tile;
-}
-
 } // namespace
 
 ViceViewportCanvas::ViceViewportCanvas(QWidget* parent)
@@ -384,65 +351,12 @@ QImage ViceViewportCanvas::renderedCharsetImage() const
         return _cachedCharsetImage;
     }
 
-    QImage image(
-        kCharsetGridCols * kCharPixelDimension,
-        kCharsetGridRows * kCharPixelDimension,
-        QImage::Format_ARGB32);
-    image.fill(Palette::getColor(_state->getGlobalColorForPen(State::PEN_BACKGROUND)));
-
-    const bool is_bitmap = _state->isBitmapMode();
-    const bool is_per_tile = (_state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_TILE);
-    const bool needs_arbitrary_lookup = !is_bitmap && is_per_tile && _state->isArbitraryTileLayout();
-    // Precompute a single-pass 256-entry char -> first tile map in Arbitrary
-    // PER_TILE mode so large tilesets (e.g. 1,024 8x8/16x16 tiles) avoid
-    // calling State::getTileIndexFromCharIndex() linearly 256 times per build.
-    const std::array<int, kCharsetCharCount> first_tile_for_char = needs_arbitrary_lookup
-        ? BuildFirstTileForEffectiveChar256(*_state)
-        : std::array<int, kCharsetCharCount> { };
-    const int active_char_limit = std::max(1, _state->activeCharCount()) - 1;
-    const State::TileColorsBuffer& tile_colors = _state->tileColors();
-
-    for (int char_index = 0; char_index < kCharsetCharCount; ++char_index) {
-        const int col = char_index % kCharsetGridCols;
-        const int row = char_index / kCharsetGridCols;
-        if (is_bitmap) {
-            const int forced_foreground = (static_cast<size_t>(char_index) < tile_colors.size())
-                ? static_cast<int>(tile_colors[static_cast<size_t>(char_index)] & 0x0FU)
-                : static_cast<int>(State::TILE_COLORS_DEFAULT);
-            const int forced_screen = static_cast<int>(_state->getScreenColorForTile(char_index));
-            DocumentImageRenderer::drawCharToImage(
-                *_state,
-                image,
-                col * kCharPixelDimension,
-                row * kCharPixelDimension,
-                char_index,
-                char_index,
-                false,
-                forced_foreground,
-                forced_screen);
-        } else {
-            int tile_index = 0;
-            if (needs_arbitrary_lookup) {
-                const int effective_char = _state->effectiveCharIndex(std::clamp(char_index, 0, active_char_limit));
-                if (effective_char >= 0 && effective_char < kCharsetCharCount
-                    && first_tile_for_char[static_cast<size_t>(effective_char)] >= 0) {
-                    tile_index = first_tile_for_char[static_cast<size_t>(effective_char)];
-                }
-            } else if (is_per_tile) {
-                tile_index = _state->getTileIndexFromCharIndex(char_index);
-            }
-            DocumentImageRenderer::drawCharToImage(
-                *_state,
-                image,
-                col * kCharPixelDimension,
-                row * kCharPixelDimension,
-                char_index,
-                tile_index,
-                false);
-        }
-    }
-
-    _cachedCharsetImage = image;
+    _cachedCharsetImage = DocumentImageRenderer::renderCharset(
+        *_state,
+        false,
+        -1,
+        kCharsetGridCols,
+        kCharsetCharCount);
     _cachedCharsetKey = current_key;
     _charsetImageDirty = false;
     return _cachedCharsetImage;
@@ -842,7 +756,6 @@ void ViceViewportCanvas::paintGridContent(QPainter& painter, const QRectF& expos
     const vchar64::ui::TileGridPaintParams grid_params {
         _state,
         _atlasCache,
-        /*animatedTileLut=*/nullptr,
         /*animatedTileLutsByBank=*/nullptr,
         is_tileset,
         grid,

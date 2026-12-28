@@ -87,6 +87,8 @@ public:
 
     // Sets the active multi-tile brush stamp captured from Tileset or Map.
     void setActiveStamp(const vchar64::TileStamp& stamp);
+    // Returns the active single-tile or multi-tile brush stamp.
+    [[nodiscard]] const vchar64::TileStamp& activeStamp() const noexcept { return _activeStamp; }
     // Enables or disables Random Stamp mode when painting or filling with a
     // multi-tile stamp.
     void setRandomStampMode(bool enabled);
@@ -165,7 +167,6 @@ public slots:
     void onTileIndexUpdated(int tileIndex);
     void onBytesUpdated(int pos, int count);
     void onCharsetUpdated();
-    void onFileLoaded();
 
 signals:
     // Emitted when the rectangular selection size changes; QSize() when nothing

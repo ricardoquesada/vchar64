@@ -105,13 +105,35 @@ public:
         bool isPassA = false);
 
     // Re-renders UI-thread thumbnails for Charset, Tileset, Map, and Bitmap
-    // candidates against the active preview State and snapshot.
+    // candidates against the active preview State and snapshot. Skips Map
+    // thumbnails when `previewState` is in Bitmap mode and clears all stage
+    // dirty bits.
     void refreshThumbnails(
         const State* previewState,
         const vchar64::vice::ViceSnapshot* snapshot,
         int ramBank,
         vchar64::vice::ViceMapLayout mapLayout = vchar64::vice::ViceMapLayout::kRowMajor,
         bool map16BitLE = false);
+
+    // Re-renders UI-thread thumbnails only for `stage` and clears that stage's
+    // dirty bit, leaving hidden stages dirty for lazy refresh upon stage switch.
+    void refreshStageThumbnails(
+        ViceViewportToolbar::StageKind stage,
+        const State* previewState,
+        const vchar64::vice::ViceSnapshot* snapshot,
+        int ramBank,
+        vchar64::vice::ViceMapLayout mapLayout = vchar64::vice::ViceMapLayout::kRowMajor,
+        bool map16BitLE = false);
+
+    // Marks all four stages (or a single stage) dirty for deferred thumbnail
+    // refreshes when hidden stages become visible.
+    void markAllThumbnailStagesDirty() noexcept;
+    void markThumbnailStageDirty(ViceViewportToolbar::StageKind stage) noexcept;
+    [[nodiscard]] bool isThumbnailStageDirty(ViceViewportToolbar::StageKind stage) const noexcept;
+    [[nodiscard]] ViceViewportToolbar::StageKind currentStage() const noexcept { return _currentStage; }
+    // Counts how many times each stage's thumbnails were actually rendered
+    // (intended for headless regression tests).
+    [[nodiscard]] int stageThumbnailRefreshCount(ViceViewportToolbar::StageKind stage) const noexcept;
 
     // Clears all discovered lists and resets scanning state.
     void clearAnalysis();
@@ -225,6 +247,14 @@ private:
     void rebuildTilesetList();
     void rebuildMapList();
     void rebuildBitmapList();
+    void refreshCharsetThumbnails(const uint8_t* ram64k, const State* previewState);
+    void refreshTilesetThumbnails(const uint8_t* ram64k, const State* previewState);
+    void refreshMapThumbnails(
+        const uint8_t* ram64k,
+        const State* previewState,
+        vchar64::vice::ViceMapLayout mapLayout,
+        bool map16BitLE);
+    void refreshBitmapThumbnails(const uint8_t* ram64k, const uint8_t* colorRam);
     void updateDuplicateHalfCropChip();
     void updateFormulaicControlsUi(uint8_t characterMode);
 
@@ -259,6 +289,9 @@ private:
 
     bool _scanning = false;
     int _cropCandidateIndex = -1;
+    ViceViewportToolbar::StageKind _currentStage = ViceViewportToolbar::StageKind::kCharset;
+    uint32_t _dirtyThumbnailStages = 0U;
+    std::array<int, 4> _stageThumbnailRefreshCounts { };
 
     // Top pinned Detected Scenes section.
     QLabel* _scanStatusLabel = nullptr;

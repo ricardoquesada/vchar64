@@ -488,6 +488,7 @@ ViceInspectorPanel::~ViceInspectorPanel() = default;
 
 void ViceInspectorPanel::setStage(ViceViewportToolbar::StageKind stage)
 {
+    _currentStage = stage;
     if (_stageStack != nullptr) {
         _stageStack->setCurrentIndex(static_cast<int>(stage));
     }
@@ -558,6 +559,7 @@ void ViceInspectorPanel::setAnalysisResult(const vchar64::vice::ViceAnalysisResu
     rebuildTilesetList();
     rebuildMapList();
     rebuildBitmapList();
+    markAllThumbnailStagesDirty();
 }
 
 void ViceInspectorPanel::setTilesetDiscoveries(
@@ -565,6 +567,7 @@ void ViceInspectorPanel::setTilesetDiscoveries(
 {
     _tilesets = tilesets;
     rebuildTilesetList();
+    markThumbnailStageDirty(ViceViewportToolbar::StageKind::kTileset);
 }
 
 void ViceInspectorPanel::setMapDiscoveries(
@@ -574,6 +577,7 @@ void ViceInspectorPanel::setMapDiscoveries(
     Q_UNUSED(is_pass_a)
     _mapDiscoveries = discoveries;
     rebuildMapList();
+    markThumbnailStageDirty(ViceViewportToolbar::StageKind::kMap);
 }
 
 void ViceInspectorPanel::refreshThumbnails(
@@ -591,75 +595,68 @@ void ViceInspectorPanel::refreshThumbnails(
         return;
     }
 
-    // 1. Charset thumbnails.
-    const int charset_count = std::min(_charsetListWidget->count(), static_cast<int>(_charsets.size()));
-    for (int i = 0; i < charset_count; ++i) {
-        if (QListWidgetItem* const item = _charsetListWidget->item(i)) {
-            const vchar64::vice::CharsetDiscovery& charset = _charsets[static_cast<size_t>(i)];
-            const bool is_multicolor = charset.isActiveVic
-                ? (_activeVic.characterMode == static_cast<uint8_t>(State::CHARACTER_MODE_MULTICOLOR))
-                : charset.multicolorHint;
-            const QIcon thumb = RenderCharsetThumb(ram_64k, charset.address, is_multicolor, preview_state, _activeVic);
-            item->setIcon(thumb);
-            if (static_cast<size_t>(i) < _charsetRowWidgets.size()
-                && _charsetRowWidgets[static_cast<size_t>(i)].thumbLabel != nullptr) {
-                _charsetRowWidgets[static_cast<size_t>(i)].thumbLabel->setPixmap(
-                    thumb.pixmap(kCharsetThumbPx, kCharsetThumbPx));
-            }
-        }
+    refreshCharsetThumbnails(ram_64k, preview_state);
+    refreshTilesetThumbnails(ram_64k, preview_state);
+    refreshMapThumbnails(ram_64k, preview_state, map_layout, map_16bit_le);
+    refreshBitmapThumbnails(ram_64k, snapshot->colorRam().data());
+    _dirtyThumbnailStages = 0U;
+}
+
+void ViceInspectorPanel::refreshStageThumbnails(
+    ViceViewportToolbar::StageKind stage,
+    const State* preview_state,
+    const vchar64::vice::ViceSnapshot* snapshot,
+    int ram_bank,
+    vchar64::vice::ViceMapLayout map_layout,
+    bool map_16bit_le)
+{
+    if (snapshot == nullptr) {
+        return;
+    }
+    const uint8_t* const ram_64k = snapshot->ramBankData(ram_bank);
+    if (ram_64k == nullptr) {
+        return;
     }
 
-    // 2. Tileset thumbnails.
-    const uint8_t tileset_character_mode = (preview_state != nullptr)
-        ? static_cast<uint8_t>(preview_state->characterMode())
-        : _activeVic.characterMode;
-    const int tileset_count = std::min(_tilesetListWidget->count(), static_cast<int>(_tilesets.size()));
-    for (int i = 0; i < tileset_count; ++i) {
-        if (QListWidgetItem* const item = _tilesetListWidget->item(i)) {
-            item->setIcon(RenderTilesetThumb(
-                ram_64k,
-                _tilesets[static_cast<size_t>(i)],
-                preview_state,
-                _activeVic,
-                tileset_character_mode));
-        }
+    switch (stage) {
+    case ViceViewportToolbar::StageKind::kCharset:
+        refreshCharsetThumbnails(ram_64k, preview_state);
+        break;
+    case ViceViewportToolbar::StageKind::kTileset:
+        refreshTilesetThumbnails(ram_64k, preview_state);
+        break;
+    case ViceViewportToolbar::StageKind::kMap:
+        refreshMapThumbnails(ram_64k, preview_state, map_layout, map_16bit_le);
+        break;
+    case ViceViewportToolbar::StageKind::kBitmap:
+        refreshBitmapThumbnails(ram_64k, snapshot->colorRam().data());
+        break;
     }
+    _dirtyThumbnailStages &= ~(1U << static_cast<unsigned int>(stage));
+}
 
-    // 3. Map thumbnails.
-    if (preview_state != nullptr && !_mapDiscoveries.empty()) {
-        const vchar64::ViceTileMicroAtlas atlas = vchar64::BuildViceTileMicroAtlas(*preview_state);
-        const int map_count = std::min(_mapCandidateListWidget->count(), static_cast<int>(_mapDiscoveries.size()));
-        for (int i = 0; i < map_count; ++i) {
-            if (QListWidgetItem* const item = _mapCandidateListWidget->item(i)) {
-                const vchar64::vice::MapDiscovery& discovery = _mapDiscoveries[static_cast<size_t>(i)];
-                const vchar64::vice::ViceMapLayout effective_layout = discovery.layoutInferred ? discovery.suggestedLayout : map_layout;
-                // Honor a live match's verified cell width so an 8-bit hit renders
-                // cleanly even when the UI 16-bit checkbox is enabled.
-                const bool effective_16bit = discovery.matchedLiveScreen ? discovery.is16BitLE : map_16bit_le;
-                const QImage thumb = vchar64::RenderViceMapCandidateThumbnail(
-                    atlas,
-                    ram_64k,
-                    discovery.address,
-                    discovery.width,
-                    discovery.height,
-                    effective_layout,
-                    effective_16bit,
-                    kMapThumbW,
-                    kMapThumbH);
-                if (!thumb.isNull()) {
-                    item->setIcon(QIcon(QPixmap::fromImage(thumb)));
-                }
-            }
-        }
-    }
+void ViceInspectorPanel::markAllThumbnailStagesDirty() noexcept
+{
+    _dirtyThumbnailStages = 0x0FU;
+}
 
-    // 4. Bitmap thumbnails.
-    const int bitmap_count = std::min(_bitmapListWidget->count(), static_cast<int>(_bitmaps.size()));
-    for (int i = 0; i < bitmap_count; ++i) {
-        if (QListWidgetItem* const item = _bitmapListWidget->item(i)) {
-            item->setIcon(RenderBitmapThumb(ram_64k, snapshot->colorRam().data(), _bitmaps[static_cast<size_t>(i)], _activeVic));
-        }
+void ViceInspectorPanel::markThumbnailStageDirty(ViceViewportToolbar::StageKind stage) noexcept
+{
+    _dirtyThumbnailStages |= (1U << static_cast<unsigned int>(stage));
+}
+
+bool ViceInspectorPanel::isThumbnailStageDirty(ViceViewportToolbar::StageKind stage) const noexcept
+{
+    return (_dirtyThumbnailStages & (1U << static_cast<unsigned int>(stage))) != 0U;
+}
+
+int ViceInspectorPanel::stageThumbnailRefreshCount(ViceViewportToolbar::StageKind stage) const noexcept
+{
+    const size_t idx = static_cast<size_t>(stage);
+    if (idx >= _stageThumbnailRefreshCounts.size()) {
+        return 0;
     }
+    return _stageThumbnailRefreshCounts[idx];
 }
 
 void ViceInspectorPanel::clearAnalysis()
@@ -675,6 +672,7 @@ void ViceInspectorPanel::clearAnalysis()
     _extraCharsetAddresses.clear();
     _charsetRowWidgets.clear();
     _cropCandidateIndex = -1;
+    _dirtyThumbnailStages = 0U;
     _scanning = false;
     _scanStatusLabel->clear();
     _scanStatusLabel->setVisible(false);
@@ -2768,6 +2766,93 @@ void ViceInspectorPanel::rebuildBitmapList()
     _bitmapsEmptyHint->setVisible(_bitmaps.empty());
     _bitmapListWidget->setVisible(!_bitmaps.empty());
     FitListHeight(_bitmapListWidget, kBitmapThumbH + 10, 180);
+}
+
+void ViceInspectorPanel::refreshCharsetThumbnails(const uint8_t* ram_64k, const State* preview_state)
+{
+    ++_stageThumbnailRefreshCounts[static_cast<size_t>(ViceViewportToolbar::StageKind::kCharset)];
+    const int charset_count = std::min(_charsetListWidget->count(), static_cast<int>(_charsets.size()));
+    for (int i = 0; i < charset_count; ++i) {
+        if (QListWidgetItem* const item = _charsetListWidget->item(i)) {
+            const vchar64::vice::CharsetDiscovery& charset = _charsets[static_cast<size_t>(i)];
+            const bool is_multicolor = charset.isActiveVic
+                ? (_activeVic.characterMode == static_cast<uint8_t>(State::CHARACTER_MODE_MULTICOLOR))
+                : charset.multicolorHint;
+            const QIcon thumb = RenderCharsetThumb(ram_64k, charset.address, is_multicolor, preview_state, _activeVic);
+            item->setIcon(thumb);
+            if (static_cast<size_t>(i) < _charsetRowWidgets.size()
+                && _charsetRowWidgets[static_cast<size_t>(i)].thumbLabel != nullptr) {
+                _charsetRowWidgets[static_cast<size_t>(i)].thumbLabel->setPixmap(
+                    thumb.pixmap(kCharsetThumbPx, kCharsetThumbPx));
+            }
+        }
+    }
+}
+
+void ViceInspectorPanel::refreshTilesetThumbnails(const uint8_t* ram_64k, const State* preview_state)
+{
+    ++_stageThumbnailRefreshCounts[static_cast<size_t>(ViceViewportToolbar::StageKind::kTileset)];
+    const uint8_t tileset_character_mode = (preview_state != nullptr)
+        ? static_cast<uint8_t>(preview_state->characterMode())
+        : _activeVic.characterMode;
+    const int tileset_count = std::min(_tilesetListWidget->count(), static_cast<int>(_tilesets.size()));
+    for (int i = 0; i < tileset_count; ++i) {
+        if (QListWidgetItem* const item = _tilesetListWidget->item(i)) {
+            item->setIcon(RenderTilesetThumb(
+                ram_64k,
+                _tilesets[static_cast<size_t>(i)],
+                preview_state,
+                _activeVic,
+                tileset_character_mode));
+        }
+    }
+}
+
+void ViceInspectorPanel::refreshMapThumbnails(
+    const uint8_t* ram_64k,
+    const State* preview_state,
+    vchar64::vice::ViceMapLayout map_layout,
+    bool map_16bit_le)
+{
+    if (preview_state == nullptr || preview_state->isBitmapMode() || _mapDiscoveries.empty()) {
+        return;
+    }
+    ++_stageThumbnailRefreshCounts[static_cast<size_t>(ViceViewportToolbar::StageKind::kMap)];
+    const vchar64::ViceTileMicroAtlas atlas = vchar64::BuildViceTileMicroAtlas(*preview_state);
+    const int map_count = std::min(_mapCandidateListWidget->count(), static_cast<int>(_mapDiscoveries.size()));
+    for (int i = 0; i < map_count; ++i) {
+        if (QListWidgetItem* const item = _mapCandidateListWidget->item(i)) {
+            const vchar64::vice::MapDiscovery& discovery = _mapDiscoveries[static_cast<size_t>(i)];
+            const vchar64::vice::ViceMapLayout effective_layout = discovery.layoutInferred ? discovery.suggestedLayout : map_layout;
+            // Honor a live match's verified cell width so an 8-bit hit renders
+            // cleanly even when the UI 16-bit checkbox is enabled.
+            const bool effective_16bit = discovery.matchedLiveScreen ? discovery.is16BitLE : map_16bit_le;
+            const QImage thumb = vchar64::RenderViceMapCandidateThumbnail(
+                atlas,
+                ram_64k,
+                discovery.address,
+                discovery.width,
+                discovery.height,
+                effective_layout,
+                effective_16bit,
+                kMapThumbW,
+                kMapThumbH);
+            if (!thumb.isNull()) {
+                item->setIcon(QIcon(QPixmap::fromImage(thumb)));
+            }
+        }
+    }
+}
+
+void ViceInspectorPanel::refreshBitmapThumbnails(const uint8_t* ram_64k, const uint8_t* color_ram)
+{
+    ++_stageThumbnailRefreshCounts[static_cast<size_t>(ViceViewportToolbar::StageKind::kBitmap)];
+    const int bitmap_count = std::min(_bitmapListWidget->count(), static_cast<int>(_bitmaps.size()));
+    for (int i = 0; i < bitmap_count; ++i) {
+        if (QListWidgetItem* const item = _bitmapListWidget->item(i)) {
+            item->setIcon(RenderBitmapThumb(ram_64k, color_ram, _bitmaps[static_cast<size_t>(i)], _activeVic));
+        }
+    }
 }
 
 void ViceInspectorPanel::updateDuplicateHalfCropChip()

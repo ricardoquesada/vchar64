@@ -52,7 +52,6 @@ public:
     // Programmatically syncs toggle buttons without emitting signals.
     void setGridVisible(bool visible);
     void setCrtPreviewEnabled(bool enabled);
-    void setSplitMapEnabled(bool enabled);
     void setCropModeEnabled(bool enabled);
     void setHasActiveCrop(bool hasCrop);
 

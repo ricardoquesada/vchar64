@@ -45,6 +45,8 @@ limitations under the License.
 #include <QEvent>
 #include <QFile>
 #include <QFileInfo>
+#include <QFileOpenEvent>
+#include <QGestureEvent>
 #include <QGuiApplication>
 #include <QIODevice>
 #include <QIcon>
@@ -61,6 +63,7 @@ limitations under the License.
 #include <QMessageBox>
 #include <QMetaObject>
 #include <QMouseEvent>
+#include <QNativeGestureEvent>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
@@ -68,11 +71,13 @@ limitations under the License.
 #include <QPainter>
 #include <QPalette>
 #include <QPen>
+#include <QPinchGesture>
 #include <QPixmap>
 #include <QPlainTextEdit>
 #include <QPoint>
 #include <QPointF>
 #include <QPointer>
+#include <QPointingDevice>
 #include <QProcess>
 #include <QProxyStyle>
 #include <QPushButton>
@@ -81,6 +86,7 @@ limitations under the License.
 #include <QRgb>
 #include <QScopeGuard>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QSettings>
 #include <QSignalSpy>
 #include <QSize>
@@ -154,7 +160,9 @@ limitations under the License.
 #include "palette.h"
 #include "preferences.h"
 #include "preferencesdialog.h"
+#include "scrollareazoomcontroller.h"
 #include "selectcolordialog.h"
+#include "serverconnectdialog.h"
 #include "shortcutsdialog.h"
 #include "state.h"
 #include "stateexport.h"
@@ -165,6 +173,7 @@ limitations under the License.
 #include "tilesetwidget.h"
 #include "ui/activedocumentrelay.h"
 #include "updatedialog.h"
+#include "vchar64application.h"
 #include "vice/vicememoryanalyzer.h"
 #include "vice/vicemerge.h"
 #include "vice/viceripper.h"
@@ -175,6 +184,8 @@ limitations under the License.
 #include "vice_ui/viceviewportcanvas.h"
 #include "vice_ui/viceviewporttoolbar.h"
 #include "viewportcanvas.h"
+#include "viewportnavigator.h"
+#include "zoomableview.h"
 
 namespace {
 
@@ -2139,6 +2150,8 @@ private slots:
     void testWave2AnimationBankSafetyDoubleClickExportPngMapResizeAndReverseDrag();
     void testWave3WidgetsSecurityDialogsAndBankSafety();
     void testWave4UiHardeningAndCacheRetention();
+    void testPonytailAuditWave5UiAndScaleRegressions();
+    void testAuditWave6NavigatorsDialogsAppAndCachePerformance();
     void testCaptureDocumentationScreenshots();
 
 private:
@@ -12237,5 +12250,531 @@ void TestGuiWorkflows::testWave4UiHardeningAndCacheRetention()
     }
 }
 
-QTEST_MAIN(TestGuiWorkflows)
+void TestGuiWorkflows::testPonytailAuditWave5UiAndScaleRegressions()
+{
+    // 1. [#4] Switching from a $F800 charset to the Bitmap stage with Allow Unaligned
+    //    unchecked aligns the session config and Bitmap spinbox down to $E000.
+    {
+        ScopedVicePreferencesGuard pref_guard;
+        QTemporaryDir temp_dir;
+        QVERIFY(temp_dir.isValid());
+        const QString vsf_path = temp_dir.filePath(QStringLiteral("high_charset_bank3.vsf"));
+        const QString recipe_path = temp_dir.filePath(QStringLiteral("bitmap_stage_recipe.vchar64vice.json"));
+
+        auto c64_mem = std::make_unique<vchar64::vice::VICESnapshotC64Mem>();
+        std::memset(c64_mem.get(), 0, sizeof(*c64_mem));
+        c64_mem->ram[0xE000] = 0xA5U;
+        c64_mem->ram[0xF800] = 0x5AU;
+
+        auto vic = std::make_unique<vchar64::vice::VICESnapshotVICII>();
+        std::memset(vic.get(), 0, sizeof(*vic));
+        vic->registers[0x11] = 0x1BU;
+        vic->registers[0x16] = 0x08U;
+        vic->registers[0x18] = 0xBEU; // Bank 3: screen = $EC00, charset = $F800
+        vic->registers[0x21] = 0x00U;
+        QVERIFY(WriteC64ViceSnapshot(vsf_path, *c64_mem, *vic, /*cia2_ora=*/0x00U));
+
+        ImportVICEDialog dialog(nullptr, nullptr, QString(), vsf_path);
+        QApplication::processEvents();
+
+        QSpinBox* const charset_spin = dialog.findChild<QSpinBox*>(QStringLiteral("charsetAddrSpin"));
+        QSpinBox* const bitmap_spin = dialog.findChild<QSpinBox*>(QStringLiteral("bitmapAddrSpin"));
+        QTabBar* const stage_tabs = dialog.findChild<QTabBar*>(QStringLiteral("stageTabBar"));
+        QVERIFY(charset_spin != nullptr);
+        QVERIFY(bitmap_spin != nullptr);
+        QVERIFY(stage_tabs != nullptr);
+        QCOMPARE(charset_spin->value(), 0xF800);
+
+        // Switch to Bitmap stage while Allow Unaligned is unchecked.
+        stage_tabs->setCurrentIndex(static_cast<int>(ViceViewportToolbar::StageKind::kBitmap));
+        QApplication::processEvents();
+
+        QCOMPARE(bitmap_spin->value(), 0xE000);
+        const State* const preview = dialog.previewState();
+        QVERIFY(preview != nullptr);
+        QCOMPARE(preview->charset()[0], uint8_t { 0xA5U });
+
+        QVERIFY(dialog.exportRecipeToFile(recipe_path));
+        QFile recipe_file(recipe_path);
+        QVERIFY(recipe_file.open(QIODevice::ReadOnly));
+        const vchar64::Result<vchar64::vice::ViceRipRecipe> parsed
+            = vchar64::vice::DeserializeViceRipRecipeJson(recipe_file.readAll());
+        QVERIFY(parsed.isOk());
+        QVERIFY(parsed.value().config.pictureRipMode);
+        QCOMPARE(parsed.value().config.charsetOrBitmapAddress, uint16_t { 0xE000U });
+    }
+
+    // 2. [#7] Right-click eyedropper resets a multi-tile stamp back to a 1x1 stamp
+    //    even when the picked cell matches the stamp's top-left tile.
+    {
+        State state;
+        state.setMapSize(QSize(16, 16));
+        state.mapPaint(QPoint(2, 2), 5, false);
+        state.clearUndoStack();
+
+        MapWidget map_widget;
+        map_widget.resize(320, 320);
+        map_widget.setActiveState(&state);
+        map_widget.setMode(MapWidget::PAINT_MODE);
+        map_widget.show();
+        QApplication::processEvents();
+
+        vchar64::TileStamp multi_stamp;
+        multi_stamp.width = 2;
+        multi_stamp.height = 2;
+        multi_stamp.tiles = { 5U, 6U, 7U, 8U };
+        map_widget.setActiveStamp(multi_stamp);
+        QVERIFY(map_widget.activeStamp().isMultiTile());
+        QCOMPARE(state.getTileIndex(), 5);
+
+        const ViewportCanvas::CameraState cam = map_widget.cameraState();
+        const QPointF content_pt((2.0 + 0.5) * 8.0, (2.0 + 0.5) * 8.0);
+        const QPoint click_px = (QPointF(map_widget.width() * 0.5, map_widget.height() * 0.5)
+            + (content_pt - cam.viewCenter) * cam.zoom)
+                                    .toPoint();
+        QTest::mousePress(&map_widget, Qt::RightButton, Qt::NoModifier, click_px);
+        QTest::mouseRelease(&map_widget, Qt::RightButton, Qt::NoModifier, click_px);
+        QApplication::processEvents();
+
+        QVERIFY(!map_widget.activeStamp().isMultiTile());
+        QCOMPARE(map_widget.activeStamp().width, 1);
+        QCOMPARE(map_widget.activeStamp().height, 1);
+        QCOMPARE(map_widget.activeStamp().tiles, (std::vector<uint16_t> { 5U }));
+    }
+
+    // 3. [#8] EntityEditorDialog builds a bounded (<= 512x320) non-null map preview
+    //    on oversized (2048x2048) maps without hitting the 256 MiB full-map render cap.
+    {
+        State state;
+        state.setMapSize(QSize(2048, 2048));
+        state.mapPaint(QPoint(0, 0), 1, false);
+        state.clearUndoStack();
+
+        // Confirm full-res renderMap() would hit the 256 MiB cap (returns null)
+        // while EntityEditorDialog stays fast and produces a bounded snapshot.
+        QVERIFY(DocumentImageRenderer::renderMap(state, false).isNull());
+
+        EntityEditorDialog dialog(&state);
+        const QImage& snapshot = dialog.mapSnapshot();
+        QVERIFY(!snapshot.isNull());
+        QVERIFY(snapshot.width() > 0 && snapshot.width() <= 512);
+        QVERIFY(snapshot.height() > 0 && snapshot.height() <= 320);
+        QCOMPARE(snapshot.width(), 320);
+        QCOMPARE(snapshot.height(), 320);
+    }
+
+    // 4. [#9] Single-tile filled rectangle in MapWidget RECT_MODE routes through
+    //    State::mapFillRect() / FillMapRectCommand instead of per-cell PaintMapCellsCommand.
+    {
+        State state;
+        state.setMapSize(QSize(512, 512));
+        state.mapClear(0);
+        state.setTileIndex(7);
+        state.clearUndoStack();
+
+        MapWidget map_widget;
+        map_widget.resize(400, 400);
+        map_widget.setActiveState(&state);
+        map_widget.setMode(MapWidget::RECT_MODE);
+        map_widget.show();
+        QApplication::processEvents();
+
+        const auto cell_center_px = [&](int col, int row) -> QPoint {
+            const ViewportCanvas::CameraState cam = map_widget.cameraState();
+            const QPointF content_pt((static_cast<qreal>(col) + 0.5) * 8.0, (static_cast<qreal>(row) + 0.5) * 8.0);
+            return (QPointF(map_widget.width() * 0.5, map_widget.height() * 0.5)
+                + (content_pt - cam.viewCenter) * cam.zoom)
+                .toPoint();
+        };
+
+        QTest::mousePress(&map_widget, Qt::LeftButton, Qt::NoModifier, cell_center_px(2, 3));
+        QTest::mouseMove(&map_widget, cell_center_px(40, 35));
+        QTest::mouseRelease(&map_widget, Qt::LeftButton, Qt::NoModifier, cell_center_px(40, 35));
+        QApplication::processEvents();
+
+        QCOMPARE(state.getUndoStack()->count(), 1);
+        QCOMPARE(state.getUndoStack()->text(0), QObject::tr("Clear Map Region"));
+        QCOMPARE(state.getTileIndexFromMap(QPoint(2, 3)), 7);
+        QCOMPARE(state.getTileIndexFromMap(QPoint(20, 20)), 7);
+        QCOMPARE(state.getTileIndexFromMap(QPoint(40, 35)), 7);
+        QCOMPARE(state.getTileIndexFromMap(QPoint(1, 3)), 0);
+        QCOMPARE(state.getTileIndexFromMap(QPoint(41, 35)), 0);
+
+        state.undo();
+        QCOMPARE(state.getTileIndexFromMap(QPoint(2, 3)), 0);
+        QCOMPARE(state.getTileIndexFromMap(QPoint(20, 20)), 0);
+        QCOMPARE(state.getTileIndexFromMap(QPoint(40, 35)), 0);
+
+        state.redo();
+        QCOMPARE(state.getTileIndexFromMap(QPoint(2, 3)), 7);
+        QCOMPARE(state.getTileIndexFromMap(QPoint(20, 20)), 7);
+        QCOMPARE(state.getTileIndexFromMap(QPoint(40, 35)), 7);
+    }
+}
+
+void TestGuiWorkflows::testAuditWave6NavigatorsDialogsAppAndCachePerformance()
+{
+    // 1. [#15a] ViewportNavigator: Ctrl+wheel zoom, native gesture + QPinchGesture
+    //    deduplication, and middle-drag pan + outside-release cursor restoration.
+    {
+        struct TestViewportNavigator final : ViewportNavigator {
+            using ViewportNavigator::eventFilter;
+            using ViewportNavigator::ViewportNavigator;
+        };
+
+        QWidget target;
+        target.resize(300, 200);
+        target.setMouseTracking(true);
+        target.setCursor(Qt::CrossCursor);
+        target.show();
+        QApplication::processEvents();
+
+        TestViewportNavigator navigator(&target, ViewportNavigator::Mode::FreeCamera);
+        QSignalSpy zoom_spy(&navigator, &ViewportNavigator::zoomBy);
+        QSignalSpy pan_spy(&navigator, &ViewportNavigator::panBy);
+        QSignalSpy started_spy(&navigator, &ViewportNavigator::gestureStarted);
+        QSignalSpy ended_spy(&navigator, &ViewportNavigator::gestureEnded);
+
+        // Ctrl+wheel emits zoomBy with factor > 1.0 and ends interaction after idle timeout.
+        QWheelEvent ctrl_wheel(
+            QPointF(100.0, 80.0),
+            target.mapToGlobal(QPointF(100.0, 80.0)),
+            QPoint(0, 0),
+            QPoint(0, 120),
+            Qt::NoButton,
+            Qt::ControlModifier,
+            Qt::NoScrollPhase,
+            false);
+        QCoreApplication::sendEvent(&target, &ctrl_wheel);
+        QCOMPARE(started_spy.count(), 1);
+        QCOMPARE(zoom_spy.count(), 1);
+        QVERIFY(zoom_spy.at(0).at(0).toReal() > 1.0);
+        QTRY_COMPARE_WITH_TIMEOUT(ended_spy.count(), 1, 1000);
+
+        // Native gesture + QPinchGesture deduplication: while a native gesture is active,
+        // a synthesized QPinchGesture is ignored; after EndNativeGesture it works again.
+        zoom_spy.clear();
+        const QPointingDevice* const device = QPointingDevice::primaryPointingDevice();
+        const QPointF local_pt(120.0, 90.0);
+        const QPointF global_pt = target.mapToGlobal(local_pt);
+
+        QNativeGestureEvent begin_native(
+            Qt::BeginNativeGesture, device, 2, local_pt, local_pt, global_pt, 0.0, QPointF());
+        QCoreApplication::sendEvent(&target, &begin_native);
+
+        QPinchGesture pinch;
+        pinch.setChangeFlags(QPinchGesture::ScaleFactorChanged);
+        pinch.setScaleFactor(1.5);
+        pinch.setCenterPoint(global_pt);
+        QGestureEvent pinch_during_native({ &pinch });
+        QVERIFY(!navigator.eventFilter(&target, &pinch_during_native));
+        QCOMPARE(zoom_spy.count(), 0); // Deduplicated while native gesture is active!
+
+        QNativeGestureEvent zoom_native(
+            Qt::ZoomNativeGesture, device, 2, local_pt, local_pt, global_pt, 0.25, QPointF());
+        QCoreApplication::sendEvent(&target, &zoom_native);
+        QCOMPARE(zoom_spy.count(), 1);
+
+        QNativeGestureEvent end_native(
+            Qt::EndNativeGesture, device, 2, local_pt, local_pt, global_pt, 0.0, QPointF());
+        QCoreApplication::sendEvent(&target, &end_native);
+
+        QGestureEvent pinch_after_native({ &pinch });
+        QVERIFY(navigator.eventFilter(&target, &pinch_after_native));
+        QCOMPARE(zoom_spy.count(), 2);
+
+        // Middle-drag pan sets ClosedHandCursor, emits panBy, and restores prior cursor
+        // even if button release happened outside the window (next move has buttons == NoButton).
+        QMouseEvent press_mid(
+            QEvent::MouseButtonPress,
+            QPointF(50.0, 50.0),
+            target.mapToGlobal(QPointF(50.0, 50.0)),
+            Qt::MiddleButton,
+            Qt::MiddleButton,
+            Qt::NoModifier);
+        QCoreApplication::sendEvent(&target, &press_mid);
+        QCOMPARE(target.cursor().shape(), Qt::ClosedHandCursor);
+
+        QMouseEvent move_mid(
+            QEvent::MouseMove,
+            QPointF(70.0, 65.0),
+            target.mapToGlobal(QPointF(70.0, 65.0)),
+            Qt::NoButton,
+            Qt::MiddleButton,
+            Qt::NoModifier);
+        QCoreApplication::sendEvent(&target, &move_mid);
+        QCOMPARE(pan_spy.count(), 1);
+        QCOMPARE(pan_spy.at(0).at(0).toPointF(), QPointF(20.0, 15.0));
+
+        // Simulate outside release: next MouseMove arrives without Qt::MiddleButton held.
+        QMouseEvent move_after_outside_release(
+            QEvent::MouseMove,
+            QPointF(80.0, 75.0),
+            target.mapToGlobal(QPointF(80.0, 75.0)),
+            Qt::NoButton,
+            Qt::NoButton,
+            Qt::NoModifier);
+        QCoreApplication::sendEvent(&target, &move_after_outside_release);
+        QCOMPARE(target.cursor().shape(), Qt::CrossCursor);
+        QCOMPARE(pan_spy.count(), 1);
+    }
+
+    // 2. [#15b] ScrollAreaZoomController: rescaleAnchored, smart-zoom toggle, and crisp-zoom snap.
+    {
+        class StubZoomContent final : public QWidget, public ZoomableView {
+        public:
+            explicit StubZoomContent(QWidget* parent = nullptr)
+                : QWidget(parent)
+            {
+                updateMinimum();
+            }
+
+            [[nodiscard]] qreal zoomFactor() const override { return _zoom; }
+
+            void setZoomFactor(qreal zoom, std::optional<QPointF> anchor_px) override
+            {
+                const std::optional<qreal> clamped = ScrollAreaZoomController::clampBrowserZoom(zoom);
+                if (!clamped.has_value()) {
+                    return;
+                }
+                const qreal old_zoom = _zoom;
+                ScrollAreaZoomController::rescaleAnchored(this, old_zoom, *clamped, anchor_px, [this, clamped]() {
+                    _zoom = *clamped;
+                    updateMinimum();
+                });
+            }
+
+            void zoomToFit() override
+            {
+                if (const std::optional<qreal> fit = ScrollAreaZoomController::fitWidthZoom(this, 256.0)) {
+                    setZoomFactor(*fit, std::nullopt);
+                }
+            }
+
+        private:
+            void updateMinimum()
+            {
+                setMinimumSize(
+                    static_cast<int>(std::ceil(256.0 * _zoom)),
+                    static_cast<int>(std::ceil(256.0 * _zoom)));
+            }
+
+            qreal _zoom = 2.0;
+        };
+
+        const bool saved_snap = Preferences::getInstance().getSnapZoomToPixels();
+        const auto restore_snap = qScopeGuard([saved_snap]() {
+            Preferences::getInstance().setSnapZoomToPixels(saved_snap);
+        });
+        Preferences::getInstance().setSnapZoomToPixels(true);
+
+        QScrollArea scroll_area;
+        scroll_area.resize(260, 260);
+        auto* const content = new StubZoomContent;
+        scroll_area.setWidget(content);
+        scroll_area.setWidgetResizable(true);
+        auto* const controller = new ScrollAreaZoomController(content, content);
+        Q_UNUSED(controller)
+        scroll_area.show();
+        QApplication::processEvents();
+
+        // Anchor zoom at (128, 128) and verify scrollbars shift to keep the content point fixed.
+        scroll_area.horizontalScrollBar()->setValue(40);
+        scroll_area.verticalScrollBar()->setValue(30);
+        const int h_before = scroll_area.horizontalScrollBar()->value();
+        content->setZoomFactor(4.0, QPointF(128.0, 128.0));
+        QCOMPARE(content->zoomFactor(), 4.0);
+        QVERIFY(scroll_area.horizontalScrollBar()->value() > h_before);
+
+        // Smart-zoom toggles to fit-width and back to previous zoom (4.0).
+        const QPointingDevice* const device = QPointingDevice::primaryPointingDevice();
+        const QPointF pt(80.0, 80.0);
+        QNativeGestureEvent smart_fit(
+            Qt::SmartZoomNativeGesture, device, 2, pt, pt, content->mapToGlobal(pt), 0.0, QPointF());
+        QCoreApplication::sendEvent(content, &smart_fit);
+        QVERIFY(content->zoomFactor() < 4.0);
+
+        QNativeGestureEvent smart_restore(
+            Qt::SmartZoomNativeGesture, device, 2, pt, pt, content->mapToGlobal(pt), 0.0, QPointF());
+        QCoreApplication::sendEvent(content, &smart_restore);
+        QCOMPARE(content->zoomFactor(), 4.0);
+
+        // Non-integer zoom snaps to crisp zoom when native gesture ends.
+        QNativeGestureEvent begin_ev(
+            Qt::BeginNativeGesture, device, 2, pt, pt, content->mapToGlobal(pt), 0.0, QPointF());
+        QNativeGestureEvent zoom_ev(
+            Qt::ZoomNativeGesture, device, 2, pt, pt, content->mapToGlobal(pt), 0.07, QPointF());
+        QNativeGestureEvent end_ev(
+            Qt::EndNativeGesture, device, 2, pt, pt, content->mapToGlobal(pt), 0.0, QPointF());
+        QCoreApplication::sendEvent(content, &begin_ev);
+        QCoreApplication::sendEvent(content, &zoom_ev);
+        QVERIFY(std::abs(content->zoomFactor() - std::round(content->zoomFactor())) > 1e-3);
+        QCoreApplication::sendEvent(content, &end_ev);
+        const qreal snapped = content->zoomFactor();
+        QVERIFY(std::abs(snapped - std::round(snapped)) < 1e-6);
+    }
+
+    // 3. [#15c] ServerConnectDialog: IPv4 validation, OK button gating, and Preferences persistence.
+    {
+        const QString saved_ip = Preferences::getInstance().getServerIPAddress();
+        const auto restore_ip = qScopeGuard([saved_ip]() {
+            Preferences::getInstance().setServerIPAddress(saved_ip);
+        });
+        Preferences::getInstance().setServerIPAddress(QStringLiteral("10.0.0.64"));
+
+        ServerConnectDialog dialog;
+        auto* const line_edit = dialog.findChild<QLineEdit*>();
+        auto* const button_box = dialog.findChild<QDialogButtonBox*>();
+        QVERIFY(line_edit != nullptr);
+        QVERIFY(button_box != nullptr);
+        QPushButton* const ok_btn = button_box->button(QDialogButtonBox::Ok);
+        QVERIFY(ok_btn != nullptr);
+
+        QCOMPARE(dialog.getIPAddress(), QStringLiteral("10.0.0.64"));
+        QVERIFY(ok_btn->isEnabled());
+
+        // Invalid IPv4 disables OK and prevents accept() from overwriting Preferences.
+        line_edit->setText(QStringLiteral("999.1.2.3"));
+        QVERIFY(!ok_btn->isEnabled());
+        dialog.accept();
+        QCOMPARE(Preferences::getInstance().getServerIPAddress(), QStringLiteral("10.0.0.64"));
+
+        line_edit->setText(QStringLiteral("192.168.1."));
+        QVERIFY(!ok_btn->isEnabled());
+        QVERIFY(!line_edit->hasAcceptableInput());
+
+        // Valid IPv4 enables OK and persists on accept().
+        line_edit->setText(QStringLiteral("192.168.64.128"));
+        QVERIFY(ok_btn->isEnabled());
+        dialog.accept();
+        QCOMPARE(Preferences::getInstance().getServerIPAddress(), QStringLiteral("192.168.64.128"));
+    }
+
+    // 4. [#15d] VChar64Application: queues QFileOpenEvent before fileOpenRequest is connected,
+    //    then emits immediately once a receiver connects.
+    {
+        auto* const app = qobject_cast<VChar64Application*>(qApp);
+        QVERIFY(app != nullptr);
+        // Drain any stale queued files before testing.
+        static_cast<void>(app->takePendingOpenFiles());
+
+        QFileOpenEvent queued_event(QStringLiteral("/tmp/early_open.vchar64proj"));
+        QCoreApplication::sendEvent(app, &queued_event);
+        const QStringList drained = app->takePendingOpenFiles();
+        QCOMPARE(drained, (QStringList { QStringLiteral("/tmp/early_open.vchar64proj") }));
+        QVERIFY(app->takePendingOpenFiles().isEmpty());
+
+        QSignalSpy open_spy(app, &VChar64Application::fileOpenRequest);
+        QFileOpenEvent live_event(QStringLiteral("/tmp/live_open.ctm"));
+        QCoreApplication::sendEvent(app, &live_event);
+        QCOMPARE(open_spy.count(), 1);
+        QCOMPARE(open_spy.at(0).at(0).toString(), QStringLiteral("/tmp/live_open.ctm"));
+        QVERIFY(app->takePendingOpenFiles().isEmpty());
+    }
+
+    // 5. [#16] CharsetWidget retains its glyph cache on tile selection in
+    //    FOREGROUND_COLOR_PER_TILE mode and updates only the edited tile on tileColorUpdated().
+    {
+        State state;
+        state.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
+        state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
+        QVERIFY(state.setTilePropertiesDirect(
+            State::TileProperties { QSize(2, 2), 1, State::TILE_LAYOUT_FORMULA, 0 }));
+        state.setTileColorDirect(0, 1U);
+        state.setTileColorDirect(1, 5U);
+
+        CharsetWidget charset_widget;
+        charset_widget.resize(400, 300);
+        charset_widget.setActiveState(&state);
+        QPixmap initial_grab = charset_widget.grab();
+        QVERIFY(!initial_grab.isNull());
+        QVERIFY(charset_widget.imageCache().lastSyncRebuilt());
+
+        // Tile selection refreshes the Color Dock via colorPropertiesUpdated(PEN_FOREGROUND):
+        // CharsetWidget must NOT rebuild its glyph sheet.
+        charset_widget.onColorPropertiesUpdated(State::PEN_FOREGROUND);
+        static_cast<void>(charset_widget.grab());
+        QVERIFY(!charset_widget.imageCache().lastSyncRebuilt());
+        QCOMPARE(charset_widget.imageCache().lastSyncedCharCount(), 0);
+
+        // Editing Tile 1's color emits tileColorUpdated(1): only Tile 1's 4 sub-chars re-rasterize.
+        state.setTileColorDirect(1, 7U);
+        charset_widget.onTileColorUpdated(1);
+        static_cast<void>(charset_widget.grab());
+        QVERIFY(!charset_widget.imageCache().lastSyncRebuilt());
+        QCOMPARE(charset_widget.imageCache().lastSyncedCharCount(), 4);
+    }
+
+    // 6. [#17] ViceInspectorPanel skips Map thumbnails in Bitmap mode and refreshes
+    //    hidden stages lazily when switching stages.
+    {
+        const QString rambo_path = QStringLiteral(SOURCE_DIR "/tests/rambo-hiscores.vsf");
+        QVERIFY2(QFileInfo::exists(rambo_path), qPrintable(rambo_path));
+        const auto snapshot_result = vchar64::vice::ViceSnapshot::loadFromFile(rambo_path);
+        QVERIFY2(snapshot_result.isOk(), qPrintable(snapshot_result.errorMessage()));
+        const std::shared_ptr<const vchar64::vice::ViceSnapshot> snapshot = snapshot_result.value();
+
+        vchar64::vice::ViceAnalysisResult analysis;
+        analysis.activeVic.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_HIRES);
+        vchar64::vice::CharsetDiscovery cs_disc;
+        cs_disc.address = 0x1000U;
+        analysis.charsets.push_back(cs_disc);
+        vchar64::vice::TilesetDiscovery ts_disc;
+        ts_disc.address = 0x2000U;
+        ts_disc.tileSize = QSize(2, 2);
+        ts_disc.tileCount = 4;
+        analysis.tilesets.push_back(ts_disc);
+        vchar64::vice::MapDiscovery map_disc;
+        map_disc.address = 0x0400U;
+        map_disc.width = 16;
+        map_disc.height = 16;
+        analysis.mapDiscoveries.push_back(map_disc);
+        vchar64::vice::BitmapDiscovery bmp_disc;
+        bmp_disc.address = 0x2000U;
+        bmp_disc.screenRamAddress = 0x0400U;
+        analysis.bitmaps.push_back(bmp_disc);
+
+        State bitmap_state;
+        bitmap_state.setCharacterModeDirect(State::CHARACTER_MODE_BITMAP_HIRES);
+
+        ViceInspectorPanel inspector;
+        inspector.setAnalysisResult(analysis);
+        QVERIFY(inspector.isThumbnailStageDirty(ViceViewportToolbar::StageKind::kCharset));
+        QVERIFY(inspector.isThumbnailStageDirty(ViceViewportToolbar::StageKind::kTileset));
+        QVERIFY(inspector.isThumbnailStageDirty(ViceViewportToolbar::StageKind::kMap));
+        QVERIFY(inspector.isThumbnailStageDirty(ViceViewportToolbar::StageKind::kBitmap));
+
+        // Full refresh in Bitmap mode MUST skip the Map thumbnail block.
+        inspector.refreshThumbnails(&bitmap_state, snapshot.get(), 0);
+        QCOMPARE(inspector.stageThumbnailRefreshCount(ViceViewportToolbar::StageKind::kCharset), 1);
+        QCOMPARE(inspector.stageThumbnailRefreshCount(ViceViewportToolbar::StageKind::kTileset), 1);
+        QCOMPARE(inspector.stageThumbnailRefreshCount(ViceViewportToolbar::StageKind::kMap), 0);
+        QCOMPARE(inspector.stageThumbnailRefreshCount(ViceViewportToolbar::StageKind::kBitmap), 1);
+
+        // Stage-scoped refresh marks hidden stages dirty and refreshes only the requested stage.
+        State text_state;
+        text_state.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
+        inspector.markAllThumbnailStagesDirty();
+        inspector.refreshStageThumbnails(ViceViewportToolbar::StageKind::kCharset, &text_state, snapshot.get(), 0);
+        QCOMPARE(inspector.stageThumbnailRefreshCount(ViceViewportToolbar::StageKind::kCharset), 2);
+        QCOMPARE(inspector.stageThumbnailRefreshCount(ViceViewportToolbar::StageKind::kMap), 0);
+        QVERIFY(!inspector.isThumbnailStageDirty(ViceViewportToolbar::StageKind::kCharset));
+        QVERIFY(inspector.isThumbnailStageDirty(ViceViewportToolbar::StageKind::kMap));
+
+        // Lazily refreshing Map stage renders Map thumbnails in text mode and clears Map's dirty bit.
+        inspector.refreshStageThumbnails(ViceViewportToolbar::StageKind::kMap, &text_state, snapshot.get(), 0);
+        QCOMPARE(inspector.stageThumbnailRefreshCount(ViceViewportToolbar::StageKind::kMap), 1);
+        QVERIFY(!inspector.isThumbnailStageDirty(ViceViewportToolbar::StageKind::kMap));
+        QVERIFY(inspector.isThumbnailStageDirty(ViceViewportToolbar::StageKind::kTileset));
+    }
+}
+
+int main(int argc, char** argv)
+{
+    VChar64Application app(argc, argv);
+    app.setAttribute(Qt::AA_Use96Dpi, true);
+    TestGuiWorkflows tc;
+    QTEST_SET_MAIN_SOURCE_PATH
+    return QTest::qExec(&tc, argc, argv);
+}
 #include "tst_gui_workflows.moc"

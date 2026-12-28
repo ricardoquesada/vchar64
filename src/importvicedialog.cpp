@@ -1529,6 +1529,12 @@ void ImportVICEDialog::setActiveStage(ViceViewportToolbar::StageKind stage, bool
                 config.mapRamAddress = -1;
                 config.mapSize = LiveScreenMapDimensions(config);
                 ClearExtractedTileOverrides(config);
+                if (!_allowUnaligned) {
+                    config.charsetOrBitmapAddress = static_cast<uint16_t>(
+                        AlignAddressDown(static_cast<int>(config.charsetOrBitmapAddress), 0x2000, kMaxBitmapOffset));
+                    config.screenRamAddress = static_cast<uint16_t>(
+                        AlignAddressDown(static_cast<int>(config.screenRamAddress), 1024, kMaxScreenRamOffset));
+                }
                 config.characterMode = static_cast<uint8_t>(
                     _inspectorPanel->isBitmapMulticolorChecked()
                         ? State::CHARACTER_MODE_BITMAP_MULTICOLOR
@@ -1565,6 +1571,18 @@ void ImportVICEDialog::setActiveStage(ViceViewportToolbar::StageKind stage, bool
     }
 
     refreshMemoryMapBarPins();
+
+    if (_validVICEFile && _session.snapshot() && !_dragInProgress
+        && _inspectorPanel->isThumbnailStageDirty(stage)) {
+        const vchar64::vice::ViceRipConfig& config = _session.config();
+        _inspectorPanel->refreshStageThumbnails(
+            stage,
+            _session.previewState(),
+            _session.snapshot().get(),
+            config.ramBank,
+            config.mapLayout,
+            config.map16BitLE);
+    }
 }
 
 ViceViewportCanvas* ImportVICEDialog::primaryCanvasForCurrentStage() const noexcept
@@ -1616,6 +1634,7 @@ void ImportVICEDialog::onDragCoalesceTimeout()
 
 void ImportVICEDialog::requestInspectorThumbnailRefresh()
 {
+    _inspectorPanel->markAllThumbnailStagesDirty();
     _thumbnailsDirty = true;
     if (!_dragInProgress) {
         flushDeferredThumbnails();
@@ -1629,7 +1648,8 @@ void ImportVICEDialog::flushDeferredThumbnails()
         return;
     }
     const vchar64::vice::ViceRipConfig& config = _session.config();
-    _inspectorPanel->refreshThumbnails(
+    _inspectorPanel->refreshStageThumbnails(
+        _activeStage,
         _session.previewState(),
         _session.snapshot().get(),
         config.ramBank,
@@ -2126,11 +2146,6 @@ void ImportVICEDialog::cancelAllAnalysis()
 {
     _scanCoordinator.cancelAll();
     _pendingPassBMapScanAfterPassA = false;
-}
-
-void ImportVICEDialog::cancelPassBTilesetAnalysis()
-{
-    _scanCoordinator.cancelPassBTileset();
 }
 
 void ImportVICEDialog::cancelPassBMapAnalysis()

@@ -18,6 +18,7 @@ limitations under the License.
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -66,6 +67,7 @@ limitations under the License.
 
 #include "core/documentimagerenderer.h"
 #include "core/entitylayer.h"
+#include "palette.h"
 #include "state.h"
 
 namespace {
@@ -78,6 +80,66 @@ constexpr int kZoneIconWidthPx = 24;
 constexpr int kZoneIconHeightPx = 16;
 constexpr int kBadgePreviewSizePx = 42;
 constexpr int kMapPreviewMinHeightPx = 152;
+constexpr int kMaxMapPreviewWidthPx = 512;
+constexpr int kMaxMapPreviewHeightPx = 320;
+
+// Builds a bounded map preview image (at most `512 x 320` pixels, preserving
+// map aspect ratio or exact `mapWidth x mapHeight` when smaller) by sampling
+// tile center pixels directly so arbitrarily large maps (up to `4096 x 4096`)
+// never exceed image memory caps or stall dialog drags.
+[[nodiscard]] QImage BuildBoundedMapPreview(const State& state)
+{
+    const QSize map_size = state.getMapSize();
+    const int map_width = std::max(1, map_size.width());
+    const int map_height = std::max(1, map_size.height());
+
+    int preview_width = map_width;
+    int preview_height = map_height;
+    if (preview_width > kMaxMapPreviewWidthPx || preview_height > kMaxMapPreviewHeightPx) {
+        const double scale = std::min(
+            static_cast<double>(kMaxMapPreviewWidthPx) / static_cast<double>(map_width),
+            static_cast<double>(kMaxMapPreviewHeightPx) / static_cast<double>(map_height));
+        preview_width = std::clamp(
+            static_cast<int>(std::lround(static_cast<double>(map_width) * scale)),
+            1,
+            kMaxMapPreviewWidthPx);
+        preview_height = std::clamp(
+            static_cast<int>(std::lround(static_cast<double>(map_height) * scale)),
+            1,
+            kMaxMapPreviewHeightPx);
+    }
+
+    QImage preview(preview_width, preview_height, QImage::Format_ARGB32);
+    if (preview.isNull()) {
+        return QImage();
+    }
+
+    const bool use_per_char_colors = (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR);
+    const QRgb background_rgb = Palette::getColor(state.getGlobalColorForPen(State::PEN_BACKGROUND)).rgb();
+
+    for (int preview_y = 0; preview_y < preview_height; ++preview_y) {
+        const int cell_y = std::clamp(
+            static_cast<int>((static_cast<int64_t>(preview_y) * map_height) / preview_height),
+            0,
+            map_height - 1);
+        QRgb* const scanline = static_cast<QRgb*>(static_cast<void*>(preview.scanLine(preview_y)));
+        for (int preview_x = 0; preview_x < preview_width; ++preview_x) {
+            const int cell_x = std::clamp(
+                static_cast<int>((static_cast<int64_t>(preview_x) * map_width) / preview_width),
+                0,
+                map_width - 1);
+            const QPoint cell(cell_x, cell_y);
+            const int tile_index = state.getTileIndexFromMap(cell);
+            scanline[preview_x] = DocumentImageRenderer::sampleTileCenterPixel(
+                state,
+                tile_index,
+                cell,
+                use_per_char_colors,
+                background_rgb);
+        }
+    }
+    return preview;
+}
 constexpr int kMapPreviewPaddingPx = 6;
 
 // Filter combo user-data sentinel indicating all entity types are visible.
@@ -1015,7 +1077,7 @@ EntityEditorDialog::EntityEditorDialog(State* state, QWidget* parent)
     , _roomGrid(state != nullptr ? state->roomGrid() : State::RoomGridConfig { })
 {
     if (state != nullptr) {
-        _mapSnapshot = DocumentImageRenderer::renderMap(*state, false);
+        _mapSnapshot = BuildBoundedMapPreview(*state);
     }
 
     setWindowTitle(tr("Entity & Trigger Zone Editor"));

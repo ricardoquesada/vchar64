@@ -88,7 +88,6 @@ public slots:
     void onColorPropertiesUpdated(int pen);
     void onCharColorUpdated(int charIndex);
     void onCharsetUpdated();
-    void onFileLoaded();
 
 protected:
     // Returns the magnified tile size in C64 pixels: `(8 * width) x (8 * height)`.

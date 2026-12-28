@@ -112,12 +112,6 @@ void ViceViewportToolbar::setCrtPreviewEnabled(bool enabled)
     _crtBtn->setChecked(enabled);
 }
 
-void ViceViewportToolbar::setSplitMapEnabled(bool enabled)
-{
-    const QSignalBlocker blocker(_splitMapBtn);
-    _splitMapBtn->setChecked(enabled);
-}
-
 void ViceViewportToolbar::setCropModeEnabled(bool enabled)
 {
     const QSignalBlocker blocker(_cropToggleBtn);

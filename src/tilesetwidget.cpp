@@ -508,12 +508,6 @@ void TilesetWidget::onCharsetUpdated()
     update();
 }
 
-void TilesetWidget::onFileLoaded()
-{
-    _atlasCache.markAllDirty();
-    onTilePropertiesUpdated();
-}
-
 bool TilesetWidget::eventFilter(QObject* watched, QEvent* event)
 {
     if (watched == _watchedViewport && event->type() == QEvent::Resize) {

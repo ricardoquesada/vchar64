@@ -190,10 +190,12 @@ void CharsetWidget::onMulticolorModeToggled(bool state)
 void CharsetWidget::onColorPropertiesUpdated(int pen)
 {
     const State* const state = _activeState.data();
-    // In `One Per Char (Def)` mode, per-char pen edits already emit `charColorUpdated()`
-    // for targeted `markCharDirty()` invalidation; skip full sheet thrashing.
+    // In `One Per Tile` and `One Per Char (Def)` modes, actual color edits emit
+    // targeted `tileColorUpdated()` / `charColorUpdated()` signals; skip full
+    // sheet thrashing when tile/char selection refreshes the Color Dock.
     if (state != nullptr
-        && state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF
+        && (state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_TILE
+            || state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF)
         && (pen == State::PEN_FOREGROUND
             || (state->isBitmapMode()
                 && (pen == State::PEN_MULTICOLOR1 || pen == State::PEN_MULTICOLOR2)))) {
@@ -201,6 +203,16 @@ void CharsetWidget::onColorPropertiesUpdated(int pen)
         return;
     }
     invalidateCharsetImage();
+}
+
+void CharsetWidget::onTileColorUpdated(int tile_index)
+{
+    if (tile_index < 0 || _activeState == nullptr) {
+        invalidateCharsetImage();
+        return;
+    }
+    _imageCache.markTileDirty(*_activeState, tile_index);
+    update();
 }
 
 void CharsetWidget::onCharColorUpdated(int char_index)

@@ -238,6 +238,62 @@ QToolButton* CreateZoomButton(QWidget* parent, ViewWidget* view, QToolBar* toolb
     return button;
 }
 
+// Holds the progressive-disclosure bank selector bar widgets created for the
+// Charset and Tileset docks.
+struct BankSelectorBarWidgets {
+    QWidget* container = nullptr;
+    QLabel* label = nullptr;
+    QComboBox* combo = nullptr;
+    QToolButton* add_button = nullptr;
+    QToolButton* manage_button = nullptr;
+};
+
+// Builds a hidden-by-default Charset/Tileset bank selector bar (`Bank: [combo] [+] [...]`).
+[[nodiscard]] BankSelectorBarWidgets CreateBankSelectorBar(
+    QWidget* parent,
+    const QString& bar_object_name,
+    const QString& label_object_name,
+    const QString& combo_object_name,
+    const QString& add_object_name,
+    const QString& manage_object_name)
+{
+    BankSelectorBarWidgets widgets;
+    widgets.container = new QWidget(parent);
+    widgets.container->setObjectName(bar_object_name);
+    auto* const layout = new QHBoxLayout(widgets.container);
+    layout->setContentsMargins(4, 2, 4, 2);
+    layout->setSpacing(4);
+
+    widgets.label = new QLabel(MainWindow::tr("Bank:"), widgets.container);
+    widgets.label->setObjectName(label_object_name);
+
+    widgets.combo = new QComboBox(widgets.container);
+    widgets.combo->setObjectName(combo_object_name);
+    widgets.combo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    widgets.combo->setFocusPolicy(Qt::NoFocus);
+    widgets.combo->setToolTip(
+        MainWindow::tr("Assign a Charset/Tileset bank to the active Room (or Map). Undoable with Ctrl+Z."));
+
+    widgets.add_button = new QToolButton(widgets.container);
+    widgets.add_button->setObjectName(add_object_name);
+    widgets.add_button->setText(QStringLiteral("+"));
+    widgets.add_button->setAutoRaise(true);
+    widgets.add_button->setToolTip(MainWindow::tr("Duplicate current bank for this Room/Map"));
+
+    widgets.manage_button = new QToolButton(widgets.container);
+    widgets.manage_button->setObjectName(manage_object_name);
+    widgets.manage_button->setText(QStringLiteral("..."));
+    widgets.manage_button->setAutoRaise(true);
+    widgets.manage_button->setToolTip(MainWindow::tr("Manage Charset / Tileset Banks..."));
+
+    layout->addWidget(widgets.label);
+    layout->addWidget(widgets.combo, 1);
+    layout->addWidget(widgets.add_button);
+    layout->addWidget(widgets.manage_button);
+    widgets.container->setVisible(false);
+    return widgets;
+}
+
 // Updates both the tooltip and status-bar tip on `action` to `tip`.
 void SetActionTips(QAction* action, const QString& tip)
 {
@@ -1770,14 +1826,14 @@ void MainWindow::createActions()
     });
     _ui->menuView->insertAction(_ui->actionReset_Layout, _actionToggleMapMinimap);
 
-    _actionToggleEntitiesOverlay = new QAction(tr("Show Entities && Trigger Zones"), this);
-    _actionToggleEntitiesOverlay->setCheckable(true);
-    _actionToggleEntitiesOverlay->setChecked(true);
-    _actionToggleEntitiesOverlay->setToolTip(tr("Display grid-aligned 8-bit entities and trigger zones on the map"));
-    connect(_actionToggleEntitiesOverlay, &QAction::toggled, this, [this](bool checked) {
+    auto* const action_toggle_entities_overlay = new QAction(tr("Show Entities && Trigger Zones"), this);
+    action_toggle_entities_overlay->setCheckable(true);
+    action_toggle_entities_overlay->setChecked(true);
+    action_toggle_entities_overlay->setToolTip(tr("Display grid-aligned 8-bit entities and trigger zones on the map"));
+    connect(action_toggle_entities_overlay, &QAction::toggled, this, [this](bool checked) {
         _ui->mapWidget->enableDisplayEntities(checked);
     });
-    _ui->menuView->insertAction(_ui->actionReset_Layout, _actionToggleEntitiesOverlay);
+    _ui->menuView->insertAction(_ui->actionReset_Layout, action_toggle_entities_overlay);
 
     _actionToggleCrtPreview = new QAction(tr("CRT / PAL Preview"), this);
     _actionToggleCrtPreview->setCheckable(true);
@@ -1989,77 +2045,77 @@ void MainWindow::createActions()
     _ui->menuView->insertAction(_ui->actionReset_Layout, _actionMaterialVision);
 
     _ui->menuMap->addSeparator();
-    _actionMapFlipH = _ui->menuMap->addAction(tr("Flip Horizontally"));
-    connect(_actionMapFlipH, &QAction::triggered, this, [this]() {
+    auto* const action_map_flip_h = _ui->menuMap->addAction(tr("Flip Horizontally"));
+    connect(action_map_flip_h, &QAction::triggered, this, [this]() {
         if (State* const state = getState()) {
             const QRect selection = _ui->mapWidget->selectedCellRect();
             const QRect region = (selection.width() > 1 || selection.height() > 1) ? selection : QRect();
             state->mapFlipHorizontally(region);
         }
     });
-    _actionMapFlipV = _ui->menuMap->addAction(tr("Flip Vertically"));
-    connect(_actionMapFlipV, &QAction::triggered, this, [this]() {
+    auto* const action_map_flip_v = _ui->menuMap->addAction(tr("Flip Vertically"));
+    connect(action_map_flip_v, &QAction::triggered, this, [this]() {
         if (State* const state = getState()) {
             const QRect selection = _ui->mapWidget->selectedCellRect();
             const QRect region = (selection.width() > 1 || selection.height() > 1) ? selection : QRect();
             state->mapFlipVertically(region);
         }
     });
-    _actionMapScrollLeft = _ui->menuMap->addAction(tr("Scroll Left"));
-    connect(_actionMapScrollLeft, &QAction::triggered, this, [this]() {
+    auto* const action_map_scroll_left = _ui->menuMap->addAction(tr("Scroll Left"));
+    connect(action_map_scroll_left, &QAction::triggered, this, [this]() {
         if (State* const state = getState()) {
             const QRect selection = _ui->mapWidget->selectedCellRect();
             const QRect region = (selection.width() > 1 || selection.height() > 1) ? selection : QRect();
             state->mapScroll(region, -1, 0);
         }
     });
-    _actionMapScrollRight = _ui->menuMap->addAction(tr("Scroll Right"));
-    connect(_actionMapScrollRight, &QAction::triggered, this, [this]() {
+    auto* const action_map_scroll_right = _ui->menuMap->addAction(tr("Scroll Right"));
+    connect(action_map_scroll_right, &QAction::triggered, this, [this]() {
         if (State* const state = getState()) {
             const QRect selection = _ui->mapWidget->selectedCellRect();
             const QRect region = (selection.width() > 1 || selection.height() > 1) ? selection : QRect();
             state->mapScroll(region, +1, 0);
         }
     });
-    _actionMapScrollUp = _ui->menuMap->addAction(tr("Scroll Up"));
-    connect(_actionMapScrollUp, &QAction::triggered, this, [this]() {
+    auto* const action_map_scroll_up = _ui->menuMap->addAction(tr("Scroll Up"));
+    connect(action_map_scroll_up, &QAction::triggered, this, [this]() {
         if (State* const state = getState()) {
             const QRect selection = _ui->mapWidget->selectedCellRect();
             const QRect region = (selection.width() > 1 || selection.height() > 1) ? selection : QRect();
             state->mapScroll(region, 0, -1);
         }
     });
-    _actionMapScrollDown = _ui->menuMap->addAction(tr("Scroll Down"));
-    connect(_actionMapScrollDown, &QAction::triggered, this, [this]() {
+    auto* const action_map_scroll_down = _ui->menuMap->addAction(tr("Scroll Down"));
+    connect(action_map_scroll_down, &QAction::triggered, this, [this]() {
         if (State* const state = getState()) {
             const QRect selection = _ui->mapWidget->selectedCellRect();
             const QRect region = (selection.width() > 1 || selection.height() > 1) ? selection : QRect();
             state->mapScroll(region, 0, +1);
         }
     });
-    _actionMapCrop = _ui->menuMap->addAction(tr("Crop to Selection"));
-    connect(_actionMapCrop, &QAction::triggered, this, [this]() {
+    auto* const action_map_crop = _ui->menuMap->addAction(tr("Crop to Selection"));
+    connect(action_map_crop, &QAction::triggered, this, [this]() {
         if (State* const state = getState()) {
             state->mapCrop(_ui->mapWidget->selectedCellRect());
         }
     });
 
     _ui->menuMap->addSeparator();
-    _actionSelectSameTile = _ui->menuMap->addAction(tr("Select Same Tile"));
-    connect(_actionSelectSameTile, &QAction::triggered, this, &MainWindow::selectSameTileInMap);
-    _actionFindTileInMap = _ui->menuMap->addAction(tr("Find Current Tile in Map"));
-    connect(_actionFindTileInMap, &QAction::triggered, this, &MainWindow::findCurrentTileInMap);
-    _actionFindCharUsage = _ui->menuMap->addAction(tr("Find Current Char in Tileset && Map"));
-    connect(_actionFindCharUsage, &QAction::triggered, this, &MainWindow::findCurrentCharUsage);
+    auto* const action_select_same_tile = _ui->menuMap->addAction(tr("Select Same Tile"));
+    connect(action_select_same_tile, &QAction::triggered, this, &MainWindow::selectSameTileInMap);
+    auto* const action_find_tile_in_map = _ui->menuMap->addAction(tr("Find Current Tile in Map"));
+    connect(action_find_tile_in_map, &QAction::triggered, this, &MainWindow::findCurrentTileInMap);
+    auto* const action_find_char_usage = _ui->menuMap->addAction(tr("Find Current Char in Tileset && Map"));
+    connect(action_find_char_usage, &QAction::triggered, this, &MainWindow::findCurrentCharUsage);
     _ui->menuMap->addSeparator();
-    _actionEditMaterials = _ui->menuMap->addAction(tr("Edit Materials..."));
-    connect(_actionEditMaterials, &QAction::triggered, this, &MainWindow::runMaterialPaletteDialog);
+    auto* const action_edit_materials = _ui->menuMap->addAction(tr("Edit Materials..."));
+    connect(action_edit_materials, &QAction::triggered, this, &MainWindow::runMaterialPaletteDialog);
     _actionEditTerrainSets = _ui->menuMap->addAction(tr("Edit Terrain Sets..."));
     _actionEditTerrainSets->setIconVisibleInMenu(false);
     _actionEditTerrainSets->setToolTip(tr("Edit Terrain Sets (Autotiling)..."));
     connect(_actionEditTerrainSets, &QAction::triggered, this, &MainWindow::runTerrainEditorDialog);
-    _actionEditEntities = _ui->menuMap->addAction(tr("Edit Entities && Trigger Zones..."));
-    connect(_actionEditEntities, &QAction::triggered, this, &MainWindow::runEntityEditorDialog);
+    auto* const action_edit_entities = _ui->menuMap->addAction(tr("Edit Entities && Trigger Zones..."));
+    connect(action_edit_entities, &QAction::triggered, this, &MainWindow::runEntityEditorDialog);
 
     // Tile inspector pixel tools and charset slot actions.
     _actionPixelFillMode = new QAction(tr("Flood Fill"), this);
@@ -2100,17 +2156,17 @@ void MainWindow::createActions()
             state->tileReflectVertically(state->getTileIndex());
         }
     });
-    _actionSwapPens = _ui->menuTile->addAction(tr("Swap Pens..."));
-    connect(_actionSwapPens, &QAction::triggered, this, &MainWindow::runSwapPensDialog);
+    auto* const action_swap_pens = _ui->menuTile->addAction(tr("Swap Pens..."));
+    connect(action_swap_pens, &QAction::triggered, this, &MainWindow::runSwapPensDialog);
     _ui->menuTile->addSeparator();
-    _actionInsertCharSlot = _ui->menuTile->addAction(tr("Insert Char Slot"));
-    connect(_actionInsertCharSlot, &QAction::triggered, this, [this]() {
+    auto* const action_insert_char_slot = _ui->menuTile->addAction(tr("Insert Char Slot"));
+    connect(action_insert_char_slot, &QAction::triggered, this, [this]() {
         if (State* const state = getState()) {
             state->charInsertAt(state->getCharIndex());
         }
     });
-    _actionDeleteCharSlot = _ui->menuTile->addAction(tr("Delete Char Slot"));
-    connect(_actionDeleteCharSlot, &QAction::triggered, this, [this]() {
+    auto* const action_delete_char_slot = _ui->menuTile->addAction(tr("Delete Char Slot"));
+    connect(action_delete_char_slot, &QAction::triggered, this, [this]() {
         if (State* const state = getState()) {
             state->charDeleteAt(state->getCharIndex());
         }
@@ -2145,8 +2201,8 @@ void MainWindow::createActions()
         _ui->paletteWidget->setLuminanceOrder(checked);
         Preferences::getInstance().setPaletteLuminanceOrder(checked);
     });
-    _actionLoadVplPalette = _ui->menuPalette->addAction(tr("Load Custom VICE Palette (.vpl)..."));
-    connect(_actionLoadVplPalette, &QAction::triggered, this, &MainWindow::runLoadVplPaletteDialog);
+    auto* const action_load_vpl_palette = _ui->menuPalette->addAction(tr("Load Custom VICE Palette (.vpl)..."));
+    connect(action_load_vpl_palette, &QAction::triggered, this, &MainWindow::runLoadVplPaletteDialog);
 
     // Tools -> External Build / Run Commands (F5).
     _ui->menuTools->addSeparator();
@@ -2155,34 +2211,34 @@ void MainWindow::createActions()
     _actionRunExternalCommand->setToolTip(
         tr("Save/export and execute configured external assembler or emulator command (F5)"));
     connect(_actionRunExternalCommand, &QAction::triggered, this, &MainWindow::runExternalCommand);
-    _actionConfigureExternalCommand = _ui->menuTools->addAction(tr("External Command Settings..."));
-    _actionConfigureExternalCommand->setObjectName(QStringLiteral("actionExternalCommandSettings"));
+    auto* const action_configure_external_command = _ui->menuTools->addAction(tr("External Command Settings..."));
+    action_configure_external_command->setObjectName(QStringLiteral("actionExternalCommandSettings"));
     // Keep this action in Tools on macOS; Qt's TextHeuristicRole otherwise
     // treats "Settings"/"Configure" as PreferencesRole and hijacks Cmd+,.
-    _actionConfigureExternalCommand->setMenuRole(QAction::NoRole);
+    action_configure_external_command->setMenuRole(QAction::NoRole);
     connect(
-        _actionConfigureExternalCommand,
+        action_configure_external_command,
         &QAction::triggered,
         this,
         &MainWindow::runConfigureExternalCommandDialog);
 
     // Tier 3: Tile/Charset Animations, Hardware Profiles, and Key Maps.
     _ui->menuMap->addSeparator();
-    _actionEditAnimations = _ui->menuMap->addAction(tr("Edit Animations..."));
-    connect(_actionEditAnimations, &QAction::triggered, this, &MainWindow::runAnimationEditorDialog);
+    auto* const action_edit_animations = _ui->menuMap->addAction(tr("Edit Animations..."));
+    connect(action_edit_animations, &QAction::triggered, this, &MainWindow::runAnimationEditorDialog);
     _actionPlayAnimations = _ui->menuMap->addAction(tr("Play Animations"));
     _actionPlayAnimations->setCheckable(true);
     _actionPlayAnimations->setToolTip(tr("Play/pause tile frame-sequence and charset pixel-cycling animations (P)"));
     connect(_actionPlayAnimations, &QAction::toggled, this, [this](bool playing) {
         _ui->mapWidget->setAnimationPlaying(playing);
     });
-    _actionKeyMapEditor = _ui->menuMap->addAction(tr("Text Mode Key Map..."));
-    connect(_actionKeyMapEditor, &QAction::triggered, this, &MainWindow::runKeyMapEditorDialog);
+    auto* const action_key_map_editor = _ui->menuMap->addAction(tr("Text Mode Key Map..."));
+    connect(action_key_map_editor, &QAction::triggered, this, &MainWindow::runKeyMapEditorDialog);
 
     _ui->menuTools->addSeparator();
-    _actionHardwareProfile = _ui->menuTools->addAction(tr("Target Hardware Profile..."));
-    _actionHardwareProfile->setToolTip(tr("Select target 8-bit hardware profile (C64, Atari 8-bit, TED, VDC, ZX Spectrum)"));
-    connect(_actionHardwareProfile, &QAction::triggered, this, &MainWindow::runHardwareProfileDialog);
+    auto* const action_hardware_profile = _ui->menuTools->addAction(tr("Target Hardware Profile..."));
+    action_hardware_profile->setToolTip(tr("Select target 8-bit hardware profile (C64, Atari 8-bit, TED, VDC, ZX Spectrum)"));
+    connect(action_hardware_profile, &QAction::triggered, this, &MainWindow::runHardwareProfileDialog);
 
     applySymbolicIcons();
 
@@ -2246,12 +2302,6 @@ void MainWindow::wireActiveDocumentRelay()
         connect(relay, &ActiveDocumentRelay::activeStateChanged, color_rect, &ColorRectWidget::setActiveState);
     }
     connect(relay, &ActiveDocumentRelay::activeStateChanged, this, &MainWindow::onActiveStateChanged);
-
-    connect(relay, &ActiveDocumentRelay::fileLoaded, this, &MainWindow::refresh);
-    connect(relay, &ActiveDocumentRelay::fileLoaded, _ui->tilesetWidget, &TilesetWidget::onFileLoaded);
-    connect(relay, &ActiveDocumentRelay::fileLoaded, _ui->tileEditorWidget, &BigCharWidget::onFileLoaded);
-    connect(relay, &ActiveDocumentRelay::fileLoaded, _ui->charsetWidget, &CharsetWidget::onCharsetUpdated);
-    connect(relay, &ActiveDocumentRelay::fileLoaded, _ui->mapWidget, &MapWidget::onFileLoaded);
 
     connect(relay, &ActiveDocumentRelay::tilePropertiesUpdated, this, &MainWindow::onTilePropertiesUpdated);
     connect(
@@ -2475,6 +2525,11 @@ void MainWindow::wireActiveDocumentRelay()
     connect(
         relay,
         &ActiveDocumentRelay::tileColorUpdated,
+        _ui->charsetWidget,
+        &CharsetWidget::onTileColorUpdated);
+    connect(
+        relay,
+        &ActiveDocumentRelay::tileColorUpdated,
         _ui->tilesetWidget,
         &TilesetWidget::onTileColorUpdated);
     connect(
@@ -2632,34 +2687,17 @@ void MainWindow::setupCharsetDock()
     connect(_ui->charsetWidget, &CharsetWidget::zoomChanged, this, &MainWindow::updateZoomStatus);
 
     // Progressive-disclosure Charset Bank bar (hidden when bankCount() <= 1).
-    _charsetBankBar = new QWidget(_ui->dockWidgetContents_charset);
-    _charsetBankBar->setObjectName(QStringLiteral("charsetBankBar"));
-    auto* const charset_bank_layout = new QHBoxLayout(_charsetBankBar);
-    charset_bank_layout->setContentsMargins(4, 2, 4, 2);
-    charset_bank_layout->setSpacing(4);
-    _labelCharsetBank = new QLabel(tr("Bank:"), _charsetBankBar);
-    _labelCharsetBank->setObjectName(QStringLiteral("labelCharsetBank"));
-    _comboBoxCharsetBank = new QComboBox(_charsetBankBar);
-    _comboBoxCharsetBank->setObjectName(QStringLiteral("comboBoxCharsetBank"));
-    _comboBoxCharsetBank->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    _comboBoxCharsetBank->setFocusPolicy(Qt::NoFocus);
-    _comboBoxCharsetBank->setToolTip(
-        tr("Assign a Charset/Tileset bank to the active Room (or Map). Undoable with Ctrl+Z."));
-    _btnAddCharsetBank = new QToolButton(_charsetBankBar);
-    _btnAddCharsetBank->setObjectName(QStringLiteral("btnAddCharsetBank"));
-    _btnAddCharsetBank->setText(QStringLiteral("+"));
-    _btnAddCharsetBank->setAutoRaise(true);
-    _btnAddCharsetBank->setToolTip(tr("Duplicate current bank for this Room/Map"));
-    _btnManageCharsetBanks = new QToolButton(_charsetBankBar);
-    _btnManageCharsetBanks->setObjectName(QStringLiteral("btnManageCharsetBanks"));
-    _btnManageCharsetBanks->setText(QStringLiteral("..."));
-    _btnManageCharsetBanks->setAutoRaise(true);
-    _btnManageCharsetBanks->setToolTip(tr("Manage Charset / Tileset Banks..."));
-    charset_bank_layout->addWidget(_labelCharsetBank);
-    charset_bank_layout->addWidget(_comboBoxCharsetBank, 1);
-    charset_bank_layout->addWidget(_btnAddCharsetBank);
-    charset_bank_layout->addWidget(_btnManageCharsetBanks);
-    _charsetBankBar->setVisible(false);
+    const BankSelectorBarWidgets charset_bank = CreateBankSelectorBar(
+        _ui->dockWidgetContents_charset,
+        QStringLiteral("charsetBankBar"),
+        QStringLiteral("labelCharsetBank"),
+        QStringLiteral("comboBoxCharsetBank"),
+        QStringLiteral("btnAddCharsetBank"),
+        QStringLiteral("btnManageCharsetBanks"));
+    _charsetBankBar = charset_bank.container;
+    _labelCharsetBank = charset_bank.label;
+    _comboBoxCharsetBank = charset_bank.combo;
+    _btnAddCharsetBank = charset_bank.add_button;
     _ui->verticalLayout_charset->addWidget(_charsetBankBar);
 
     connect(
@@ -2673,7 +2711,7 @@ void MainWindow::setupCharsetDock()
             assignBankFromDockSelector(_comboBoxCharsetBank->itemData(combo_index).toInt());
         });
     connect(_btnAddCharsetBank, &QToolButton::clicked, this, &MainWindow::duplicateCurrentBankForContext);
-    connect(_btnManageCharsetBanks, &QToolButton::clicked, this, &MainWindow::runCharsetBanksDialog);
+    connect(charset_bank.manage_button, &QToolButton::clicked, this, &MainWindow::runCharsetBanksDialog);
 }
 
 void MainWindow::setupTilesetDock()
@@ -2733,34 +2771,17 @@ void MainWindow::setupTilesetDock()
     _ui->verticalLayout_tileset->addWidget(metadata_row);
 
     // Progressive-disclosure Tileset Bank bar (hidden when bankCount() <= 1).
-    _tilesetBankBar = new QWidget(_ui->dockWidgetContents_tileset);
-    _tilesetBankBar->setObjectName(QStringLiteral("tilesetBankBar"));
-    auto* const tileset_bank_layout = new QHBoxLayout(_tilesetBankBar);
-    tileset_bank_layout->setContentsMargins(4, 2, 4, 2);
-    tileset_bank_layout->setSpacing(4);
-    _labelTilesetBank = new QLabel(tr("Bank:"), _tilesetBankBar);
-    _labelTilesetBank->setObjectName(QStringLiteral("labelTilesetBank"));
-    _comboBoxTilesetBank = new QComboBox(_tilesetBankBar);
-    _comboBoxTilesetBank->setObjectName(QStringLiteral("comboBoxTilesetBank"));
-    _comboBoxTilesetBank->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    _comboBoxTilesetBank->setFocusPolicy(Qt::NoFocus);
-    _comboBoxTilesetBank->setToolTip(
-        tr("Assign a Charset/Tileset bank to the active Room (or Map). Undoable with Ctrl+Z."));
-    _btnAddTilesetBank = new QToolButton(_tilesetBankBar);
-    _btnAddTilesetBank->setObjectName(QStringLiteral("btnAddTilesetBank"));
-    _btnAddTilesetBank->setText(QStringLiteral("+"));
-    _btnAddTilesetBank->setAutoRaise(true);
-    _btnAddTilesetBank->setToolTip(tr("Duplicate current bank for this Room/Map"));
-    _btnManageTilesetBanks = new QToolButton(_tilesetBankBar);
-    _btnManageTilesetBanks->setObjectName(QStringLiteral("btnManageTilesetBanks"));
-    _btnManageTilesetBanks->setText(QStringLiteral("..."));
-    _btnManageTilesetBanks->setAutoRaise(true);
-    _btnManageTilesetBanks->setToolTip(tr("Manage Charset / Tileset Banks..."));
-    tileset_bank_layout->addWidget(_labelTilesetBank);
-    tileset_bank_layout->addWidget(_comboBoxTilesetBank, 1);
-    tileset_bank_layout->addWidget(_btnAddTilesetBank);
-    tileset_bank_layout->addWidget(_btnManageTilesetBanks);
-    _tilesetBankBar->setVisible(false);
+    const BankSelectorBarWidgets tileset_bank = CreateBankSelectorBar(
+        _ui->dockWidgetContents_tileset,
+        QStringLiteral("tilesetBankBar"),
+        QStringLiteral("labelTilesetBank"),
+        QStringLiteral("comboBoxTilesetBank"),
+        QStringLiteral("btnAddTilesetBank"),
+        QStringLiteral("btnManageTilesetBanks"));
+    _tilesetBankBar = tileset_bank.container;
+    _labelTilesetBank = tileset_bank.label;
+    _comboBoxTilesetBank = tileset_bank.combo;
+    _btnAddTilesetBank = tileset_bank.add_button;
     _ui->verticalLayout_tileset->addWidget(_tilesetBankBar);
 
     connect(
@@ -2774,7 +2795,7 @@ void MainWindow::setupTilesetDock()
             assignBankFromDockSelector(_comboBoxTilesetBank->itemData(combo_index).toInt());
         });
     connect(_btnAddTilesetBank, &QToolButton::clicked, this, &MainWindow::duplicateCurrentBankForContext);
-    connect(_btnManageTilesetBanks, &QToolButton::clicked, this, &MainWindow::runCharsetBanksDialog);
+    connect(tileset_bank.manage_button, &QToolButton::clicked, this, &MainWindow::runCharsetBanksDialog);
 
     connect(_lineEditTileName, &QLineEdit::editingFinished, this, &MainWindow::onTileNameEditingFinished);
     connect(_spinBoxTileTag, &QSpinBox::valueChanged, this, &MainWindow::onTileTagSpinBoxChanged);

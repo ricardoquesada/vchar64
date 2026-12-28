@@ -62,6 +62,9 @@ public:
     // Fits the 32-column sheet width to the scroll-area viewport width.
     void zoomToFit() override;
 
+    // Read-only access to the glyph cache telemetry for headless tests.
+    [[nodiscard]] const CharsetImageCache& imageCache() const noexcept { return _imageCache; }
+
 public slots:
     // Rebinds the dock to `state` (or `nullptr` when all MDI subwindows close).
     void setActiveState(State* state);
@@ -69,6 +72,7 @@ public slots:
     void onCharacterModeChanged(State::CharacterMode mode);
     void onMulticolorModeToggled(bool state);
     void onColorPropertiesUpdated(int pen);
+    void onTileColorUpdated(int tileIndex);
     void onCharColorUpdated(int charIndex);
     void onCharMaterialUpdated(int charIndex);
     void onMaterialPaletteUpdated();

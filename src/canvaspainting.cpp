@@ -58,13 +58,136 @@ namespace {
             if (raw_tile >= 0 && static_cast<size_t>(raw_tile) < bank_lut.size()) {
                 return static_cast<int>(bank_lut[static_cast<size_t>(raw_tile)]);
             }
-        } else if (params.animatedTileLut != nullptr
-            && !params.animatedTileLut->empty()
-            && raw_tile >= 0
-            && static_cast<size_t>(raw_tile) < params.animatedTileLut->size()) {
-            return static_cast<int>((*params.animatedTileLut)[static_cast<size_t>(raw_tile)]);
         }
         return raw_tile;
+    }
+
+    // Blits visible tile cells onto `painter` using `params.atlasCache`, with
+    // scratch-buffer fallback (and consecutive-cell caching) for cells on
+    // non-active banks or rooms with per-room color overrides. Subtracts
+    // `(origin_col, origin_row)` from cell coordinates so CRT offscreen buffers
+    // start at `(0, 0)` while non-CRT painting draws at full content coordinates.
+    void BlitTileGridWithAtlas(
+        QPainter& painter,
+        const TileGridPaintParams& params,
+        QImage* room_scratch,
+        int origin_col,
+        int origin_row,
+        bool allow_micro_thumbnail)
+    {
+        const int tile_pixel_width = params.tileWidth * 8;
+        const int tile_pixel_height = params.tileHeight * 8;
+        const bool has_room_overrides = !params.isTilesetGrid
+            && params.state->roomGrid().enabled
+            && params.state->hasRoomColorOverrides();
+        const bool has_multi_banks = !params.isTilesetGrid && (params.state->bankCount() > 1);
+        const int active_bank = params.state->activeBankIndex();
+        const bool is_bitmap_mode = params.state->isBitmapMode();
+        const bool use_micro = allow_micro_thumbnail && params.useMicroThumbnail;
+        const int room_scratch_w = use_micro ? params.tileWidth : tile_pixel_width;
+        const int room_scratch_h = use_micro ? params.tileHeight : tile_pixel_height;
+
+        // Cache each accessed C64 color sheet for the duration of this paint call so
+        // `atlasImageForColor` runs context validation at most 16 times per repaint.
+        const QImage& base_atlas = params.atlasCache->atlasImage();
+        std::array<const QImage*, 16> color_atlases { };
+        bool has_cached_room_cell = false;
+        int cached_room_tile_index = -1;
+        int cached_room_id = -1;
+        int cached_room_bank = -1;
+        int cached_room_fg = -1;
+        int cached_room_screen = -1;
+
+        for (int row = params.startRow; row < params.endRow; ++row) {
+            const qreal dest_y = static_cast<qreal>((row - origin_row) * tile_pixel_height);
+            for (int col = params.startCol; col < params.endCol; ++col) {
+                const QPoint cell(col, row);
+                const int cell_bank = has_multi_banks
+                    ? params.state->effectiveBankForCell(cell)
+                    : active_bank;
+                const int tile_index = ResolveGridCellTile(params, cell, cell_bank);
+                if (tile_index < 0) {
+                    continue;
+                }
+                const qreal dest_x = static_cast<qreal>((col - origin_col) * tile_pixel_width);
+                const QRectF dest_rect(
+                    dest_x,
+                    dest_y,
+                    static_cast<qreal>(tile_pixel_width),
+                    static_cast<qreal>(tile_pixel_height));
+                const int room_index = has_room_overrides
+                    ? params.state->roomIndexForCell(cell)
+                    : -1;
+                const bool needs_scratch = (cell_bank != active_bank)
+                    || (has_room_overrides && params.state->roomColorOverride(-1, room_index) != nullptr);
+                if (needs_scratch && room_scratch != nullptr) {
+                    if (EnsureCanvasScratchBuffer(*room_scratch, room_scratch_w, room_scratch_h)) {
+                        const int forced_foreground = params.usePerCharColors
+                            ? params.state->getColorFromMap(cell)
+                            : -1;
+                        const int forced_screen = (params.usePerCharColors && is_bitmap_mode)
+                            ? params.state->getScreenColorFromMap(cell)
+                            : -1;
+                        if (!has_cached_room_cell
+                            || tile_index != cached_room_tile_index
+                            || room_index != cached_room_id
+                            || cell_bank != cached_room_bank
+                            || forced_foreground != cached_room_fg
+                            || forced_screen != cached_room_screen) {
+                            if (use_micro) {
+                                DocumentImageRenderer::rasterizeTileMicroThumbnail(
+                                    *params.state,
+                                    *room_scratch,
+                                    tile_index,
+                                    params.tileWidth,
+                                    params.tileHeight,
+                                    forced_foreground,
+                                    forced_screen,
+                                    params.backgroundRgba,
+                                    room_index,
+                                    cell_bank);
+                            } else {
+                                DocumentImageRenderer::drawTileToImage(
+                                    *params.state,
+                                    *room_scratch,
+                                    0,
+                                    0,
+                                    tile_index,
+                                    params.tileWidth,
+                                    params.tileHeight,
+                                    false,
+                                    forced_foreground,
+                                    forced_screen,
+                                    room_index,
+                                    cell_bank);
+                            }
+                            has_cached_room_cell = true;
+                            cached_room_tile_index = tile_index;
+                            cached_room_id = room_index;
+                            cached_room_bank = cell_bank;
+                            cached_room_fg = forced_foreground;
+                            cached_room_screen = forced_screen;
+                        }
+                        painter.drawImage(dest_rect, *room_scratch);
+                    }
+                    continue;
+                }
+                const QImage* atlas = &base_atlas;
+                if (params.usePerCharColors) {
+                    const size_t color_index = static_cast<size_t>(
+                        static_cast<unsigned int>(params.state->getColorFromMap(cell)) & 0x0FU);
+                    if (color_atlases[color_index] == nullptr) {
+                        color_atlases[color_index] = &params.atlasCache->atlasImageForColor(
+                            *params.state,
+                            static_cast<int>(color_index));
+                    }
+                    atlas = color_atlases[color_index];
+                }
+                if (atlas != nullptr && !atlas->isNull()) {
+                    painter.drawImage(dest_rect, *atlas, params.atlasCache->sourceRectForTile(tile_index));
+                }
+            }
+        }
     }
 
 } // namespace
@@ -167,101 +290,14 @@ void RenderTileGridToBuffer(
     }
 
     QPainter buffer_painter(&target_buffer);
-    const QImage& base_atlas = params.atlasCache->atlasImage();
-    std::array<const QImage*, 16> color_atlases { };
-    const bool has_room_overrides = !params.isTilesetGrid
-        && params.state->roomGrid().enabled
-        && params.state->hasRoomColorOverrides();
-    const bool is_bitmap_mode = params.state->isBitmapMode();
     QImage room_tile_scratch;
-    bool has_cached_room_tile = false;
-    int cached_room_tile_index = -1;
-    int cached_room_id = -1;
-    int cached_room_bank = -1;
-    int cached_room_fg = -1;
-    int cached_room_screen = -1;
-    for (int row = params.startRow; row < params.endRow; ++row) {
-        for (int col = params.startCol; col < params.endCol; ++col) {
-            const QPoint cell(col, row);
-            const int cell_bank = has_multi_banks
-                ? params.state->effectiveBankForCell(cell)
-                : active_bank;
-            const int tile_index = ResolveGridCellTile(params, cell, cell_bank);
-            if (tile_index < 0) {
-                continue;
-            }
-            const int room_index = has_room_overrides
-                ? params.state->roomIndexForCell(cell)
-                : -1;
-            const bool needs_scratch = (cell_bank != active_bank)
-                || (has_room_overrides && params.state->roomColorOverride(-1, room_index) != nullptr);
-            if (needs_scratch) {
-                if (EnsureCanvasScratchBuffer(room_tile_scratch, tile_pixel_width, tile_pixel_height)) {
-                    const int forced_foreground = params.usePerCharColors
-                        ? params.state->getColorFromMap(cell)
-                        : -1;
-                    const int forced_screen_color = (params.usePerCharColors && is_bitmap_mode)
-                        ? params.state->getScreenColorFromMap(cell)
-                        : -1;
-                    if (!has_cached_room_tile
-                        || tile_index != cached_room_tile_index
-                        || room_index != cached_room_id
-                        || cell_bank != cached_room_bank
-                        || forced_foreground != cached_room_fg
-                        || forced_screen_color != cached_room_screen) {
-                        DocumentImageRenderer::drawTileToImage(
-                            *params.state,
-                            room_tile_scratch,
-                            0,
-                            0,
-                            tile_index,
-                            params.tileWidth,
-                            params.tileHeight,
-                            false,
-                            forced_foreground,
-                            forced_screen_color,
-                            room_index,
-                            cell_bank);
-                        has_cached_room_tile = true;
-                        cached_room_tile_index = tile_index;
-                        cached_room_id = room_index;
-                        cached_room_bank = cell_bank;
-                        cached_room_fg = forced_foreground;
-                        cached_room_screen = forced_screen_color;
-                    }
-                    buffer_painter.drawImage(
-                        QRect(
-                            (col - params.startCol) * tile_pixel_width,
-                            (row - params.startRow) * tile_pixel_height,
-                            tile_pixel_width,
-                            tile_pixel_height),
-                        room_tile_scratch);
-                }
-                continue;
-            }
-            const QImage* atlas = &base_atlas;
-            if (params.usePerCharColors) {
-                const size_t color_index = static_cast<size_t>(
-                    static_cast<unsigned int>(params.state->getColorFromMap(cell)) & 0x0FU);
-                if (color_atlases[color_index] == nullptr) {
-                    color_atlases[color_index] = &params.atlasCache->atlasImageForColor(
-                        *params.state,
-                        static_cast<int>(color_index));
-                }
-                atlas = color_atlases[color_index];
-            }
-            if (atlas != nullptr && !atlas->isNull()) {
-                buffer_painter.drawImage(
-                    QRect(
-                        (col - params.startCol) * tile_pixel_width,
-                        (row - params.startRow) * tile_pixel_height,
-                        tile_pixel_width,
-                        tile_pixel_height),
-                    *atlas,
-                    params.atlasCache->sourceRectForTile(tile_index));
-            }
-        }
-    }
+    BlitTileGridWithAtlas(
+        buffer_painter,
+        params,
+        &room_tile_scratch,
+        params.startCol,
+        params.startRow,
+        /*allow_micro_thumbnail=*/false);
     buffer_painter.end();
 }
 
@@ -432,122 +468,16 @@ void PaintTileGridNonCrt(
         return;
     }
 
-    // Cache each accessed C64 color sheet for the duration of this paint call so
-    // `atlasImageForColor` runs context validation at most 16 times per repaint.
-    // Rooms with an active per-room color override (RCOL) or cells using a
-    // non-active charset bank bypass the shared atlas and rasterize through the
-    // scratch tile buffer with consecutive-cell caching.
-    const QImage& base_atlas = params.atlasCache->atlasImage();
-    std::array<const QImage*, 16> color_atlases { };
     QImage* const room_scratch = (has_room_overrides || has_multi_banks)
         ? (params.useMicroThumbnail ? buffers.tileMicro : buffers.tile)
         : nullptr;
-    const int room_scratch_w = params.useMicroThumbnail ? params.tileWidth : tile_pixel_width;
-    const int room_scratch_h = params.useMicroThumbnail ? params.tileHeight : tile_pixel_height;
-    const bool is_bitmap_mode = params.state->isBitmapMode();
-    bool has_cached_room_cell = false;
-    int cached_room_tile_index = -1;
-    int cached_room_id = -1;
-    int cached_room_bank = -1;
-    int cached_room_fg = -1;
-    int cached_room_screen = -1;
-    for (int row = params.startRow; row < params.endRow; ++row) {
-        const qreal dest_y = static_cast<qreal>(row * tile_pixel_height);
-        for (int col = params.startCol; col < params.endCol; ++col) {
-            const QPoint cell(col, row);
-            const int cell_bank = has_multi_banks
-                ? params.state->effectiveBankForCell(cell)
-                : active_bank;
-            const int tile_index = ResolveGridCellTile(params, cell, cell_bank);
-            if (tile_index < 0) {
-                continue;
-            }
-            const int room_index = has_room_overrides
-                ? params.state->roomIndexForCell(cell)
-                : -1;
-            const bool needs_scratch = (cell_bank != active_bank)
-                || (has_room_overrides && params.state->roomColorOverride(-1, room_index) != nullptr);
-            if (needs_scratch && room_scratch != nullptr) {
-                if (EnsureCanvasScratchBuffer(*room_scratch, room_scratch_w, room_scratch_h)) {
-                    const int forced_foreground = params.usePerCharColors
-                        ? params.state->getColorFromMap(cell)
-                        : -1;
-                    const int forced_screen = (params.usePerCharColors && is_bitmap_mode)
-                        ? params.state->getScreenColorFromMap(cell)
-                        : -1;
-                    if (!has_cached_room_cell
-                        || tile_index != cached_room_tile_index
-                        || room_index != cached_room_id
-                        || cell_bank != cached_room_bank
-                        || forced_foreground != cached_room_fg
-                        || forced_screen != cached_room_screen) {
-                        if (params.useMicroThumbnail) {
-                            DocumentImageRenderer::rasterizeTileMicroThumbnail(
-                                *params.state,
-                                *room_scratch,
-                                tile_index,
-                                params.tileWidth,
-                                params.tileHeight,
-                                forced_foreground,
-                                forced_screen,
-                                params.backgroundRgba,
-                                room_index,
-                                cell_bank);
-                        } else {
-                            DocumentImageRenderer::drawTileToImage(
-                                *params.state,
-                                *room_scratch,
-                                0,
-                                0,
-                                tile_index,
-                                params.tileWidth,
-                                params.tileHeight,
-                                false,
-                                forced_foreground,
-                                forced_screen,
-                                room_index,
-                                cell_bank);
-                        }
-                        has_cached_room_cell = true;
-                        cached_room_tile_index = tile_index;
-                        cached_room_id = room_index;
-                        cached_room_bank = cell_bank;
-                        cached_room_fg = forced_foreground;
-                        cached_room_screen = forced_screen;
-                    }
-                    painter.drawImage(
-                        QRectF(
-                            static_cast<qreal>(col * tile_pixel_width),
-                            dest_y,
-                            static_cast<qreal>(tile_pixel_width),
-                            static_cast<qreal>(tile_pixel_height)),
-                        *room_scratch);
-                }
-                continue;
-            }
-            const QImage* atlas = &base_atlas;
-            if (params.usePerCharColors) {
-                const size_t color_index = static_cast<size_t>(
-                    static_cast<unsigned int>(params.state->getColorFromMap(cell)) & 0x0FU);
-                if (color_atlases[color_index] == nullptr) {
-                    color_atlases[color_index] = &params.atlasCache->atlasImageForColor(
-                        *params.state,
-                        static_cast<int>(color_index));
-                }
-                atlas = color_atlases[color_index];
-            }
-            if (atlas != nullptr && !atlas->isNull()) {
-                painter.drawImage(
-                    QRectF(
-                        static_cast<qreal>(col * tile_pixel_width),
-                        dest_y,
-                        static_cast<qreal>(tile_pixel_width),
-                        static_cast<qreal>(tile_pixel_height)),
-                    *atlas,
-                    params.atlasCache->sourceRectForTile(tile_index));
-            }
-        }
-    }
+    BlitTileGridWithAtlas(
+        painter,
+        params,
+        room_scratch,
+        /*origin_col=*/0,
+        /*origin_row=*/0,
+        /*allow_micro_thumbnail=*/true);
 }
 
 void PaintMaterialVisionCharCell(

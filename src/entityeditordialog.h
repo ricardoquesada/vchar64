@@ -47,6 +47,7 @@ public:
 
     [[nodiscard]] const std::vector<vchar64::EntityType>& entityTypes() const noexcept { return _types; }
     [[nodiscard]] const vchar64::MapEntityLayer& editedLayer() const noexcept { return _layer; }
+    [[nodiscard]] const QImage& mapSnapshot() const noexcept { return _mapSnapshot; }
 
 private slots:
     void onTypeSelectionChanged(int row);

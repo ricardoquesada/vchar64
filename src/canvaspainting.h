@@ -49,10 +49,8 @@ namespace vchar64::ui {
 struct TileGridPaintParams {
     const State* state = nullptr;
     TileAtlasCache* atlasCache = nullptr;
-    // Optional per-frame sourceTile -> resolvedTile lookup (nullptr = identity).
-    const std::vector<uint16_t>* animatedTileLut = nullptr;
     // Optional per-bank sourceTile -> resolvedTile lookup tables for multi-bank
-    // maps (indexed by bank index; takes precedence over animatedTileLut when non-null).
+    // maps (indexed by bank index; nullptr = identity).
     const std::vector<std::vector<uint16_t>>* animatedTileLutsByBank = nullptr;
     bool isTilesetGrid = false;
     QSize gridSize;

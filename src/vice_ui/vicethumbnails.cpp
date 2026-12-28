@@ -207,22 +207,14 @@ QIcon RenderTilesetThumb(
                     && static_cast<size_t>((tile_index + 1) * tile_area) <= discovery.extractedTileTable.size()) {
                     ch = static_cast<uint8_t>(discovery.extractedTileTable[static_cast<size_t>(tile_index * tile_area + sub_y * tile_width + sub_x)] & 0xFFU);
                 } else {
-                    int char_offset = 0;
-                    switch (discovery.layout) {
-                    case ViceTileLayout::kInterleavedRowMajorFlipY:
-                        char_offset = tile_index * tile_area + (tile_height - 1 - sub_y) * tile_width + sub_x;
-                        break;
-                    case ViceTileLayout::kInterleavedColMajor:
-                        char_offset = tile_index * tile_area + sub_x * tile_height + sub_y;
-                        break;
-                    case ViceTileLayout::kPlanarRowMajor:
-                        char_offset = (sub_y * tile_width + sub_x) * count + tile_index;
-                        break;
-                    case ViceTileLayout::kInterleavedRowMajor:
-                    default:
-                        char_offset = tile_index * tile_area + sub_y * tile_width + sub_x;
-                        break;
-                    }
+                    const uint32_t char_offset = ResolveViceTileTableOffset(
+                        tile_index,
+                        sub_x,
+                        sub_y,
+                        tile_width,
+                        tile_height,
+                        count,
+                        discovery.layout);
                     ch = ram_64k[(static_cast<size_t>(discovery.address) + static_cast<size_t>(char_offset)) & 0xFFFFU];
                 }
 

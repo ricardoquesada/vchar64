@@ -298,11 +298,6 @@ void BigCharWidget::onCharsetUpdated()
     update();
 }
 
-void BigCharWidget::onFileLoaded()
-{
-    onTilePropertiesUpdated();
-}
-
 QSizeF BigCharWidget::contentSize() const
 {
     if (_state == nullptr) {

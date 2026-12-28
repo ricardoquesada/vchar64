@@ -164,7 +164,6 @@ private:
     void updateFooterSummaryAndButtons();
 
     void cancelAllAnalysis();
-    void cancelPassBTilesetAnalysis();
     void cancelPassBMapAnalysis();
     void restorePassAMapDiscoveries();
     void startPassAAnalysis();

@@ -83,7 +83,6 @@ public slots:
     void onTileUpdated(int tileIndex);
     void onBytesUpdated(int pos, int count);
     void onCharsetUpdated();
-    void onFileLoaded();
 
 signals:
     // Emitted after the magnification changes (logical px per C64 px).

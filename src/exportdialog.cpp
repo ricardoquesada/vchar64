@@ -158,27 +158,6 @@ constexpr size_t kPrgHeaderBytes = 2U;
         .arg(start_hex, end_hex, payload_text, FormatByteCount(kPrgHeaderBytes));
 }
 
-// Inserts `suffix` immediately before the final file extension of `path`
-// (preserving multi-dot stems and root `/` paths), or appends it when `path`
-// has no extension.
-[[nodiscard]] QString AppendSuffixBeforeExtension(const QString& path, const QString& suffix)
-{
-    const QFileInfo info(path);
-    const QString ext = info.suffix();
-    if (ext.isEmpty()) {
-        return path + suffix;
-    }
-    const QString dir = info.path();
-    const QString file_name = info.completeBaseName() + suffix + QLatin1Char('.') + ext;
-    if (dir.isEmpty() || dir == QStringLiteral(".")) {
-        return file_name;
-    }
-    if (dir.endsWith(QLatin1Char('/'))) {
-        return dir + file_name;
-    }
-    return dir + QLatin1Char('/') + file_name;
-}
-
 // Builds a compact range filename such as "game-charset_b0..b2.bin" for
 // multi-bank per-bank asset exports.
 [[nodiscard]] QString FormatMultiBankDisplayName(
@@ -186,7 +165,7 @@ constexpr size_t kPrgHeaderBytes = 2U;
     State::ExportFeature feature,
     int bank_count)
 {
-    const QString first_path = AppendSuffixBeforeExtension(
+    const QString first_path = FileUtils::appendSuffixBeforeExtension(
         State::filenameFixSuffix(base_path, feature),
         QStringLiteral("_b0"));
     const QFileInfo first_info(first_path);
@@ -335,8 +314,8 @@ void UpdateAssetRow(
                 + QDir::toNativeSeparators(last_path));
         } else if (is_multi_bank) {
             const QString base_feature_path = State::filenameFixSuffix(actual_base_path, row.feature);
-            const QString first_path = AppendSuffixBeforeExtension(base_feature_path, QStringLiteral("_b0"));
-            const QString last_path = AppendSuffixBeforeExtension(
+            const QString first_path = FileUtils::appendSuffixBeforeExtension(base_feature_path, QStringLiteral("_b0"));
+            const QString last_path = FileUtils::appendSuffixBeforeExtension(
                 base_feature_path,
                 QStringLiteral("_b%1").arg(bank_count - 1));
             row.file_label->setToolTip(
@@ -367,7 +346,7 @@ void UpdateAssetRow(
         const QString base_feature_path = State::filenameFixSuffix(effective_base, row.feature);
         for (int bank_index = 0; bank_index < bank_count; ++bank_index) {
             RecordOutputFile(
-                AppendSuffixBeforeExtension(base_feature_path, QStringLiteral("_b%1").arg(bank_index)),
+                FileUtils::appendSuffixBeforeExtension(base_feature_path, QStringLiteral("_b%1").arg(bank_index)),
                 has_valid_destination,
                 summary);
         }
@@ -1129,7 +1108,7 @@ void ExportDialog::updatePreview()
             && supports_bundle) {
             const QString base_map_path = State::filenameFixSuffix(effective_base, State::EXPORT_FEATURE_MAP);
             RecordOutputFile(
-                AppendSuffixBeforeExtension(base_map_path, QStringLiteral("_banks")),
+                FileUtils::appendSuffixBeforeExtension(base_map_path, QStringLiteral("_banks")),
                 has_valid_destination,
                 summary);
         }

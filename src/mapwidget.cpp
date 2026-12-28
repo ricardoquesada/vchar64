@@ -903,14 +903,6 @@ void MapWidget::onCharsetUpdated()
     update();
 }
 
-void MapWidget::onFileLoaded()
-{
-    _atlasCache.markAllDirty();
-    _minimapDirty = true;
-    onTilePropertiesUpdated();
-    onMapSizeUpdated();
-}
-
 QSizeF MapWidget::contentSize() const
 {
     if (_activeState == nullptr) {
@@ -1029,7 +1021,6 @@ void MapWidget::paintEvent(QPaintEvent* event)
     const vchar64::ui::TileGridPaintParams grid_params {
         state,
         &_atlasCache,
-        /*animatedTileLut=*/nullptr,
         has_tile_animations ? &animated_tile_luts_by_bank : nullptr,
         /*isTilesetGrid=*/false,
         map_size,
@@ -1628,14 +1619,22 @@ void MapWidget::mousePressEvent(QMouseEvent* event)
             _stampCaptureStart = cell;
             _selection.clear();
             _cursorPos = cell;
-            state->setTileIndex(state->getTileIndexFromMap(_cursorPos));
+            const int picked_tile = state->getTileIndexFromMap(_cursorPos);
+            _activeStamp = vchar64::TileStamp::fromSingleTile(
+                static_cast<uint16_t>(std::max(0, picked_tile)));
+            state->setTileIndex(picked_tile);
         } else if ((QGuiApplication::keyboardModifiers() & Qt::ShiftModifier) != 0) {
             _selection.dragTo(_cursorPos, cell, _mapSize.width(), _mapSize.height());
         } else {
             _selection.clear();
             _cursorPos = cell;
             if (_mode != TEXT_MODE || event->button() == Qt::RightButton) {
-                state->setTileIndex(state->getTileIndexFromMap(_cursorPos));
+                const int picked_tile = state->getTileIndexFromMap(_cursorPos);
+                if (event->button() == Qt::RightButton) {
+                    _activeStamp = vchar64::TileStamp::fromSingleTile(
+                        static_cast<uint16_t>(std::max(0, picked_tile)));
+                }
+                state->setTileIndex(picked_tile);
             }
         }
         reportSelectionSize();
@@ -1859,21 +1858,32 @@ void MapWidget::mouseReleaseEvent(QMouseEvent* event)
     if (_draggingRect && state != nullptr) {
         const QRect rect = InclusiveCellRect(_rectStartCell, _rectCurrentCell);
         const bool filled = (QGuiApplication::keyboardModifiers() & Qt::ShiftModifier) == 0;
-        const std::vector<QPoint> rect_cells = vchar64::ComputeRectPoints(rect, filled);
-        std::vector<State::MapCellEdit> edits;
-        edits.reserve(rect_cells.size());
-        for (const QPoint& cell : rect_cells) {
-            edits.push_back(makeStampCellEdit(
-                *state,
-                cell,
-                cell.x() - rect.left(),
-                cell.y() - rect.top(),
-                _randomStampMode));
+        const bool use_fast_rect_fill = filled
+            && !_activeStamp.isMultiTile()
+            && _activeStamp.colors.empty()
+            && _activeStamp.screenColors.empty();
+        if (use_fast_rect_fill) {
+            const int fill_tile = _activeStamp.isValid()
+                ? static_cast<int>(_activeStamp.tiles[0])
+                : state->getTileIndex();
+            state->mapFillRect(rect, fill_tile);
+        } else {
+            const std::vector<QPoint> rect_cells = vchar64::ComputeRectPoints(rect, filled);
+            std::vector<State::MapCellEdit> edits;
+            edits.reserve(rect_cells.size());
+            for (const QPoint& cell : rect_cells) {
+                edits.push_back(makeStampCellEdit(
+                    *state,
+                    cell,
+                    cell.x() - rect.left(),
+                    cell.y() - rect.top(),
+                    _randomStampMode));
+            }
+            state->mapPaintCells(
+                edits,
+                false,
+                filled ? tr("Draw Filled Rectangle") : tr("Draw Rectangle Outline"));
         }
-        state->mapPaintCells(
-            edits,
-            false,
-            filled ? tr("Draw Filled Rectangle") : tr("Draw Rectangle Outline"));
         _draggingRect = false;
         update();
     }
