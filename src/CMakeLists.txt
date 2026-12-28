@@ -192,9 +192,12 @@ set(VCHAR64_UI_SOURCES
     importimagepreviewwidget.cpp importimagepreviewwidget.h
     importkoaladialog.cpp importkoaladialog.h
     importvicedialog.cpp importvicedialog.h
+    importvicedialog_footer.cpp
     kerningpreviewwidget.cpp kerningpreviewwidget.h
     keymapeditordialog.cpp keymapeditordialog.h
     mainwindow.cpp mainwindow.h
+    mainwindow_banks.cpp
+    mainwindow_rooms.cpp
     mappropertiesdialog.cpp mappropertiesdialog.h
     mapwidget.cpp mapwidget.h
     materialpalettedialog.cpp materialpalettedialog.h
@@ -210,6 +213,7 @@ set(VCHAR64_UI_SOURCES
     terraineditordialog.cpp terraineditordialog.h
     tilepropertiesdialog.cpp tilepropertiesdialog.h
     tilesetwidget.cpp tilesetwidget.h
+    ui/dialoghelpers.cpp ui/dialoghelpers.h
     updatedialog.cpp updatedialog.h
     vchar64application.cpp vchar64application.h
     vice_ui/viceinspectorpanel.cpp vice_ui/viceinspectorpanel.h

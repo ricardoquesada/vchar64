@@ -100,11 +100,11 @@ constexpr qreal kMinPixelGridZoom = 4.0;
     if (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF) {
         const int sub_char = state.getTileCharIndex(tile_index, pixel_x / 8, pixel_y / 8);
         if (sub_char >= 0 && sub_char < state.activeCharCount()) {
-            return state.shouldBeDisplayedInMulticolorForChar(sub_char);
+            return state.shouldBeDisplayedInMulticolorForCharInActiveRoom(sub_char);
         }
         return false;
     }
-    return state.shouldBeDisplayedInMulticolor2(tile_index);
+    return state.shouldBeDisplayedInMulticolorInActiveRoom(tile_index);
 }
 
 } // namespace
@@ -408,7 +408,7 @@ void BigCharWidget::paintEvent(QPaintEvent* event)
                         const int sub_char = _state->getTileCharIndex(_tileIndex, sub_x, sub_y);
                         const int sub_step_x = (sub_char >= 0
                                                    && sub_char < _state->activeCharCount()
-                                                   && _state->shouldBeDisplayedInMulticolorForChar(sub_char))
+                                                   && _state->shouldBeDisplayedInMulticolorForCharInActiveRoom(sub_char))
                             ? 2
                             : 1;
                         for (int col_offset = sub_step_x; col_offset < 8; col_offset += sub_step_x) {
@@ -420,7 +420,7 @@ void BigCharWidget::paintEvent(QPaintEvent* event)
                     }
                 }
             } else {
-                const int step_x = _state->shouldBeDisplayedInMulticolor2(_tileIndex) ? 2 : 1;
+                const int step_x = _state->shouldBeDisplayedInMulticolorInActiveRoom(_tileIndex) ? 2 : 1;
                 const int first_col_step = std::max(
                     1,
                     static_cast<int>(std::floor(clipped_left / static_cast<qreal>(step_x))));

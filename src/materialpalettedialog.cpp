@@ -64,6 +64,7 @@ limitations under the License.
 
 #include "core/documentimagerenderer.h"
 #include "state.h"
+#include "ui/dialoghelpers.h"
 
 namespace {
 
@@ -74,33 +75,17 @@ constexpr int kCharGapPx = 2;
 constexpr int kCharCols = 16;
 constexpr int kGridPaddingPx = 6;
 
-// Styles `label` with a readable secondary foreground color derived from the
-// active palette's `WindowText` (high contrast on both dark and light themes).
-void ApplyMutedLabelPalette(QLabel* label)
-{
-    if (label == nullptr) {
-        return;
-    }
-    QPalette pal = label->palette();
-    QColor muted = pal.color(QPalette::WindowText);
-    muted.setAlpha(175);
-    pal.setColor(QPalette::WindowText, muted);
-    label->setPalette(pal);
-}
+using ::vchar64::ui::ApplyMutedLabelPalette;
+using ::vchar64::ui::ResolveOwningTileIndex;
 
-// Renders a solid color swatch icon for a native QPushButton, or returns an
-// empty icon when `color` is transparent so the button displays "Off".
+// Renders a material swatch icon, returning an empty icon for transparent colors.
 [[nodiscard]] QIcon BuildMaterialSwatchIcon(const QColor& color)
 {
-    if (color.alpha() == 0) {
-        return QIcon();
-    }
-    QPixmap pixmap(kMaterialSwatchWidthPx, kMaterialSwatchHeightPx);
-    pixmap.fill(QColor(color.red(), color.green(), color.blue(), 255));
-    QPainter painter(&pixmap);
-    painter.setPen(QColor(0, 0, 0, 120));
-    painter.drawRect(0, 0, kMaterialSwatchWidthPx - 1, kMaterialSwatchHeightPx - 1);
-    return QIcon(pixmap);
+    return vchar64::ui::BuildColorSwatchIcon(
+        color,
+        kMaterialSwatchWidthPx,
+        kMaterialSwatchHeightPx,
+        /*transparentReturnsEmpty=*/true);
 }
 
 // Renders a small square swatch pixmap for the active brush header banner.
@@ -118,24 +103,6 @@ void ApplyMutedLabelPalette(QLabel* label)
     painter.setPen(QColor(180, 186, 198, 160));
     painter.drawRect(0, 0, size_px - 1, size_px - 1);
     return pixmap;
-}
-
-// Resolves an owning tile index for `char_index` in formulaic PER_TILE mode so
-// charset thumbnails reflect each tile's authentic Color RAM foreground color.
-[[nodiscard]] int ResolveOwningTileIndex(const State* state, int char_index) noexcept
-{
-    if (state == nullptr || char_index < 0) {
-        return -1;
-    }
-    const State::TileProperties props = state->tileProperties();
-    const int chars_per_tile = std::max(1, props.size.width()) * std::max(1, props.size.height());
-    if (props.layoutMode == State::TILE_LAYOUT_FORMULA && props.interleaved == 1 && chars_per_tile > 0) {
-        const int candidate = char_index / chars_per_tile;
-        if (candidate < state->maxTiles()) {
-            return candidate;
-        }
-    }
-    return -1;
 }
 
 // Builds a Top-Down RPG / Fortress material preset palette.

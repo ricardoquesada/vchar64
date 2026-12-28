@@ -71,6 +71,7 @@ limitations under the License.
 #include "core/entitylayer.h"
 #include "palette.h"
 #include "state.h"
+#include "ui/dialoghelpers.h"
 
 namespace {
 
@@ -162,36 +163,18 @@ enum class EntityListSortMode : int {
     return luminance >= 150 ? QColor(16, 16, 20, 245) : QColor(255, 255, 255, 245);
 }
 
-// Styles `label` with a readable secondary foreground color derived from the
-// active palette's `WindowText` (high contrast on both dark and light themes).
-void ApplyMutedLabelPalette(QLabel* label)
-{
-    if (label == nullptr) {
-        return;
-    }
-    QPalette pal = label->palette();
-    QColor muted = pal.color(QPalette::WindowText);
-    muted.setAlpha(175);
-    pal.setColor(QPalette::WindowText, muted);
-    label->setPalette(pal);
-}
+using ::vchar64::ui::ApplyMutedLabelPalette;
 
-// Formats an 8-bit value as a 2-digit uppercase hexadecimal string (`$00..$FF`).
+// Formats an 8-bit entity type or property value as uppercase `$XX`.
 [[nodiscard]] QString FormatHexByte(uint8_t value)
 {
-    return QStringLiteral("$%1").arg(static_cast<int>(value), 2, 16, QLatin1Char('0')).toUpper();
+    return vchar64::ui::FormatHexIndex(static_cast<int>(value));
 }
 
-// Renders a solid color swatch icon for a native QPushButton without
-// applying a stylesheet that overrides platform button chrome.
+// Renders a solid swatch icon for an entity archetype color button.
 [[nodiscard]] QIcon BuildColorSwatchIcon(const QColor& color)
 {
-    QPixmap pixmap(kColorSwatchWidthPx, kColorSwatchHeightPx);
-    pixmap.fill(color.isValid() ? color : QColor(128, 128, 128));
-    QPainter painter(&pixmap);
-    painter.setPen(QColor(0, 0, 0, 120));
-    painter.drawRect(0, 0, kColorSwatchWidthPx - 1, kColorSwatchHeightPx - 1);
-    return QIcon(pixmap);
+    return vchar64::ui::BuildColorSwatchIcon(color, kColorSwatchWidthPx, kColorSwatchHeightPx);
 }
 
 // Renders a crisp rounded map-style badge icon (`PL`, `GU`, ...) for list and

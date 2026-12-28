@@ -2205,6 +2205,11 @@ void TerrainEditorDialog::addTerrainSet(vchar64::TerrainMatchType match_type)
         (match_type == vchar64::TerrainMatchType::kEdge4) ? tr("Wall 1") : tr("Terrain 1"),
         vchar64::TerrainSet::defaultTerrainColor(1),
     });
+    // Detach raw `TerrainSet*` pointers from child widgets before `push_back()`
+    // can reallocate `_workingSets` and invalidate the previous element address.
+    _canvas->setContext(nullptr, 0U);
+    _patternMatrix->setContext(nullptr, 0U, 0);
+    _sandbox->setContext(nullptr, 0U);
     _workingSets.push_back(std::move(new_set));
     rebuildSetList(static_cast<int>(_workingSets.size()) - 1);
 }

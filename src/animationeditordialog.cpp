@@ -40,7 +40,6 @@ limitations under the License.
 #include <QIcon>
 #include <QImage>
 #include <QLabel>
-#include <QLatin1Char>
 #include <QLineEdit>
 #include <QListView>
 #include <QListWidget>
@@ -48,7 +47,6 @@ limitations under the License.
 #include <QMouseEvent>
 #include <QPaintEvent>
 #include <QPainter>
-#include <QPalette>
 #include <QPen>
 #include <QPixmap>
 #include <QPoint>
@@ -68,6 +66,7 @@ limitations under the License.
 #include "core/animation.h"
 #include "core/documentimagerenderer.h"
 #include "state.h"
+#include "ui/dialoghelpers.h"
 
 namespace {
 
@@ -82,25 +81,9 @@ constexpr int kCharPickerGapPx = 3;
 constexpr int kCharPickerCols = 16;
 constexpr int kGridPaddingPx = 6;
 
-// Styles `label` with a readable secondary foreground color derived from the
-// active palette's `WindowText` (high contrast on both dark and light themes).
-void ApplyMutedLabelPalette(QLabel* label)
-{
-    if (label == nullptr) {
-        return;
-    }
-    QPalette pal = label->palette();
-    QColor muted = pal.color(QPalette::WindowText);
-    muted.setAlpha(175);
-    pal.setColor(QPalette::WindowText, muted);
-    label->setPalette(pal);
-}
-
-// Formats an 8-bit or 16-bit index as `$XX`.
-[[nodiscard]] QString FormatHexIndex(int index)
-{
-    return QStringLiteral("$%1").arg(index, 2, 16, QLatin1Char('0')).toUpper();
-}
+using ::vchar64::ui::ApplyMutedLabelPalette;
+using ::vchar64::ui::FormatHexIndex;
+using ::vchar64::ui::ResolveOwningTileIndex;
 
 // Returns a concise arrow glyph representing `direction`.
 [[nodiscard]] QString DirectionArrow(vchar64::CycleDirection direction)
@@ -118,52 +101,17 @@ void ApplyMutedLabelPalette(QLabel* label)
     return QStringLiteral("↓");
 }
 
-// Computes total VIC-II frames in one complete loop of `animation` (including
-// inner reverse steps when `pingPong` is enabled on 3+ frames).
+// Returns total VIC-II frames in one complete loop of `animation`.
 [[nodiscard]] uint64_t ComputeTileAnimLoopFrames(const vchar64::TileAnimation& animation) noexcept
 {
-    const size_t count = animation.frames.size();
-    if (count == 0U) {
-        return 0ULL;
-    }
-    if (count == 1U) {
-        return std::max<uint16_t>(1U, animation.frames[0].durationFrames);
-    }
-    const size_t seq_len = (animation.pingPong && count > 2U) ? (2U * count - 2U) : count;
-    uint64_t total = 0ULL;
-    for (size_t i = 0U; i < seq_len; ++i) {
-        const size_t frame_index = (i < count) ? i : (seq_len - i);
-        total += std::max<uint16_t>(1U, animation.frames[frame_index].durationFrames);
-    }
-    return total;
+    return vchar64::ComputeTileAnimationLoopFrames(animation);
 }
 
-// Returns the 0-based index into `animation.frames` that is currently active at
-// `frame_tick`, or `-1` when `animation.frames` is empty.
+// Returns the 0-based active frame index for `animation` at `frame_tick`, or -1
+// when empty.
 [[nodiscard]] int ResolveActiveFrameIndex(const vchar64::TileAnimation& animation, uint64_t frame_tick) noexcept
 {
-    const size_t count = animation.frames.size();
-    if (count == 0U) {
-        return -1;
-    }
-    if (count == 1U) {
-        return 0;
-    }
-    const size_t seq_len = (animation.pingPong && count > 2U) ? (2U * count - 2U) : count;
-    const uint64_t total = ComputeTileAnimLoopFrames(animation);
-    if (total == 0ULL) {
-        return 0;
-    }
-    uint64_t phase = frame_tick % total;
-    for (size_t i = 0U; i < seq_len; ++i) {
-        const size_t frame_index = (i < count) ? i : (seq_len - i);
-        const uint64_t duration = std::max<uint16_t>(1U, animation.frames[frame_index].durationFrames);
-        if (phase < duration) {
-            return static_cast<int>(frame_index);
-        }
-        phase -= duration;
-    }
-    return 0;
+    return vchar64::ResolveTileAnimationFrameIndex(animation, frame_tick);
 }
 
 // Computes the starting tick offset of frame `frame_index` in `animation` so
@@ -250,28 +198,6 @@ void ApplyMutedLabelPalette(QLabel* label)
         painter.drawRect(0, 0, edge_px - 1, edge_px - 1);
     }
     return QIcon(pix);
-}
-
-// Resolves an owning tile index for `char_index` in formulaic PER_TILE mode so
-// charset thumbnails reflect each tile's authentic Color RAM foreground color.
-[[nodiscard]] int ResolveOwningTileIndex(
-    const State* state,
-    int char_index,
-    int bank_index = -1) noexcept
-{
-    if (state == nullptr || char_index < 0) {
-        return -1;
-    }
-    const int resolved_bank = ResolveAnimationBankIndex(state, bank_index);
-    const State::TileProperties props = state->tileProperties();
-    const int chars_per_tile = std::max(1, props.size.width()) * std::max(1, props.size.height());
-    if (props.layoutMode == State::TILE_LAYOUT_FORMULA && props.interleaved == 1 && chars_per_tile > 0) {
-        const int candidate = char_index / chars_per_tile;
-        if (candidate < state->maxTilesForBank(resolved_bank)) {
-            return candidate;
-        }
-    }
-    return -1;
 }
 
 // Rasterizes a single 8x8 character glyph from `bank_index` of `state` scaled

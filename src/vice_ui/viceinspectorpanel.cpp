@@ -488,7 +488,6 @@ ViceInspectorPanel::~ViceInspectorPanel() = default;
 
 void ViceInspectorPanel::setStage(ViceViewportToolbar::StageKind stage)
 {
-    _currentStage = stage;
     if (_stageStack != nullptr) {
         _stageStack->setCurrentIndex(static_cast<int>(stage));
     }
@@ -571,10 +570,8 @@ void ViceInspectorPanel::setTilesetDiscoveries(
 }
 
 void ViceInspectorPanel::setMapDiscoveries(
-    const std::vector<vchar64::vice::MapDiscovery>& discoveries,
-    bool is_pass_a)
+    const std::vector<vchar64::vice::MapDiscovery>& discoveries)
 {
-    Q_UNUSED(is_pass_a)
     _mapDiscoveries = discoveries;
     rebuildMapList();
     markThumbnailStageDirty(ViceViewportToolbar::StageKind::kMap);

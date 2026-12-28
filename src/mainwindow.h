@@ -89,8 +89,11 @@ public:
     static MainWindow* getInstance();
     static void deleteInstance();
 
-    // Adopts exclusive RAII ownership of state into a DocumentSession.
-    BigCharWidget* adoptDocument(std::unique_ptr<State> state);
+    // Adopts exclusive RAII ownership of `state` into a `DocumentSession` and
+    // returns the active `BigCharWidget` (or `nullptr` when `state` is null).
+    // When `markDirty` is true, resets the undo stack clean state so imported
+    // or cloned untitled documents prompt to save before closing.
+    BigCharWidget* adoptDocument(std::unique_ptr<State> state, bool markDirty = false);
 
     // Saves targetState in place (or prompts Save As if never saved). Operates
     // explicitly on targetState even when its document tab is inactive. Returns
@@ -193,8 +196,10 @@ protected:
     void runHardwareProfileDialog();
     void runSwapPensDialog();
     void runCharsetBanksDialog();
-    void duplicateCurrentBankForContext();
-    void createBlankBankForContext();
+    // Creates a new charset bank assigned to the active room (when Room Grid is
+    // enabled) or active map; clones the active bank when `duplicateCurrent` is
+    // true, or creates a blank bank when false.
+    void createBankForContext(bool duplicateCurrent);
     void importCharsetAsBankForContext();
     void requestCharacterModeChange(State::CharacterMode mode);
     void onCharsetBanksChanged();
@@ -372,6 +377,8 @@ protected:
     // preselectedPath, and adopts the resulting untitled State into a new
     // document on acceptance.
     void runImportFontDialog(const QString& preselectedPath = QString());
+    // Adopts `importedState` as a dirty untitled document tab labeled `title`.
+    void adoptImportedDocument(std::unique_ptr<State> importedState, const QString& title);
     bool eventFilter(QObject* watched, QEvent* event) override;
 
     [[nodiscard]] BigCharWidget* getBigcharWidget() const;

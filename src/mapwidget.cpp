@@ -86,9 +86,13 @@ constexpr qreal kMinGridSpacingScreenPx = 4.0;
 // Cap per-subchar QPainter::fillRect calls in Material Vision; above this
 // threshold (or when zoomed out), downsample in O(viewport_pixels).
 constexpr int64_t kMaxMaterialVisionSubchars = 16384;
-// Cap per-cell drawGhostTile calls during RECT_MODE drag preview; above this
-// threshold (or when zoomed out), render a translucent filled rect + border.
+// Cap per-cell direct QPainter draws for RECT_MODE drag previews, multi-tile
+// stamp hover previews, and highlighted-cell overlays; above this threshold
+// (or when zoomed out), fall back to a translucent rect or downsampled buffer.
 constexpr int64_t kMaxRectPreviewGhostCells = 4096;
+// Maximum scratch-buffer width or height (pixels) for downsampled highlight
+// overlays.
+constexpr int kMaxHighlightScratchDimensionPx = 2048;
 
 // Minimum screen-space room pixel size required to draw clickable `R{N}` badges.
 constexpr qreal kMinRoomBadgeWidthScreenPx = 36.0;
@@ -1389,33 +1393,51 @@ void MapWidget::paintEvent(QPaintEvent* event)
                     }
                 }
             } else if (_activeStamp.isMultiTile() && !_randomStampMode) {
-                for (int sy = 0; sy < _activeStamp.height; ++sy) {
-                    for (int sx = 0; sx < _activeStamp.width; ++sx) {
-                        const QPoint dest_cell(_hoverCell->x() + sx, _hoverCell->y() + sy);
-                        if (!state->isValidMapCoord(dest_cell)) {
-                            continue;
+                const int stamp_left = _hoverCell->x();
+                const int stamp_top = _hoverCell->y();
+                const int visible_width = std::min(_activeStamp.width, map_size.width() - stamp_left);
+                const int visible_height = std::min(_activeStamp.height, map_size.height() - stamp_top);
+                const int clip_left = std::max(stamp_left, start_col);
+                const int clip_right = std::min(stamp_left + visible_width, end_col);
+                const int clip_top = std::max(stamp_top, start_row);
+                const int clip_bottom = std::min(stamp_top + visible_height, end_row);
+                const int64_t visible_stamp_cells = (clip_right > clip_left && clip_bottom > clip_top)
+                    ? (static_cast<int64_t>(clip_right - clip_left) * static_cast<int64_t>(clip_bottom - clip_top))
+                    : 0;
+                if (!use_zoomed_out_sampler && visible_stamp_cells > 0
+                    && visible_stamp_cells <= kMaxRectPreviewGhostCells) {
+                    for (int dest_y = clip_top; dest_y < clip_bottom; ++dest_y) {
+                        const int sy = dest_y - stamp_top;
+                        for (int dest_x = clip_left; dest_x < clip_right; ++dest_x) {
+                            const int sx = dest_x - stamp_left;
+                            drawGhostTile(
+                                painter,
+                                *state,
+                                QPoint(dest_x, dest_y),
+                                static_cast<int>(_activeStamp.tileAtWrapped(sx, sy)),
+                                use_direct_viewport,
+                                use_micro_thumbnail,
+                                use_per_char_colors,
+                                tile_width,
+                                tile_height);
                         }
-                        drawGhostTile(
-                            painter,
-                            *state,
-                            dest_cell,
-                            static_cast<int>(_activeStamp.tileAtWrapped(sx, sy)),
-                            use_direct_viewport,
-                            use_micro_thumbnail,
-                            use_per_char_colors,
-                            tile_width,
-                            tile_height);
                     }
+                } else if (visible_stamp_cells > 0) {
+                    painter.fillRect(
+                        QRectF(
+                            static_cast<qreal>(clip_left * tile_pixel_width),
+                            static_cast<qreal>(clip_top * tile_pixel_height),
+                            static_cast<qreal>((clip_right - clip_left) * tile_pixel_width),
+                            static_cast<qreal>((clip_bottom - clip_top) * tile_pixel_height)),
+                        QColor(255, 255, 255, 48));
                 }
-                const int visible_width = std::min(_activeStamp.width, map_size.width() - _hoverCell->x());
-                const int visible_height = std::min(_activeStamp.height, map_size.height() - _hoverCell->y());
                 QPen stamp_pen(QColor(255, 255, 255, 165));
                 stamp_pen.setCosmetic(true);
                 painter.setPen(stamp_pen);
                 painter.setBrush(Qt::NoBrush);
                 painter.drawRect(QRectF(
-                    static_cast<qreal>(_hoverCell->x() * tile_pixel_width),
-                    static_cast<qreal>(_hoverCell->y() * tile_pixel_height),
+                    static_cast<qreal>(stamp_left * tile_pixel_width),
+                    static_cast<qreal>(stamp_top * tile_pixel_height),
                     static_cast<qreal>(visible_width * tile_pixel_width),
                     static_cast<qreal>(visible_height * tile_pixel_height)));
             } else {
@@ -2853,7 +2875,67 @@ void MapWidget::paintHighlightedCells(
     int tile_pixel_width,
     int tile_pixel_height)
 {
+    if (_highlightedCells.empty() || end_col <= start_col || end_row <= start_row) {
+        return;
+    }
+
+    int64_t visible_count = 0;
+    for (const QPoint& cell : _highlightedCells) {
+        if (cell.x() >= start_col && cell.x() < end_col
+            && cell.y() >= start_row && cell.y() < end_row) {
+            ++visible_count;
+            if (visible_count > kMaxRectPreviewGhostCells) {
+                break;
+            }
+        }
+    }
+    if (visible_count == 0) {
+        return;
+    }
+
     painter.save();
+    if (visible_count > kMaxRectPreviewGhostCells) {
+        const int span_cols = end_col - start_col;
+        const int span_rows = end_row - start_row;
+        const int sample_width = std::clamp(
+            static_cast<int>(std::ceil(static_cast<qreal>(span_cols * tile_pixel_width) * zoomFactor())),
+            1,
+            kMaxHighlightScratchDimensionPx);
+        const int sample_height = std::clamp(
+            static_cast<int>(std::ceil(static_cast<qreal>(span_rows * tile_pixel_height) * zoomFactor())),
+            1,
+            kMaxHighlightScratchDimensionPx);
+        if (vchar64::ui::EnsureCanvasScratchBuffer(_zoomedOutScratchBuffer, sample_width, sample_height)) {
+            _zoomedOutScratchBuffer.fill(0U);
+            const QRgb highlight_pixel = qPremultiply(QColor(255, 200, 52, 168).rgba());
+            for (const QPoint& cell : _highlightedCells) {
+                if (cell.x() < start_col || cell.x() >= end_col
+                    || cell.y() < start_row || cell.y() >= end_row) {
+                    continue;
+                }
+                const int sample_x = static_cast<int>(
+                    (static_cast<int64_t>(cell.x() - start_col) * sample_width) / span_cols);
+                const int sample_y = static_cast<int>(
+                    (static_cast<int64_t>(cell.y() - start_row) * sample_height) / span_rows);
+                if (sample_x >= 0 && sample_x < sample_width && sample_y >= 0 && sample_y < sample_height) {
+                    QRgb* const scanline = static_cast<QRgb*>(
+                        static_cast<void*>(_zoomedOutScratchBuffer.scanLine(sample_y)));
+                    scanline[sample_x] = highlight_pixel;
+                }
+            }
+            painter.setRenderHint(QPainter::SmoothPixmapTransform, false);
+            painter.drawImage(
+                QRectF(
+                    static_cast<qreal>(start_col * tile_pixel_width),
+                    static_cast<qreal>(start_row * tile_pixel_height),
+                    static_cast<qreal>(span_cols * tile_pixel_width),
+                    static_cast<qreal>(span_rows * tile_pixel_height)),
+                _zoomedOutScratchBuffer);
+        }
+        painter.restore();
+        return;
+    }
+
     QPen highlight_pen(QColor(255, 210, 64, 240));
     highlight_pen.setWidthF(2.0);
     highlight_pen.setCosmetic(true);

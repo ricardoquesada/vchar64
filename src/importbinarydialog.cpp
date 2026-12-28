@@ -276,7 +276,7 @@ void ImportBinaryDialog::onImport()
 
     state->setMulticolorModeDirect(false);
 
-    MainWindow::getInstance()->adoptDocument(std::move(state));
+    MainWindow::getInstance()->adoptDocument(std::move(state), /*markDirty=*/true);
     accept();
 }
 

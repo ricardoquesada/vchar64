@@ -1,0 +1,261 @@
+/****************************************************************************
+Copyright 2015-2026 Ricardo Quesada
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+****************************************************************************/
+
+// Charset Banks toolbar, menu, and mode-switch UI controllers for `MainWindow`
+// (`vchar64_ui`).
+
+#include "mainwindow.h"
+#include "ui_mainwindow.h"
+
+#include <algorithm>
+
+#include <QAction>
+#include <QComboBox>
+#include <QLabel>
+#include <QMenu>
+#include <QMessageBox>
+#include <QPointer>
+#include <QSignalBlocker>
+#include <QString>
+#include <QToolButton>
+
+#include "bigcharwidget.h"
+#include "charsetbanksdialog.h"
+#include "charsetwidget.h"
+#include "mapwidget.h"
+#include "state.h"
+#include "tilesetwidget.h"
+
+void MainWindow::runCharsetBanksDialog()
+{
+    const QPointer<State> target_state(getState());
+    if (!isLiveSessionState(target_state) || !target_state->supportsCharsetBanks()) {
+        return;
+    }
+    CharsetBanksDialog dialog(target_state.data(), this);
+    dialog.exec();
+    onCharsetBanksChanged();
+}
+
+void MainWindow::createBankForContext(bool duplicate_current)
+{
+    State* const state = getState();
+    if (state == nullptr || !state->supportsCharsetBanks()) {
+        return;
+    }
+    if (state->bankCount() >= State::kMaxCharsetBanks) {
+        showMessageOnStatusBar(tr("Maximum of %1 charset banks reached").arg(State::kMaxCharsetBanks));
+        return;
+    }
+    const int active_map = state->getMapIndex();
+    const int active_room = (state->roomGrid().enabled && state->activeRoomIndex() >= 0)
+        ? state->activeRoomIndex()
+        : -1;
+    const int source_bank = duplicate_current ? state->activeBankIndex() : -1;
+    const int created = state->addCharsetBank(
+        QString(),
+        source_bank,
+        nullptr,
+        active_map,
+        active_room);
+    if (created >= 0) {
+        if (duplicate_current) {
+            showMessageOnStatusBar(
+                active_room >= 0
+                    ? tr("Created %1 and assigned to Room R%2").arg(state->bankName(created)).arg(active_room)
+                    : tr("Created %1 and assigned to Map %2").arg(state->bankName(created)).arg(active_map + 1));
+        } else {
+            showMessageOnStatusBar(
+                active_room >= 0
+                    ? tr("Created blank %1 and assigned to Room R%2").arg(state->bankName(created)).arg(active_room)
+                    : tr("Created blank %1 and assigned to Map %2").arg(state->bankName(created)).arg(active_map + 1));
+        }
+    }
+}
+
+void MainWindow::importCharsetAsBankForContext()
+{
+    const QPointer<State> target_state(getState());
+    if (!isLiveSessionState(target_state) || !target_state->supportsCharsetBanks()) {
+        return;
+    }
+    const int active_map = target_state->getMapIndex();
+    const int active_room = (target_state->roomGrid().enabled && target_state->activeRoomIndex() >= 0)
+        ? target_state->activeRoomIndex()
+        : -1;
+    const int created = CharsetBanksDialog::importCharsetAsBank(
+        target_state.data(),
+        this,
+        active_map,
+        active_room);
+    if (created >= 0 && isLiveSessionState(target_state)) {
+        showMessageOnStatusBar(
+            tr("Imported charset as %1").arg(target_state->bankName(created)));
+    }
+}
+
+void MainWindow::requestCharacterModeChange(State::CharacterMode mode)
+{
+    const QPointer<State> target_state(getState());
+    if (!isLiveSessionState(target_state) || target_state->characterMode() == mode) {
+        return;
+    }
+    const bool switching_to_bitmap = (mode == State::CHARACTER_MODE_BITMAP_HIRES)
+        || (mode == State::CHARACTER_MODE_BITMAP_MULTICOLOR);
+    if (switching_to_bitmap && target_state->supportsCharsetBanks() && target_state->bankCount() > 1) {
+        const QMessageBox::StandardButton choice = QMessageBox::question(
+            this,
+            tr("Switch to Bitmap Mode"),
+            tr("This project uses %1 charset banks. Bitmap modes use a single charset buffer, so "
+               "extra banks will be flattened to Bank 0 (undoable with Ctrl+Z).\n\nContinue?")
+                .arg(target_state->bankCount()),
+            QMessageBox::Yes | QMessageBox::Cancel,
+            QMessageBox::Cancel);
+        if (!isLiveSessionState(target_state)) {
+            return;
+        }
+        if (choice != QMessageBox::Yes) {
+            onCharacterModeChanged(target_state->characterMode());
+            return;
+        }
+    }
+    target_state->setCharacterMode(mode);
+}
+
+void MainWindow::onCharsetBanksChanged()
+{
+    const State* const state = getState();
+    syncCharsetBankControls();
+    updateCharsetBankActions();
+    updateRoomActions();
+    syncTerrainSelector(state);
+    onTilePropertiesUpdated();
+    _ui->charsetWidget->onTilePropertiesUpdated();
+    _ui->charsetWidget->onCharsetUpdated();
+    _ui->tilesetWidget->onTilePropertiesUpdated();
+    _ui->tilesetWidget->onCharsetUpdated();
+    _ui->tileEditorWidget->onTilePropertiesUpdated();
+    _ui->tileEditorWidget->onCharsetUpdated();
+    _ui->mapWidget->update();
+}
+
+void MainWindow::syncCharsetBankControls()
+{
+    const State* const state = getState();
+    const bool show_bars = (state != nullptr)
+        && state->supportsCharsetBanks()
+        && (state->bankCount() > 1);
+    if (_charsetBankBar != nullptr) {
+        _charsetBankBar->setVisible(show_bars);
+    }
+    if (_tilesetBankBar != nullptr) {
+        _tilesetBankBar->setVisible(show_bars);
+    }
+    if (!show_bars) {
+        return;
+    }
+
+    const int total_banks = state->bankCount();
+    const int active_bank = state->activeBankIndex();
+    const int context_bank = state->effectiveBankForActiveContext();
+    const bool is_inspecting_other = (active_bank != context_bank);
+    const int active_room = (state->roomGrid().enabled && state->activeRoomIndex() >= 0)
+        ? state->activeRoomIndex()
+        : -1;
+    QString bar_label;
+    if (is_inspecting_other) {
+        bar_label = tr("Bank (Inspect):");
+    } else if (active_room >= 0) {
+        bar_label = tr("Bank (R%1):").arg(active_room);
+    } else {
+        bar_label = tr("Bank (Map %1):").arg(state->getMapIndex() + 1);
+    }
+
+    const auto sync_combo = [&](QLabel* label, QComboBox* combo, QToolButton* add_button) {
+        if (label != nullptr) {
+            label->setText(bar_label);
+        }
+        if (combo != nullptr) {
+            const QSignalBlocker blocker(combo);
+            combo->clear();
+            for (int bank_index = 0; bank_index < total_banks; ++bank_index) {
+                const QString custom = state->rawBankName(bank_index);
+                const QString text = custom.isEmpty()
+                    ? tr("Bank %1").arg(bank_index)
+                    : tr("Bank %1: %2").arg(bank_index).arg(custom);
+                combo->addItem(text, bank_index);
+            }
+            combo->setCurrentIndex(std::clamp(active_bank, 0, total_banks - 1));
+        }
+        if (add_button != nullptr) {
+            add_button->setEnabled(total_banks < State::kMaxCharsetBanks);
+        }
+    };
+    sync_combo(_labelCharsetBank, _comboBoxCharsetBank, _btnAddCharsetBank);
+    sync_combo(_labelTilesetBank, _comboBoxTilesetBank, _btnAddTilesetBank);
+}
+
+void MainWindow::updateCharsetBankActions()
+{
+    const State* const state = getState();
+    const bool has_state = (state != nullptr);
+    const bool supported = has_state && state->supportsCharsetBanks();
+    const bool can_add = supported && (state->bankCount() < State::kMaxCharsetBanks);
+    const QString disabled_tip = tr("Charset Banks are only available in Character modes (Hi-Res, Multicolor, ECM)");
+
+    if (_menuCharsetBanks != nullptr) {
+        _menuCharsetBanks->setEnabled(has_state);
+        _menuCharsetBanks->setToolTip(supported ? QString() : disabled_tip);
+    }
+    if (_actionManageCharsetBanks != nullptr) {
+        _actionManageCharsetBanks->setEnabled(supported);
+        _actionManageCharsetBanks->setToolTip(supported ? QString() : disabled_tip);
+    }
+    if (_actionDuplicateCharsetBank != nullptr) {
+        _actionDuplicateCharsetBank->setEnabled(can_add);
+        _actionDuplicateCharsetBank->setToolTip(supported ? QString() : disabled_tip);
+    }
+    if (_actionNewBlankCharsetBank != nullptr) {
+        _actionNewBlankCharsetBank->setEnabled(can_add);
+        _actionNewBlankCharsetBank->setToolTip(supported ? QString() : disabled_tip);
+    }
+    if (_actionImportCharsetBank != nullptr) {
+        _actionImportCharsetBank->setEnabled(can_add);
+        _actionImportCharsetBank->setToolTip(supported ? QString() : disabled_tip);
+    }
+}
+
+void MainWindow::assignBankFromDockSelector(int chosen_bank)
+{
+    commitPendingMetadataEdits();
+    State* const state = getState();
+    if (state == nullptr || !state->supportsCharsetBanks()
+        || chosen_bank < 0 || chosen_bank >= state->bankCount()) {
+        return;
+    }
+    const int active_map = state->getMapIndex();
+    if (state->roomGrid().enabled && state->activeRoomIndex() >= 0) {
+        const int active_room = state->activeRoomIndex();
+        // Selecting the map's default bank clears an explicit room override so
+        // the room cleanly inherits its map default again.
+        const int override_value = (chosen_bank == state->mapBankIndex(active_map)) ? -1 : chosen_bank;
+        state->setRoomBankOverride(active_map, active_room, override_value);
+        state->setActiveBankIndex(chosen_bank);
+        return;
+    }
+    state->setMapBankIndex(active_map, chosen_bank);
+    state->setActiveBankIndex(chosen_bank);
+}

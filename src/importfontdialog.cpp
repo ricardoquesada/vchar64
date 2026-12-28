@@ -60,8 +60,8 @@ limitations under the License.
 #include "kerningpreviewwidget.h"
 #include "palette.h"
 #include "preferences.h"
-#include "selectcolordialog.h"
 #include "state.h"
+#include "ui/dialoghelpers.h"
 
 namespace {
 
@@ -423,27 +423,14 @@ void ImportFontDialog::mousePressEvent(QMouseEvent* event)
             continue;
         }
 
-        const uint8_t previous_color = *binding.target_color;
-        uint8_t* const target_color = binding.target_color;
-        const SelectColorDialog::LivePickResult pick = SelectColorDialog::pickLiveColor(
+        vchar64::ui::PickLiveColorSwatch(
             this,
-            previous_color,
+            *binding.target_color,
             binding.restrict_text_multicolor_foreground,
-            [this, target_color](uint8_t next_color) {
-                *target_color = next_color;
+            [this]() {
                 updateSwatchDisplay();
                 runConversionNow();
             });
-
-        if (pick.accepted) {
-            *target_color = pick.color;
-        } else {
-            *target_color = previous_color;
-            if (pick.previewChanged) {
-                updateSwatchDisplay();
-                runConversionNow();
-            }
-        }
         event->accept();
         return;
     }

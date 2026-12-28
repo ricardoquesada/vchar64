@@ -46,9 +46,9 @@ limitations under the License.
 #include "core/result.h"
 #include "importimagepreviewwidget.h"
 #include "preferences.h"
-#include "selectcolordialog.h"
 #include "state.h"
 #include "stateimport.h"
+#include "ui/dialoghelpers.h"
 
 namespace {
 
@@ -133,7 +133,6 @@ void ImportKoalaDialog::mousePressEvent(QMouseEvent* event)
 
         // Temporarily switch to Manual register selection so live preview reflects the picked swatch,
         // restoring both color and radio selection if the color dialog is canceled.
-        const uint8_t previous_color = _manualBgColors[swatch_index];
         QRadioButton* previous_radio = ui->radioD02xManual;
         if (ui->radioD02xMostUsed->isChecked()) {
             previous_radio = ui->radioD02xMostUsed;
@@ -145,36 +144,22 @@ void ImportKoalaDialog::mousePressEvent(QMouseEvent* event)
             ui->radioD02xManual->setChecked(true);
         }
 
-        const SelectColorDialog::LivePickResult pick = SelectColorDialog::pickLiveColor(
+        vchar64::ui::PickLiveColorSwatch(
             this,
-            previous_color,
-            false,
-            [this, swatch_index](uint8_t color_index) {
-                _manualBgColors[swatch_index] = color_index;
+            _manualBgColors[swatch_index],
+            /*restrictLowEight=*/false,
+            [this]() {
                 updateSwatchDisplay();
                 _validKoalaFile = convert();
                 updateWidgets();
+            },
+            /*forceRefreshOnUnchangedAccept=*/(previous_radio != ui->radioD02xManual),
+            [this, previous_radio]() {
+                if (previous_radio != ui->radioD02xManual) {
+                    const QSignalBlocker block_previous(previous_radio);
+                    previous_radio->setChecked(true);
+                }
             });
-
-        if (pick.accepted) {
-            _manualBgColors[swatch_index] = pick.color;
-            if (!pick.previewChanged && previous_radio != ui->radioD02xManual) {
-                updateSwatchDisplay();
-                _validKoalaFile = convert();
-                updateWidgets();
-            }
-        } else {
-            _manualBgColors[swatch_index] = previous_color;
-            if (previous_radio != ui->radioD02xManual) {
-                const QSignalBlocker block_previous(previous_radio);
-                previous_radio->setChecked(true);
-            }
-            if (pick.previewChanged) {
-                updateSwatchDisplay();
-                _validKoalaFile = convert();
-                updateWidgets();
-            }
-        }
 
         event->accept();
         return;

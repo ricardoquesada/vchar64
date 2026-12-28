@@ -836,7 +836,7 @@ FontKerningDialog::FontKerningDialog(State* state, QWidget* parent)
     if (!_state.isNull()) {
         if (_state->hasFontKerning()) {
             _workingKerning = _state->fontKerning();
-            _workingKerning.normalize(_state->maxTiles(), tilePixelWidth());
+            _workingKerning.normalize(_state->maxTilesAcrossBanks(), tilePixelWidth());
         } else {
             // Auto-initialize unlabeled or hand-drawn projects optically on the local
             // working copy. Canceling the dialog leaves State untouched.

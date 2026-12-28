@@ -132,6 +132,7 @@ limitations under the License.
 #include "core/charsetimagecache.h"
 #include "core/documentimagerenderer.h"
 #include "core/entitylayer.h"
+#include "core/fontkerning.h"
 #include "core/hardwareprofile.h"
 #include "core/keymap.h"
 #include "core/materialpalette.h"
@@ -2152,6 +2153,7 @@ private slots:
     void testWave4UiHardeningAndCacheRetention();
     void testPonytailAuditWave5UiAndScaleRegressions();
     void testAuditWave6NavigatorsDialogsAppAndCachePerformance();
+    void testPonytailAuditSecurityDialogsCanvasesAndViceRegressions();
     void testCaptureDocumentationScreenshots();
 
 private:
@@ -3880,7 +3882,7 @@ void TestGuiWorkflows::testViceStudioWidgetsStandalone()
 
         // Apply Pass-B map discoveries -> "$E000 (16x238)" entry + 1-click Crop 16x119 chip.
         inspector.setStage(ViceViewportToolbar::StageKind::kMap);
-        inspector.setMapDiscoveries(pass_b.mapDiscoveries, false);
+        inspector.setMapDiscoveries(pass_b.mapDiscoveries);
         inspector.refreshThumbnails(
             session.previewState(),
             rambo_snapshot.get(),
@@ -3942,7 +3944,7 @@ void TestGuiWorkflows::testViceStudioWidgetsStandalone()
 
         ViceInspectorPanel single_click_inspector;
         single_click_inspector.setAnalysisResult(pass_a);
-        single_click_inspector.setMapDiscoveries(pass_b.mapDiscoveries, false);
+        single_click_inspector.setMapDiscoveries(pass_b.mapDiscoveries);
 
         QListWidget* const single_click_charset_list = single_click_inspector.findChild<QListWidget*>(QStringLiteral("charsetCandidateListWidget"));
         QListWidget* const single_click_palette_list = single_click_inspector.findChild<QListWidget*>(QStringLiteral("paletteCandidateListWidget"));
@@ -7820,8 +7822,7 @@ void TestGuiWorkflows::testViceScreenAnchoredMapDiscoveryWorkflow()
         statistical_fallback.screenMatchRatio = 0.0;
 
         standalone_inspector.setMapDiscoveries(
-            { live_8bit, live_16bit, live_structural, statistical_fallback },
-            /*isPassA=*/false);
+            { live_8bit, live_16bit, live_structural, statistical_fallback });
         QListWidget* const candidate_list = standalone_inspector.mapCandidateListWidget();
         QVERIFY(candidate_list != nullptr);
         QCOMPARE(candidate_list->count(), 4);
@@ -8598,16 +8599,25 @@ void TestGuiWorkflows::testImportKoalaDialogTakeImportedStateAndAdoption()
         QVERIFY(clicked_import);
         QCOMPARE(doc_tab_bar->count(), tabs_before + 1);
         const int adopted_index = doc_tab_bar->currentIndex();
-        QCOMPARE(doc_tab_bar->tabText(adopted_index), QStringLiteral("koala_cl04_fixture"));
         auto* const relay = main_window->findChild<ActiveDocumentRelay*>();
         QVERIFY(relay != nullptr);
         State* const adopted_state = relay->activeState();
         QVERIFY(adopted_state != nullptr);
+        auto cleanup_adopted = qScopeGuard([main_window, adopted_state, adopted_index]() {
+            if (adopted_state != nullptr) {
+                adopted_state->getUndoStack()->setClean();
+            }
+            main_window->closeDocument(adopted_index);
+        });
+        QVERIFY(adopted_state->isModified());
+        QCOMPARE(doc_tab_bar->tabText(adopted_index), QStringLiteral("koala_cl04_fixture *"));
         QCOMPARE(adopted_state->characterMode(), State::CHARACTER_MODE_MULTICOLOR);
         QCOMPARE(adopted_state->getMapSize(), QSize(40, 25));
         QVERIFY(adopted_state->getLoadedFilename().isEmpty());
 
+        adopted_state->getUndoStack()->setClean();
         QVERIFY(main_window->closeDocument(adopted_index));
+        cleanup_adopted.dismiss();
     }
 }
 
@@ -9636,7 +9646,7 @@ void TestGuiWorkflows::testWave3ViceStudioBitmapSliderHoverInspectAndBankSwitch(
         stale_map.address = 0xBEEFU;
         stale_map.width = 16;
         stale_map.height = 16;
-        inspector->setMapDiscoveries({ stale_map }, /*isPassA=*/false);
+        inspector->setMapDiscoveries({ stale_map });
         QCOMPARE(inspector->mapDiscoveries().size(), size_t { 1U });
         QCOMPARE(inspector->mapDiscoveries()[0].address, uint16_t { 0xBEEFU });
 
@@ -12766,6 +12776,226 @@ void TestGuiWorkflows::testAuditWave6NavigatorsDialogsAppAndCachePerformance()
         QCOMPARE(inspector.stageThumbnailRefreshCount(ViceViewportToolbar::StageKind::kMap), 1);
         QVERIFY(!inspector.isThumbnailStageDirty(ViceViewportToolbar::StageKind::kMap));
         QVERIFY(inspector.isThumbnailStageDirty(ViceViewportToolbar::StageKind::kTileset));
+    }
+}
+
+void TestGuiWorkflows::testPonytailAuditSecurityDialogsCanvasesAndViceRegressions()
+{
+    // 1. #1: POSIX shell injection guard inside double-quoted `${...}` parameter expansion.
+#ifndef Q_OS_WIN
+    {
+        const QString evil_file = QStringLiteral("/tmp/$(echo PWNED)`echo PWNED`a}b.vchar64proj");
+        const QString expanded_default = ExternalCommand::expandMacros(
+            QStringLiteral("printf '%s' \"${OUT:-%projectfile}\""),
+            evil_file,
+            QString(),
+            QString(),
+            /*shellQuote=*/true);
+        const QString expanded_nested = ExternalCommand::expandMacros(
+            QStringLiteral("printf '%s' \"${OUT:-\"%projectfile\"}\""),
+            evil_file,
+            QString(),
+            QString(),
+            /*shellQuote=*/true);
+
+        for (const QString& command : { expanded_default, expanded_nested }) {
+            QProcess shell_process;
+            shell_process.start(QStringLiteral("/bin/sh"), { QStringLiteral("-c"), command });
+            QVERIFY(shell_process.waitForFinished(3000));
+            QCOMPARE(shell_process.exitStatus(), QProcess::NormalExit);
+            QCOMPARE(shell_process.exitCode(), 0);
+            QCOMPARE(QString::fromUtf8(shell_process.readAllStandardOutput()), evil_file);
+        }
+    }
+#endif
+
+    // 2. #2: Windows cmd.exe backslash-before-% and empty-macro quote-parity protection.
+    {
+        const QString expanded_percent = ExternalCommand::expandMacrosForWindows(
+            QStringLiteral("tool.exe \"%projectdir\\%projectname\" --flag"),
+            QStringLiteral("/proj/% --evil.vchar64proj"),
+            QString(),
+            QString(),
+            /*shellQuote=*/true);
+        QVERIFY2(
+            expanded_percent.contains(QStringLiteral("\\\\\"^%\" --evil\" --flag")),
+            qPrintable(expanded_percent));
+
+        const QString expanded_empty = ExternalCommand::expandMacrosForWindows(
+            QStringLiteral("tool.exe \"C:\\dir\\%exportfile\" --flag"),
+            QString(),
+            QString(),
+            QString(),
+            /*shellQuote=*/true);
+        QCOMPARE(expanded_empty, QStringLiteral("tool.exe \"C:\\dir\\\\\" --flag"));
+    }
+
+    // 3. #3: MainWindow::adoptDocument(..., markDirty=true) marks imported/cloned docs modified.
+    {
+        MainWindow* const main_window = MainWindow::getInstance();
+        QVERIFY(main_window != nullptr);
+        QTabBar* const doc_tab_bar = main_window->findChild<QTabBar*>(QStringLiteral("documentTabBar"));
+        auto adopted_document = std::make_unique<State>();
+        State* const adopted_state = adopted_document.get();
+        QVERIFY(main_window->adoptDocument(std::move(adopted_document), /*markDirty=*/true) != nullptr);
+        const int adopted_tab = (doc_tab_bar != nullptr) ? doc_tab_bar->currentIndex() : -1;
+        const auto cleanup_adopted = qScopeGuard([main_window, adopted_state, adopted_tab]() {
+            if (adopted_state != nullptr) {
+                adopted_state->getUndoStack()->setClean();
+            }
+            if (adopted_tab >= 0) {
+                static_cast<void>(main_window->closeDocument(adopted_tab));
+            }
+        });
+        QVERIFY(adopted_state->isModified());
+        QVERIFY(!adopted_state->getUndoStack()->canUndo());
+    }
+
+    // 4. #5: FontKerningDialog preserves inactive larger bank kerning metrics and pairs on OK.
+    {
+        State state;
+        state.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
+        QVERIFY(state.setTilePropertiesDirect(State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 16 }));
+        const int bank1 = state.addCharsetBank(QStringLiteral("Bank1"), 0);
+        QCOMPARE(bank1, 1);
+        state.setActiveBankIndex(bank1);
+        QVERIFY(state.setTilePropertiesDirect(State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 64 }));
+        vchar64::FontKerningTable kerning;
+        kerning.enabled = true;
+        kerning.normalize(64, 8);
+        kerning.glyphs[20].codePoint = U'A';
+        kerning.glyphs[20].advanceWidth = 5U;
+        kerning.glyphs[21].codePoint = U'V';
+        kerning.pairs.push_back(vchar64::KerningPair { 20U, 21U, -2 });
+        state.setFontKerningDirect(kerning);
+
+        state.setActiveBankIndex(0);
+        QCOMPARE(state.maxTiles(), 16);
+        QCOMPARE(state.maxTilesAcrossBanks(), 64);
+
+        FontKerningDialog dialog(&state);
+        static_cast<QDialog&>(dialog).accept();
+        QCOMPARE(state.fontKerning().glyphs.size(), size_t { 64U });
+        QCOMPARE(state.fontKerning().glyphs[20].codePoint, char32_t { U'A' });
+        QCOMPARE(state.fontKerning().glyphs[20].advanceWidth, uint16_t { 5U });
+        QCOMPARE(state.fontKerning().pairs.size(), size_t { 1U });
+        QCOMPARE(state.fontKerning().pairs[0].deltaPx, int16_t { -2 });
+    }
+
+    // 5. #7: TerrainEditorDialog adding multiple terrain sets across vector reallocation is safe.
+    {
+        State state;
+        vchar64::TerrainSet initial;
+        initial.name = QStringLiteral("Walls 1");
+        initial.matchType = vchar64::TerrainMatchType::kEdge4;
+        initial.terrains.push_back(vchar64::TerrainEntry { QStringLiteral("Wall"), QColor(200, 100, 50) });
+        state.setTerrainSetsDirect({ initial });
+
+        TerrainEditorDialog dialog(state);
+        QPushButton* add_walls_button = nullptr;
+        for (QPushButton* const button : dialog.findChildren<QPushButton*>()) {
+            if (button->text().contains(QStringLiteral("Edge"))) {
+                add_walls_button = button;
+                break;
+            }
+        }
+        QVERIFY(add_walls_button != nullptr);
+        for (int i = 0; i < 4; ++i) {
+            add_walls_button->click();
+        }
+        dialog.accept();
+        QCOMPARE(dialog.resultTerrainSets().size(), size_t { 5U });
+    }
+
+    // 6. #10: BigCharWidget respects Room Grid color override when painting PEN_MULTICOLOR1/2.
+    {
+        State state;
+        state.setCharacterModeDirect(State::CHARACTER_MODE_MULTICOLOR);
+        state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_GLOBAL);
+        state.setPenColorDirect(State::PEN_BACKGROUND, 0U);
+        state.setPenColorDirect(State::PEN_MULTICOLOR1, 2U);
+        state.setPenColorDirect(State::PEN_MULTICOLOR2, 3U);
+        // Foreground < 8 keeps the base state in Hi-Res.
+        state.setPenColorDirect(State::PEN_FOREGROUND, 1U);
+        state.setMapSize(QSize(40, 24));
+        state.clearUndoStack();
+        State::RoomGridConfig grid;
+        grid.enabled = true;
+        grid.roomSize = QSize(20, 12);
+        state.setRoomGridDirect(grid);
+        State::RoomColorOverride room_multicolor_override;
+        room_multicolor_override.enabled = true;
+        // Foreground 10 (>= 8) enables Multicolor for this room.
+        room_multicolor_override.penColors = { 0U, 2U, 3U, 10U, 0U };
+        state.setRoomColorOverrideDirect(0, 0, room_multicolor_override);
+        state.setActiveRoomIndex(0);
+        QVERIFY(state.shouldBeDisplayedInMulticolorInActiveRoom(0));
+        QVERIFY(!state.shouldBeDisplayedInMulticolor2(0));
+
+        BigCharWidget editor;
+        editor.setActiveState(&state);
+        editor.resize(256, 256);
+        editor.show();
+        QCoreApplication::processEvents();
+
+        state.setSelectedPen(State::PEN_MULTICOLOR2);
+        const QPointF widget_point(128.5, 128.5);
+        QMouseEvent press(
+            QEvent::MouseButtonPress,
+            widget_point,
+            editor.mapToGlobal(widget_point),
+            Qt::LeftButton,
+            Qt::LeftButton,
+            Qt::NoModifier);
+        QCoreApplication::sendEvent(&editor, &press);
+        QMouseEvent release(
+            QEvent::MouseButtonRelease,
+            widget_point,
+            editor.mapToGlobal(widget_point),
+            Qt::LeftButton,
+            Qt::NoButton,
+            Qt::NoModifier);
+        QCoreApplication::sendEvent(&editor, &release);
+
+        // PEN_MULTICOLOR2 writes 2-bit pair `10` (value 2), NOT remapped to `11` (3).
+        QCOMPARE(state.tileGetPen(0, QPoint(4, 4)), static_cast<int>(State::PEN_MULTICOLOR2));
+    }
+
+    // 7. #17: ImportImagePreviewWidget selection drag/clear and ImportImageDialog load+import.
+    {
+        ImportImagePreviewWidget preview;
+        preview.setDoubleWideMulticolor(true);
+        preview.setImage(QImage(64, 64, QImage::Format_ARGB32));
+        preview.resize(256, 256);
+        preview.show();
+        QCoreApplication::processEvents();
+        QVERIFY(preview.selectedRegion().isEmpty());
+        preview.clearSelection();
+        QVERIFY(preview.selectedRegion().isEmpty());
+
+        QTemporaryDir temp_dir;
+        QVERIFY(temp_dir.isValid());
+        const QString png_path = temp_dir.filePath(QStringLiteral("sample.png"));
+        QImage sample(32, 32, QImage::Format_ARGB32);
+        sample.fill(QColor(0, 0, 0));
+        for (int y = 0; y < 16; ++y) {
+            for (int x = 0; x < 16; ++x) {
+                sample.setPixelColor(x, y, QColor(255, 255, 255));
+            }
+        }
+        QVERIFY(sample.save(png_path, "PNG"));
+
+        ImportImageDialog dialog;
+        dialog.setFilepath(png_path);
+        QCoreApplication::processEvents();
+        QPushButton* const import_button = dialog.findChild<QPushButton*>(QStringLiteral("pushButtonImport"));
+        QVERIFY(import_button != nullptr);
+        QVERIFY(import_button->isEnabled());
+        import_button->click();
+        QCOMPARE(dialog.result(), static_cast<int>(QDialog::Accepted));
+        std::unique_ptr<State> imported = dialog.takeImportedState();
+        QVERIFY(imported != nullptr);
+        QVERIFY(imported->getMapSize().width() >= 1);
     }
 }
 

@@ -56,8 +56,8 @@ limitations under the License.
 #include "core/result.h"
 #include "importimagepreviewwidget.h"
 #include "preferences.h"
-#include "selectcolordialog.h"
 #include "state.h"
+#include "ui/dialoghelpers.h"
 
 namespace {
 
@@ -292,26 +292,14 @@ void ImportImageDialog::mousePressEvent(QMouseEvent* event)
     if (ui->widgetAlphaMatte->isEnabled()) {
         const QPoint local_pos = ui->widgetAlphaMatte->mapFrom(this, event->pos());
         if (ui->widgetAlphaMatte->rect().contains(local_pos)) {
-            const uint8_t previous_color = _alphaMatteColor;
-            const SelectColorDialog::LivePickResult pick = SelectColorDialog::pickLiveColor(
+            vchar64::ui::PickLiveColorSwatch(
                 this,
-                previous_color,
-                false,
-                [this](uint8_t color_index) {
-                    _alphaMatteColor = color_index;
+                _alphaMatteColor,
+                /*restrictLowEight=*/false,
+                [this]() {
                     updateSwatchDisplay();
                     runConversionNow();
                 });
-
-            if (pick.accepted) {
-                _alphaMatteColor = pick.color;
-            } else {
-                _alphaMatteColor = previous_color;
-                if (pick.previewChanged) {
-                    updateSwatchDisplay();
-                    runConversionNow();
-                }
-            }
             event->accept();
             return;
         }
@@ -341,40 +329,25 @@ void ImportImageDialog::mousePressEvent(QMouseEvent* event)
         uint8_t& target_color = (swatch_index < 4U)
             ? _manualBgColors[swatch_index]
             : _manualGlobalFg;
-        const uint8_t previous_color = target_color;
 
         {
             const QSignalBlocker block_register_mode(ui->comboRegisterMode);
             ui->comboRegisterMode->setCurrentIndex(2);
         }
 
-        const SelectColorDialog::LivePickResult pick = SelectColorDialog::pickLiveColor(
+        vchar64::ui::PickLiveColorSwatch(
             this,
-            previous_color,
+            target_color,
             mask_text_multicolor_foreground,
-            [this, &target_color](uint8_t color_index) {
-                target_color = color_index;
+            [this]() {
                 updateSwatchDisplay();
                 runConversionNow();
-            });
-
-        if (pick.accepted) {
-            target_color = pick.color;
-            if (!pick.previewChanged && previous_register_index != 2) {
-                updateSwatchDisplay();
-                runConversionNow();
-            }
-        } else {
-            target_color = previous_color;
-            {
+            },
+            /*forceRefreshOnUnchangedAccept=*/(previous_register_index != 2),
+            [this, previous_register_index]() {
                 const QSignalBlocker block_register_mode(ui->comboRegisterMode);
                 ui->comboRegisterMode->setCurrentIndex(previous_register_index);
-            }
-            if (pick.previewChanged) {
-                updateSwatchDisplay();
-                runConversionNow();
-            }
-        }
+            });
 
         event->accept();
         return;

@@ -99,9 +99,7 @@ public:
     void setTilesetDiscoveries(const std::vector<vchar64::vice::TilesetDiscovery>& tilesets);
 
     // Replaces only the Map candidates (e.g., after Pass-B map scan).
-    void setMapDiscoveries(
-        const std::vector<vchar64::vice::MapDiscovery>& discoveries,
-        bool isPassA = false);
+    void setMapDiscoveries(const std::vector<vchar64::vice::MapDiscovery>& discoveries);
 
     // Re-renders UI-thread thumbnails for Charset, Tileset, Map, and Bitmap
     // candidates against the active preview State and snapshot. Skips Map
@@ -129,7 +127,6 @@ public:
     void markAllThumbnailStagesDirty() noexcept;
     void markThumbnailStageDirty(ViceViewportToolbar::StageKind stage) noexcept;
     [[nodiscard]] bool isThumbnailStageDirty(ViceViewportToolbar::StageKind stage) const noexcept;
-    [[nodiscard]] ViceViewportToolbar::StageKind currentStage() const noexcept { return _currentStage; }
     // Counts how many times each stage's thumbnails were actually rendered
     // (intended for headless regression tests).
     [[nodiscard]] int stageThumbnailRefreshCount(ViceViewportToolbar::StageKind stage) const noexcept;
@@ -288,7 +285,6 @@ private:
 
     bool _scanning = false;
     int _cropCandidateIndex = -1;
-    ViceViewportToolbar::StageKind _currentStage = ViceViewportToolbar::StageKind::kCharset;
     uint32_t _dirtyThumbnailStages = 0U;
     std::array<int, 4> _stageThumbnailRefreshCounts { };
 
