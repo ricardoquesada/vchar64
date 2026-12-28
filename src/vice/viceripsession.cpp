@@ -262,11 +262,6 @@ void ViceRipSession::setExtraCharsetAddresses(const std::vector<uint16_t>& addre
     _extraCharsetAddresses = std::move(normalized);
 }
 
-void ViceRipSession::clearExtraCharsetAddresses() noexcept
-{
-    _extraCharsetAddresses.clear();
-}
-
 const std::vector<uint16_t>& ViceRipSession::extraCharsetAddresses() const noexcept
 {
     return _extraCharsetAddresses;
@@ -297,6 +292,25 @@ void ViceRipSession::setConfig(const ViceRipConfig& incoming_config)
         next_config.ramBank = std::clamp(next_config.ramBank, 0, max_bank);
     } else {
         next_config.ramBank = std::clamp(next_config.ramBank, 0, kMaxC128RamBanks - 1);
+    }
+
+    // Auto-clear carried-over Live-Screen / HUD-skip map overrides when the
+    // caller scrubs Screen RAM (in Live Screen mode) or Color RAM without
+    // supplying replacement override buffers.
+    if (next_config.mapRamAddress < 0 && old_config.screenRamAddress != next_config.screenRamAddress) {
+        if (!old_config.customMapCellsOverride.empty()
+            && next_config.customMapCellsOverride == old_config.customMapCellsOverride) {
+            next_config.customMapCellsOverride.clear();
+        }
+        if (!old_config.customMapColorsOverride.empty()
+            && next_config.customMapColorsOverride == old_config.customMapColorsOverride) {
+            next_config.customMapColorsOverride.clear();
+        }
+    }
+    if (old_config.colorRamAddress != next_config.colorRamAddress
+        && !old_config.customMapColorsOverride.empty()
+        && next_config.customMapColorsOverride == old_config.customMapColorsOverride) {
+        next_config.customMapColorsOverride.clear();
     }
 
     // Auto-clear a carried-over mapCropRect whenever map geometry, map address,
@@ -596,16 +610,6 @@ bool ViceRipSession::hasPendingDirtyStages() const noexcept
         && (_needsFullReset || (_previewState == nullptr) || (_dirtyStages != StageMask(RipDirtyStage::kNone)));
 }
 
-uint32_t ViceRipSession::pendingDirtyStages() const noexcept
-{
-    if (!_snapshot) {
-        return StageMask(RipDirtyStage::kNone);
-    }
-    return (_needsFullReset || (_previewState == nullptr))
-        ? StageMask(RipDirtyStage::kAll)
-        : _dirtyStages;
-}
-
 const State* ViceRipSession::previewState() const noexcept
 {
     return _previewState.get();
@@ -854,12 +858,17 @@ ViceMergePayload ViceRipSession::buildFinalizedMergePayload(
     }
     payload.tileProperties = _previewState->getTileProperties();
     payload.tileTable = _previewState->tileTable();
-    payload.tileColors = _previewState->tileColors();
-    payload.charColors = _previewState->charColors();
     payload.foregroundColorMode = _previewState->getForegroundColorMode();
-    payload.hasExplicitTileOrCharColors = (_config.tileOrCharColorRamAddress >= 0)
-        || (payload.foregroundColorMode == State::FOREGROUND_COLOR_PER_TILE)
-        || (payload.foregroundColorMode == State::FOREGROUND_COLOR_PER_CHAR_DEF);
+    const bool has_explicit_color_ram = (_config.tileOrCharColorRamAddress >= 0);
+    const bool has_per_tile_colors = has_explicit_color_ram
+        || (payload.foregroundColorMode == State::FOREGROUND_COLOR_PER_TILE);
+    if (has_per_tile_colors) {
+        payload.tileColors = _previewState->tileColors();
+    }
+    if (has_explicit_color_ram) {
+        payload.charColors = _previewState->charColors();
+    }
+    payload.hasExplicitTileOrCharColors = has_per_tile_colors;
     payload.charMaterials = _previewState->charMaterials();
     payload.vicBgColors = {
         static_cast<uint8_t>(_previewState->getGlobalColorForPen(State::PEN_BACKGROUND) & 0x0F),

@@ -42,6 +42,7 @@ namespace {
 
 constexpr int kBitmapScreenCells = 1000;
 constexpr uint16_t kMaxAlignedCharsetAddress = 0xF800U;
+constexpr uint16_t kMaxAlignedBitmapAddress = 0xE000U;
 constexpr uint16_t kMaxAlignedScreenAddress = 0xFC00U;
 
 // Clamps `raw_size` to the maximum number of cells that fit inside a single
@@ -199,8 +200,12 @@ int EffectiveMaxTilesForConfig(const ViceRipConfig& config) noexcept
 
 bool RecipeRequiresUnalignedAddresses(const ViceRipConfig& config) noexcept
 {
-    return ((config.charsetOrBitmapAddress % 2048U) != 0U)
-        || (config.charsetOrBitmapAddress > kMaxAlignedCharsetAddress)
+    const bool unaligned_primary = config.pictureRipMode
+        ? (((config.charsetOrBitmapAddress % 0x2000U) != 0U)
+              || (config.charsetOrBitmapAddress > kMaxAlignedBitmapAddress))
+        : (((config.charsetOrBitmapAddress % 2048U) != 0U)
+              || (config.charsetOrBitmapAddress > kMaxAlignedCharsetAddress));
+    return unaligned_primary
         || ((config.screenRamAddress % 1024U) != 0U)
         || (config.screenRamAddress > kMaxAlignedScreenAddress);
 }
@@ -283,31 +288,14 @@ RippedTilesetData RipTilesetTable(
     for (int tile_index = 0; tile_index < tile_count; ++tile_index) {
         for (int sub_y = 0; sub_y < tile_height; ++sub_y) {
             for (int sub_x = 0; sub_x < tile_width; ++sub_x) {
-                uint32_t source_offset = 0U;
-                switch (config.tileLayout) {
-                case ViceTileLayout::kInterleavedRowMajorFlipY:
-                    source_offset = static_cast<uint32_t>(tile_index) * static_cast<uint32_t>(tile_area)
-                        + static_cast<uint32_t>(tile_height - 1 - sub_y) * static_cast<uint32_t>(tile_width)
-                        + static_cast<uint32_t>(sub_x);
-                    break;
-                case ViceTileLayout::kInterleavedColMajor:
-                    source_offset = static_cast<uint32_t>(tile_index) * static_cast<uint32_t>(tile_area)
-                        + static_cast<uint32_t>(sub_x) * static_cast<uint32_t>(tile_height)
-                        + static_cast<uint32_t>(sub_y);
-                    break;
-                case ViceTileLayout::kPlanarRowMajor:
-                    source_offset = (static_cast<uint32_t>(sub_y) * static_cast<uint32_t>(tile_width)
-                                        + static_cast<uint32_t>(sub_x))
-                            * static_cast<uint32_t>(tile_count)
-                        + static_cast<uint32_t>(tile_index);
-                    break;
-                case ViceTileLayout::kInterleavedRowMajor:
-                default:
-                    source_offset = static_cast<uint32_t>(tile_index) * static_cast<uint32_t>(tile_area)
-                        + static_cast<uint32_t>(sub_y) * static_cast<uint32_t>(tile_width)
-                        + static_cast<uint32_t>(sub_x);
-                    break;
-                }
+                const uint32_t source_offset = ResolveViceTileTableOffset(
+                    tile_index,
+                    sub_x,
+                    sub_y,
+                    tile_width,
+                    tile_height,
+                    tile_count,
+                    config.tileLayout);
                 const size_t dest_index = static_cast<size_t>(tile_index) * tile_area
                     + static_cast<size_t>(sub_y) * static_cast<size_t>(tile_width)
                     + static_cast<size_t>(sub_x);
@@ -400,6 +388,25 @@ RippedMapData RipMapBuffers(
             }
         } else {
             result.colorCells.assign(map_cells_count, State::TILE_COLORS_DEFAULT);
+            const int tile_width = std::max(1, config.tileSize.width());
+            const int tile_height = std::max(1, config.tileSize.height());
+            const bool sample_live_screen_stride = !is_custom_map
+                && (config.tilesetMode != ViceTilesetMode::kStandard1x1);
+            for (int y = 0; y < map_height; ++y) {
+                for (int x = 0; x < map_width; ++x) {
+                    const size_t dest_index = static_cast<size_t>(y) * static_cast<size_t>(map_width)
+                        + static_cast<size_t>(x);
+                    size_t color_index = dest_index;
+                    if (sample_live_screen_stride) {
+                        const size_t screen_x = static_cast<size_t>(x) * static_cast<size_t>(tile_width);
+                        const size_t screen_y = static_cast<size_t>(y) * static_cast<size_t>(tile_height);
+                        if (screen_x < 40U && screen_y < 25U) {
+                            color_index = screen_y * 40U + screen_x;
+                        }
+                    }
+                    result.colorCells[dest_index] = ReadColorRamNibble(ram_64k, color_ram_1024, config, color_index);
+                }
+            }
         }
         return result;
     }

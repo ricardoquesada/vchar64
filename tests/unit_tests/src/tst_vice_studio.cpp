@@ -308,6 +308,7 @@ private slots:
     void testApplyViceMergeToStateMultiCharsetBanksAndUndoRedo();
     void testWave2ViceMergeBankBindingBeforeMapReplaceAndNewTab();
     void testWave3VicClusterPassBScanSessionClearAndCapacity();
+    void testPonytailAuditWave5ViceRegressions();
 };
 
 void TestViceStudio::initTestCase()
@@ -7455,6 +7456,145 @@ void TestViceStudio::testWave3VicClusterPassBScanSessionClearAndCapacity()
         QVERIFY(vchar64::CheckViceMergeMapCapacity(target, QSize(40, 25), vchar64::ViceMapMergeMode::kAddNewMapTab).isOk());
         QVERIFY(!vchar64::CheckViceMergeMapCapacity(target, QSize(0, 10), vchar64::ViceMapMergeMode::kAddNewMapTab).isOk());
         QVERIFY(!vchar64::CheckViceMergeMapCapacity(target, QSize(State::kMaxMapDim + 1, 10), vchar64::ViceMapMergeMode::kReplaceActiveMap).isOk());
+    }
+}
+
+void TestViceStudio::testPonytailAuditWave5ViceRegressions()
+{
+    // 1. [#4] RecipeRequiresUnalignedAddresses uses 8 KiB ($2000) alignment and
+    //    $E000 cap when pictureRipMode is true, and 2 KiB / $F800 in text modes.
+    {
+        vchar64::vice::ViceRipConfig cfg;
+        cfg.screenRamAddress = 0x0400U;
+        cfg.pictureRipMode = true;
+
+        cfg.charsetOrBitmapAddress = 0x2800U;
+        QVERIFY(vchar64::vice::RecipeRequiresUnalignedAddresses(cfg));
+
+        cfg.charsetOrBitmapAddress = 0xE000U;
+        QVERIFY(!vchar64::vice::RecipeRequiresUnalignedAddresses(cfg));
+
+        cfg.charsetOrBitmapAddress = 0xF000U;
+        QVERIFY(vchar64::vice::RecipeRequiresUnalignedAddresses(cfg));
+
+        cfg.charsetOrBitmapAddress = 0xF800U;
+        QVERIFY(vchar64::vice::RecipeRequiresUnalignedAddresses(cfg));
+
+        cfg.pictureRipMode = false;
+        cfg.charsetOrBitmapAddress = 0xF800U;
+        QVERIFY(!vchar64::vice::RecipeRequiresUnalignedAddresses(cfg));
+    }
+
+    // 2. [#5] Scrubbing colorRamAddress or screenRamAddress after selecting a
+    //    Live-Screen tileset clears carried-over custom map/color overrides and
+    //    updates the preview buffers from the new RAM addresses.
+    {
+        std::array<uint8_t, 65536> ram { };
+        std::array<uint8_t, 1024> color_ram { };
+        std::fill(color_ram.begin(), color_ram.end(), uint8_t { 2U });
+        // Screen 1 at $0400 holds screen code 4; Screen 2 at $0800 holds screen code 9.
+        std::fill_n(ram.begin() + 0x0400, 1000, uint8_t { 4U });
+        std::fill_n(ram.begin() + 0x0800, 1000, uint8_t { 9U });
+        // Custom Color RAM at $5000 holds color 6.
+        std::fill_n(ram.begin() + 0x5000, 1024, uint8_t { 6U });
+
+        std::array<uint8_t, 64> vic { };
+        vic[0x11U] = 0x1BU;
+        vic[0x18U] = 0x14U;
+        const vchar64::Result<std::shared_ptr<const vchar64::vice::ViceSnapshot>> snap
+            = vchar64::vice::ViceSnapshot::fromRawMemory({ ram }, color_ram, vic, 0x03U, false, QStringLiteral("LiveOverrideScrub"));
+        QVERIFY(snap.isOk());
+
+        vchar64::vice::ViceRipSession session;
+        session.setSnapshot(snap.value());
+        vchar64::vice::ViceRipConfig cfg = vchar64::vice::ViceRipSession::makeDefaultConfig(*snap.value());
+        cfg.mapRamAddress = -1;
+        cfg.mapSize = QSize(40, 25);
+        cfg.foregroundColorMode = static_cast<uint8_t>(State::FOREGROUND_COLOR_PER_CHAR);
+        cfg.customMapCellsOverride.assign(1000U, uint16_t { 12U });
+        cfg.customMapColorsOverride.assign(1000U, uint8_t { 3U });
+        session.setConfig(cfg);
+        QVERIFY(session.syncDirtyStages() != 0U);
+        QCOMPARE(session.previewState()->getTileIndexFromMap(QPoint(0, 0)), 12);
+        QCOMPARE(session.previewState()->getColorFromMap(QPoint(0, 0)), 3);
+
+        // Scrub Color RAM to $5000 while keeping carried-over overrides in config:
+        // customMapColorsOverride must clear and preview colors must switch to 6.
+        cfg = session.config();
+        cfg.colorRamAddress = 0x5000;
+        session.setConfig(cfg);
+        QVERIFY(session.config().customMapColorsOverride.empty());
+        QVERIFY(!session.config().customMapCellsOverride.empty());
+        QVERIFY(session.syncDirtyStages() != 0U);
+        QCOMPARE(session.previewState()->getTileIndexFromMap(QPoint(0, 0)), 12);
+        QCOMPARE(session.previewState()->getColorFromMap(QPoint(0, 0)), 6);
+
+        // Scrub Screen RAM to $0800 in Live Screen mode:
+        // customMapCellsOverride must clear and preview cells must switch to 9.
+        cfg = session.config();
+        cfg.screenRamAddress = 0x0800U;
+        session.setConfig(cfg);
+        QVERIFY(session.config().customMapCellsOverride.empty());
+        QVERIFY(session.syncDirtyStages() != 0U);
+        QCOMPARE(session.previewState()->getTileIndexFromMap(QPoint(0, 0)), 9);
+        QCOMPARE(session.previewState()->getColorFromMap(QPoint(0, 0)), 6);
+    }
+
+    // 3. [#6] Merging a One-Per-Tile VICE tileset without a RAM color table
+    //    (tileOrCharColorRamAddress == -1) preserves target project's custom charColors.
+    {
+        std::array<uint8_t, 65536> ram { };
+        std::array<uint8_t, 1024> color_ram { };
+        // 2x2 Arbitrary tile table at $3000 with 4 tiles.
+        ram[0x3000] = 0U;
+        ram[0x3001] = 1U;
+        ram[0x3002] = 2U;
+        ram[0x3003] = 3U;
+        std::fill_n(color_ram.begin(), 1000, uint8_t { 7U });
+
+        std::array<uint8_t, 64> vic { };
+        vic[0x11U] = 0x1BU;
+        vic[0x18U] = 0x14U;
+        const vchar64::Result<std::shared_ptr<const vchar64::vice::ViceSnapshot>> snap
+            = vchar64::vice::ViceSnapshot::fromRawMemory({ ram }, color_ram, vic, 0x03U, false, QStringLiteral("PerTileMerge"));
+        QVERIFY(snap.isOk());
+
+        vchar64::vice::ViceRipSession session;
+        session.setSnapshot(snap.value());
+        vchar64::vice::ViceRipConfig cfg = vchar64::vice::ViceRipSession::makeDefaultConfig(*snap.value());
+        cfg.tilesetMode = vchar64::vice::ViceTilesetMode::kTileTable;
+        cfg.tileTableAddress = 0x3000U;
+        cfg.tileSize = QSize(2, 2);
+        cfg.tileCount = 4;
+        cfg.tileOrCharColorRamAddress = -1;
+        cfg.foregroundColorMode = static_cast<uint8_t>(State::FOREGROUND_COLOR_PER_TILE);
+        session.setConfig(cfg);
+        QVERIFY(session.syncDirtyStages() != 0U);
+
+        vchar64::ViceMergeSelection sel;
+        sel.importCharset = false;
+        sel.importTileset = true;
+        sel.importMaterials = false;
+        sel.importMap = false;
+        sel.importVicColors = false;
+
+        const vchar64::ViceMergePayload payload = session.buildFinalizedMergePayload(sel);
+        QVERIFY(payload.hasExplicitTileOrCharColors);
+        QVERIFY(!payload.tileColors.empty());
+        QVERIFY(payload.charColors.empty());
+
+        State target;
+        target.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
+        target.setCharColorDirect(3, 5U);
+        target.setCharColorDirect(42, 9U);
+        target.clearUndoStack();
+
+        const vchar64::Result<vchar64::ImportReport> merged
+            = vchar64::ApplyViceMergeToState(target, payload, sel);
+        QVERIFY2(merged.isOk(), qPrintable(merged.isOk() ? QString() : merged.error().detail));
+        QCOMPARE(target.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_TILE);
+        QCOMPARE(target.charColors()[3], uint8_t { 5U });
+        QCOMPARE(target.charColors()[42], uint8_t { 9U });
     }
 }
 

@@ -99,8 +99,6 @@ public:
     // banks alongside the primary charset (sorted ascending and deduplicated;
     // never persisted in ViceRipRecipe).
     void setExtraCharsetAddresses(const std::vector<uint16_t>& addresses);
-    // Clears all session-only extra charset RAM addresses.
-    void clearExtraCharsetAddresses() noexcept;
     // Returns the stored (sorted, deduplicated) extra charset RAM addresses.
     [[nodiscard]] const std::vector<uint16_t>& extraCharsetAddresses() const noexcept;
     // Returns the active extra charset RAM addresses that will be imported as
@@ -143,8 +141,6 @@ public:
     // Returns true when a snapshot is bound and at least one dirty stage is
     // pending.
     [[nodiscard]] bool hasPendingDirtyStages() const noexcept;
-    // Returns the raw pending RipDirtyStage bitmask.
-    [[nodiscard]] uint32_t pendingDirtyStages() const noexcept;
 
     // Returns the persistent preview State (null before first syncDirtyStages()
     // with a snapshot).

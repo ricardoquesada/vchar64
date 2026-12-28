@@ -232,23 +232,15 @@ inline void AccumulateFormulaicSeamSample(
     int tile_count,
     vchar64::vice::ViceTileLayout layout) noexcept
 {
-    const int tile_area = tile_width * tile_height;
-    int offset = 0;
-    switch (layout) {
-    case vchar64::vice::ViceTileLayout::kInterleavedRowMajorFlipY:
-        offset = tile_index * tile_area + (tile_height - 1 - sub_y) * tile_width + sub_x;
-        break;
-    case vchar64::vice::ViceTileLayout::kInterleavedColMajor:
-        offset = tile_index * tile_area + sub_x * tile_height + sub_y;
-        break;
-    case vchar64::vice::ViceTileLayout::kPlanarRowMajor:
-        offset = (sub_y * tile_width + sub_x) * tile_count + tile_index;
-        break;
-    case vchar64::vice::ViceTileLayout::kInterleavedRowMajor:
-        offset = tile_index * tile_area + sub_y * tile_width + sub_x;
-        break;
-    }
-    return ReadRam(ram_64k, table_address + offset);
+    const uint32_t offset = vchar64::vice::ResolveViceTileTableOffset(
+        tile_index,
+        sub_x,
+        sub_y,
+        tile_width,
+        tile_height,
+        tile_count,
+        layout);
+    return ReadRam(ram_64k, table_address + static_cast<int>(offset));
 }
 
 // Computes the character index for visual coordinates `(sub_x, sub_y)` inside

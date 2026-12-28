@@ -290,6 +290,40 @@ struct RippedPaletteData {
     }
 }
 
+// Resolves the linear byte offset inside a RAM-backed tile table for
+// sub-character `(subX, subY)` of `tileIndex` under `layout`.
+[[nodiscard]] constexpr uint32_t ResolveViceTileTableOffset(
+    int tileIndex,
+    int subX,
+    int subY,
+    int tileWidth,
+    int tileHeight,
+    int tileCount,
+    ViceTileLayout layout) noexcept
+{
+    const uint32_t tile_area = static_cast<uint32_t>(tileWidth) * static_cast<uint32_t>(tileHeight);
+    switch (layout) {
+    case ViceTileLayout::kInterleavedRowMajorFlipY:
+        return static_cast<uint32_t>(tileIndex) * tile_area
+            + static_cast<uint32_t>(tileHeight - 1 - subY) * static_cast<uint32_t>(tileWidth)
+            + static_cast<uint32_t>(subX);
+    case ViceTileLayout::kInterleavedColMajor:
+        return static_cast<uint32_t>(tileIndex) * tile_area
+            + static_cast<uint32_t>(subX) * static_cast<uint32_t>(tileHeight)
+            + static_cast<uint32_t>(subY);
+    case ViceTileLayout::kPlanarRowMajor:
+        return (static_cast<uint32_t>(subY) * static_cast<uint32_t>(tileWidth)
+                   + static_cast<uint32_t>(subX))
+            * static_cast<uint32_t>(tileCount)
+            + static_cast<uint32_t>(tileIndex);
+    case ViceTileLayout::kInterleavedRowMajor:
+    default:
+        return static_cast<uint32_t>(tileIndex) * tile_area
+            + static_cast<uint32_t>(subY) * static_cast<uint32_t>(tileWidth)
+            + static_cast<uint32_t>(subX);
+    }
+}
+
 // Extracts 2,048 charset bytes (Text/ECM) or 8,000 bitmap bytes
 // (pictureRipMode) from ram64k.
 [[nodiscard]] State::CharsetBuffer RipCharsetBytes(
