@@ -151,6 +151,8 @@ private slots:
     void testPonytailAuditTerrainMaskPreservation();
     void testMultiBankOptimizationActiveOnlyAndAllBanksIsolation();
     void testWave1MultiBankFormulaicToArbitraryAndAllBanksUnchanged();
+    void testMultiBankOptimizationPreservesUpperBankFontKerning();
+    void testAuditWave6MultiBankFastPathMixedRoomOverridesAndNonOverrides();
 
 private:
     int _savedPalette = Palette::PEPTO;
@@ -2891,6 +2893,245 @@ void TestAssetOptimizer::testWave1MultiBankFormulaicToArbitraryAndAllBanksUnchan
         QVERIFY(!state.isArbitraryTileLayout());
         QCOMPARE(state.maxTilesForBank(0), 64);
         QCOMPARE(state.maxTilesForBank(1), 64);
+    }
+}
+
+void TestAssetOptimizer::testMultiBankOptimizationPreservesUpperBankFontKerning()
+{
+    const auto build_two_bank_state = [](State& state) {
+        state.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
+        state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_GLOBAL);
+
+        // Map 0 (bound to Bank 0) references only tiles 0..3; Map 1 (bound to Bank 1)
+        // references all 20 tiles (0..19) so Bank 1 retains 20 tiles under optimization.
+        State::MapBuffer map0 { 0U, 1U, 2U, 3U, 1U, 2U, 3U, 0U };
+        State::MapBuffer map1(20U);
+        for (uint16_t i = 0U; i < 20U; ++i) {
+            map1[i] = i;
+        }
+        QVERIFY(state.assignImportedBuffersVariableMaps(
+            State::makeDefaultCharsetBuffer(256),
+            State::makeDefaultTileColorsBuffer(256),
+            { QSize(4, 2), QSize(5, 4) },
+            { map0, map1 },
+            { },
+            State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 10 },
+            std::vector<uint16_t> { 0U, 1U, 2U, 3U, 1U, 5U, 6U, 7U, 8U, 9U },
+            State::CHARACTER_MODE_HIRES));
+
+        State::CharsetBuffer cs0 = State::makeDefaultCharsetBuffer(256);
+        for (int ch = 1; ch < 10; ++ch) {
+            WriteGlyph(cs0, ch, MakeGlyph(static_cast<uint8_t>(ch + 10)));
+        }
+        state.setCharsetBytes(cs0.data(), cs0.size());
+
+        const int bank1_index = state.addCharsetBank(QStringLiteral("Bank1"), -1, nullptr, -1, -1);
+        QCOMPARE(bank1_index, 1);
+        state.setActiveBankIndex(1);
+        State::CharsetBuffer cs1 = State::makeDefaultCharsetBuffer(256);
+        std::vector<uint16_t> bank1_table(20U);
+        for (int i = 0; i < 20; ++i) {
+            WriteGlyph(cs1, i, MakeGlyph(static_cast<uint8_t>(i + 40)));
+            bank1_table[static_cast<size_t>(i)] = static_cast<uint16_t>(i);
+        }
+        state.setCharsetBytes(cs1.data(), cs1.size());
+        QVERIFY(state.setTileTableDirect(
+            State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 20 },
+            bank1_table));
+        state.setMapBankIndex(0, 0);
+        state.setMapBankIndex(1, 1);
+
+        state.setActiveBankIndex(0);
+        QCOMPARE(state.maxTilesForBank(0), 10);
+        QCOMPARE(state.maxTilesForBank(1), 20);
+        QCOMPARE(state.maxTilesAcrossBanks(), 20);
+
+        vchar64::FontKerningTable kerning;
+        kerning.enabled = true;
+        kerning.glyphs.assign(20U, vchar64::GlyphSpacingMetric { 0, 8U, 0U });
+        kerning.glyphs[1] = vchar64::GlyphSpacingMetric { 0, 5U, U'B' };
+        kerning.glyphs[12] = vchar64::GlyphSpacingMetric { 1, 6U, U'A' };
+        kerning.glyphs[15] = vchar64::GlyphSpacingMetric { -1, 7U, U'V' };
+        kerning.setPairDelta(12U, 15U, -4);
+        state.setFontKerningDirect(kerning);
+        state.clearUndoStack();
+    };
+
+    const vchar64::GlyphSpacingMetric expected_12 { 1, 6U, U'A' };
+    const vchar64::GlyphSpacingMetric expected_15 { -1, 7U, U'V' };
+
+    for (const bool optimize_all_banks : { false, true }) {
+        State state;
+        build_two_bank_state(state);
+
+        vchar64::AssetOptimizationOptions options;
+        options.removeUnusedTiles = true;
+        options.removeDuplicateTiles = true;
+        options.tileSortMode = vchar64::TileSortMode::kMapUsageDescending;
+        options.keepIndexZero = true;
+        options.optimizeAllBanks = optimize_all_banks;
+
+        const vchar64::AssetOptimizationStats stats = state.optimizeAssets(options);
+        QVERIFY(stats.changed);
+        QVERIFY(state.maxTilesForBank(0) < 10);
+        QCOMPARE(state.maxTilesForBank(1), 20);
+        QCOMPARE(state.maxTilesAcrossBanks(), 20);
+        QVERIFY(state.fontKerning().enabled);
+        QCOMPARE(state.fontKerning().glyphs.size(), static_cast<size_t>(20U));
+        QCOMPARE(state.fontKerning().glyphs[12], expected_12);
+        QCOMPARE(state.fontKerning().glyphs[15], expected_15);
+        QCOMPARE(state.fontKerning().pairDelta(12U, 15U), int16_t { -4 });
+
+        state.undo();
+        QCOMPARE(state.maxTilesForBank(0), 10);
+        QCOMPARE(state.maxTilesForBank(1), 20);
+        QCOMPARE(state.fontKerning().glyphs.size(), static_cast<size_t>(20U));
+        QCOMPARE(state.fontKerning().glyphs[12], expected_12);
+        QCOMPARE(state.fontKerning().glyphs[15], expected_15);
+        QCOMPARE(state.fontKerning().pairDelta(12U, 15U), int16_t { -4 });
+    }
+}
+
+void TestAssetOptimizer::testAuditWave6MultiBankFastPathMixedRoomOverridesAndNonOverrides()
+{
+    // [#14] Multi-bank AssetOptimizer mixes whole-map fast-path maps (no room overrides)
+    // and room-override maps across 3 banks, verifying pixel-for-pixel equivalence,
+    // exact remaps, and lossless Undo/Redo for both single-bank and all-banks passes.
+    auto build_mixed_state = [](State& state) {
+        state.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
+        state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_GLOBAL);
+        state.setMapSize(QSize(4, 2));
+        state.mapClear(0);
+        state.setRoomGrid(State::RoomGridConfig { true, QSize(2, 2), false });
+        state.mapAdd(); // Map 1 (whole-map Bank 1, no room overrides)
+        state.mapClear(0);
+        state.mapAdd(); // Map 2 (whole-map Bank 2, no room overrides)
+        state.mapClear(0);
+
+        // Bank 0: tiles 0..5 where tile 2 duplicates tile 1, tile 4 is unused.
+        State::CharsetBuffer cs0 = State::makeDefaultCharsetBuffer(256);
+        WriteGlyph(cs0, 1, MakeGlyph(10U));
+        WriteGlyph(cs0, 2, MakeGlyph(10U)); // duplicate of 1
+        WriteGlyph(cs0, 3, MakeGlyph(20U));
+        WriteGlyph(cs0, 4, MakeGlyph(30U)); // unused
+        WriteGlyph(cs0, 5, MakeGlyph(40U));
+        state.setCharsetBytes(cs0.data(), cs0.size());
+        QVERIFY(state.setTileTableDirect(
+            State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 6 },
+            { 0U, 1U, 2U, 3U, 4U, 5U }));
+
+        // Bank 1: tiles 0..5 where tile 3 duplicates tile 1, tile 2 is unused.
+        QCOMPARE(state.addCharsetBank(QStringLiteral("Bank1")), 1);
+        state.setActiveBankIndex(1);
+        State::CharsetBuffer cs1 = State::makeDefaultCharsetBuffer(256);
+        WriteGlyph(cs1, 1, MakeGlyph(50U));
+        WriteGlyph(cs1, 2, MakeGlyph(60U)); // unused
+        WriteGlyph(cs1, 3, MakeGlyph(50U)); // duplicate of 1
+        WriteGlyph(cs1, 4, MakeGlyph(70U));
+        WriteGlyph(cs1, 5, MakeGlyph(80U));
+        state.setCharsetBytes(cs1.data(), cs1.size());
+        QVERIFY(state.setTileTableDirect(
+            State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 6 },
+            { 0U, 1U, 2U, 3U, 4U, 5U }));
+
+        // Bank 2: tiles 0..3 where tile 2 duplicates tile 1, tile 3 is unused.
+        QCOMPARE(state.addCharsetBank(QStringLiteral("Bank2")), 2);
+        state.setActiveBankIndex(2);
+        State::CharsetBuffer cs2 = State::makeDefaultCharsetBuffer(256);
+        WriteGlyph(cs2, 1, MakeGlyph(90U));
+        WriteGlyph(cs2, 2, MakeGlyph(90U)); // duplicate of 1
+        WriteGlyph(cs2, 3, MakeGlyph(100U)); // unused
+        state.setCharsetBytes(cs2.data(), cs2.size());
+        QVERIFY(state.setTileTableDirect(
+            State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 4 },
+            { 0U, 1U, 2U, 3U }));
+
+        // Map 0: Room 0 uses Bank 0 (tiles 1, 2, 3), Room 1 overrides to Bank 1 (tiles 1, 3, 5).
+        state.setMapBankIndex(0, 0);
+        state.setRoomBankOverride(0, 1, 1);
+        state.setMapIndex(0);
+        state.mapPaint(QPoint(0, 0), 1, false);
+        state.mapPaint(QPoint(1, 0), 2, false); // Bank 0 duplicate -> merges into 1
+        state.mapPaint(QPoint(0, 1), 3, false);
+        state.mapPaint(QPoint(1, 1), 5, false);
+        state.mapPaint(QPoint(2, 0), 1, false); // Bank 1
+        state.mapPaint(QPoint(3, 0), 3, false); // Bank 1 duplicate -> merges into 1
+        state.mapPaint(QPoint(2, 1), 5, false); // Bank 1
+
+        // Map 1: whole-map Bank 1 (no room overrides) using tiles 1, 3, 4.
+        state.setMapBankIndex(1, 1);
+        state.setMapIndex(1);
+        state.mapPaint(QPoint(0, 0), 1, false);
+        state.mapPaint(QPoint(1, 0), 3, false); // duplicate -> merges into 1
+        state.mapPaint(QPoint(2, 0), 4, false);
+
+        // Map 2: whole-map Bank 2 (no room overrides) using tiles 1, 2.
+        state.setMapBankIndex(2, 2);
+        state.setMapIndex(2);
+        state.mapPaint(QPoint(0, 0), 1, false);
+        state.mapPaint(QPoint(1, 0), 2, false); // duplicate -> merges into 1
+
+        state.setMapIndex(0);
+        state.setActiveBankIndex(0);
+        state.clearUndoStack();
+    };
+
+    for (const bool all_banks : { false, true }) {
+        State state;
+        build_mixed_state(state);
+        const MapRenderSnapshot before = SnapshotMaps(state);
+
+        vchar64::AssetOptimizationOptions options;
+        options.removeUnusedTiles = true;
+        options.removeDuplicateTiles = true;
+        options.removeUnusedChars = true;
+        options.removeDuplicateChars = true;
+        options.keepIndexZero = true;
+        options.optimizeAllBanks = all_banks;
+
+        const vchar64::AssetOptimizationStats stats = state.optimizeAssets(options);
+        QVERIFY(stats.changed);
+        for (int map_idx = 0; map_idx < state.getMapCount(); ++map_idx) {
+            const QImage after_opaque = DocumentImageRenderer::renderMap(state, map_idx, false);
+            const QImage after_trans = DocumentImageRenderer::renderMap(state, map_idx, true);
+            QVERIFY2(
+                after_opaque == before.opaque[static_cast<size_t>(map_idx)],
+                qPrintable(QStringLiteral("all_banks=%1 map=%2 opaque mismatch (activeBank=%3, mapBank=%4)")
+                        .arg(all_banks)
+                        .arg(map_idx)
+                        .arg(state.activeBankIndex())
+                        .arg(state.mapBankIndex(map_idx))));
+            QVERIFY2(
+                after_trans == before.transparent[static_cast<size_t>(map_idx)],
+                qPrintable(QStringLiteral("all_banks=%1 map=%2 transparent mismatch").arg(all_banks).arg(map_idx)));
+        }
+
+        // Bank 0 always optimizes (tile 4 unused, tile 2 duplicate -> 4 tiles remain).
+        QCOMPARE(state.maxTilesForBank(0), 4);
+        QCOMPARE(state.maps()[0][0U], state.maps()[0][1U]);
+
+        if (all_banks) {
+            // Bank 1 removes tile 2 (unused) and merges tile 3 -> 1 (4 tiles remain).
+            QCOMPARE(state.maxTilesForBank(1), 4);
+            // Both room-override Map 0 Room 1 AND whole-map Map 1 merged duplicate tile 3 -> 1.
+            QCOMPARE(state.maps()[0][2U], state.maps()[0][3U]);
+            QCOMPARE(state.maps()[1][0U], state.maps()[1][1U]);
+            // Bank 2 removes tile 3 (unused) and merges tile 2 -> 1 (2 tiles remain).
+            QCOMPARE(state.maxTilesForBank(2), 2);
+            QCOMPARE(state.maps()[2][0U], state.maps()[2][1U]);
+        } else {
+            // Untouched banks & maps stay completely unchanged.
+            QCOMPARE(state.maxTilesForBank(1), 6);
+            QCOMPARE(state.maxTilesForBank(2), 4);
+            QCOMPARE(state.maps()[1][1U], uint16_t { 3U });
+            QCOMPARE(state.maps()[2][1U], uint16_t { 2U });
+        }
+
+        state.undo();
+        QCOMPARE(state.maxTilesForBank(0), 6);
+        QCOMPARE(state.maxTilesForBank(1), 6);
+        QCOMPARE(state.maxTilesForBank(2), 4);
+        QCOMPARE(SnapshotMaps(state).opaque, before.opaque);
     }
 }
 

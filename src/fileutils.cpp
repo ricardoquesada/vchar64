@@ -167,6 +167,24 @@ QString FileUtils::replaceExtension(const QString& filename, const QString& new_
     return QDir(file_info.path()).filePath(new_filename);
 }
 
+QString FileUtils::appendSuffixBeforeExtension(const QString& path, const QString& suffix)
+{
+    const QFileInfo info(path);
+    const QString ext = info.suffix();
+    if (ext.isEmpty()) {
+        return path + suffix;
+    }
+    const QString dir = info.path();
+    const QString file_name = info.completeBaseName() + suffix + QLatin1Char('.') + ext;
+    if (dir.isEmpty() || dir == QStringLiteral(".")) {
+        return file_name;
+    }
+    if (dir.endsWith(QLatin1Char('/'))) {
+        return dir + file_name;
+    }
+    return dir + QLatin1Char('/') + file_name;
+}
+
 QList<FileUtils::DroppedFile> FileUtils::classifyDroppedFiles(const QList<QUrl>& urls)
 {
     QList<DroppedFile> files;

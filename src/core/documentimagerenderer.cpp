@@ -483,27 +483,50 @@ void DrawTileToImageForMap(
 QImage DocumentImageRenderer::renderCharset(
     const State& state,
     bool transparent_background,
-    int room_index)
+    int room_index,
+    int columns,
+    int max_chars)
 {
-    constexpr int kColumns = 32;
-    const int active_chars = std::max(1, state.activeCharCount());
-    const int rows = std::max(1, (active_chars + kColumns - 1) / kColumns);
+    const int resolved_columns = std::max(1, columns);
+    const int active_chars = (max_chars > 0) ? max_chars : std::max(1, state.activeCharCount());
+    const int rows = std::max(1, (active_chars + resolved_columns - 1) / resolved_columns);
 
-    QImage image(kColumns * 8, rows * 8, QImage::Format_ARGB32);
+    QImage image(resolved_columns * 8, rows * 8, QImage::Format_ARGB32);
     if (image.isNull()) {
         return QImage { };
     }
     image.fill(ResolveBackgroundRgb(state, transparent_background, -1, room_index));
 
+    const bool is_bitmap = state.isBitmapMode();
     const bool is_per_tile = (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_TILE);
-    const bool needs_arbitrary_lookup = is_per_tile && state.isArbitraryTileLayout();
+    const bool needs_arbitrary_lookup = !is_bitmap && is_per_tile && state.isArbitraryTileLayout();
     const std::vector<int> first_tile_for_char = needs_arbitrary_lookup
         ? BuildFirstTileForEffectiveChar(state)
         : std::vector<int> { };
+    const State::TileColorsBuffer& tile_colors = state.tileColors();
+    const bool use_bitmap_tile_colors = is_bitmap && (max_chars > 0);
 
     for (int char_index = 0; char_index < active_chars; ++char_index) {
-        const int col = char_index % kColumns;
-        const int row = char_index / kColumns;
+        const int col = char_index % resolved_columns;
+        const int row = char_index / resolved_columns;
+        if (use_bitmap_tile_colors) {
+            const int forced_foreground = (static_cast<size_t>(char_index) < tile_colors.size())
+                ? static_cast<int>(tile_colors[static_cast<size_t>(char_index)] & 0x0FU)
+                : static_cast<int>(State::TILE_COLORS_DEFAULT);
+            const int forced_screen = static_cast<int>(state.getScreenColorForTile(char_index));
+            drawCharToImage(
+                state,
+                image,
+                col * 8,
+                row * 8,
+                char_index,
+                char_index,
+                transparent_background,
+                forced_foreground,
+                forced_screen,
+                room_index);
+            continue;
+        }
         int tile_index = 0;
         if (needs_arbitrary_lookup) {
             const int effective_char = state.effectiveCharIndex(char_index);

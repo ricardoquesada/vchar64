@@ -57,6 +57,7 @@ limitations under the License.
 #include "core/materialpalette.h"
 #include "core/result.h"
 #include "core/terrainset.h"
+#include "fileutils.h"
 #include "state.h"
 #include "stateimport.h"
 
@@ -68,6 +69,35 @@ constexpr uint8_t kKerningFlagExportChecked = 0x02U;
 constexpr uint8_t kKerningBinaryFlagIndexWidth16 = 0x01U;
 constexpr uint8_t kKerningBinaryFlagMetricWidth16 = 0x02U;
 constexpr size_t kMaxKerningGlyphCount = 65535U;
+
+// Flushes `out`, validates stream/file errors, and atomically commits
+// `save_file`, returning total bytes written on success.
+[[nodiscard]] vchar64::Result<qint64> CommitTextSaveFile(
+    QSaveFile& save_file,
+    QTextStream& out,
+    const QString& filename,
+    const QString& format_tag)
+{
+    out.flush();
+    if (out.status() != QTextStream::Ok || save_file.error() != QFileDevice::NoError) {
+        const QString error_message = save_file.errorString();
+        save_file.cancelWriting();
+        return vchar64::Result<qint64>::err(
+            vchar64::ErrorCode::FileWriteFailed,
+            QStringLiteral("Stream error while writing %1 '%2': %3")
+                .arg(format_tag, filename, error_message));
+    }
+
+    const qint64 bytes_written = save_file.pos();
+    if (!save_file.commit()) {
+        return vchar64::Result<qint64>::err(
+            vchar64::ErrorCode::FileCommitFailed,
+            QStringLiteral("Failed to commit %1 '%2': %3")
+                .arg(format_tag, filename, save_file.errorString()));
+    }
+
+    return vchar64::Result<qint64>::ok(bytes_written);
+}
 
 // Writes `byte_count` bytes from `source` to `save_file`, returning false on
 // short writes or qint64 overflow.
@@ -747,26 +777,7 @@ template <typename ElementT>
         }
     }
     out << vchar64::FormatAsmDecConst(dialect, clean_label.toUpper() + QStringLiteral("_COUNT"), element_count) << "\n";
-    out.flush();
-
-    if (out.status() != QTextStream::Ok || save_file.error() != QFileDevice::NoError) {
-        const QString error_message = save_file.errorString();
-        save_file.cancelWriting();
-        return vchar64::Result<qint64>::err(
-            vchar64::ErrorCode::FileWriteFailed,
-            QStringLiteral("Stream error while writing %1 file '%2': %3")
-                .arg(format_tag, filename, error_message));
-    }
-
-    const qint64 bytes_written = save_file.pos();
-    if (!save_file.commit()) {
-        return vchar64::Result<qint64>::err(
-            vchar64::ErrorCode::FileCommitFailed,
-            QStringLiteral("Failed to commit %1 file '%2': %3")
-                .arg(format_tag, filename, save_file.errorString()));
-    }
-
-    return vchar64::Result<qint64>::ok(bytes_written);
+    return CommitTextSaveFile(save_file, out, filename, format_tag + QStringLiteral(" file"));
 }
 
 // Atomically writes a standalone ISO C17 source file (`#include <stdint.h>` +
@@ -859,35 +870,7 @@ template <typename ElementT>
         }
     }
     out << "};\n";
-    out.flush();
-
-    if (out.status() != QTextStream::Ok || save_file.error() != QFileDevice::NoError) {
-        const QString error_message = save_file.errorString();
-        save_file.cancelWriting();
-        return vchar64::Result<qint64>::err(
-            vchar64::ErrorCode::FileWriteFailed,
-            QStringLiteral("Stream error while writing %1 file '%2': %3")
-                .arg(format_tag, filename, error_message));
-    }
-
-    const qint64 bytes_written = save_file.pos();
-    if (!save_file.commit()) {
-        return vchar64::Result<qint64>::err(
-            vchar64::ErrorCode::FileCommitFailed,
-            QStringLiteral("Failed to commit %1 file '%2': %3")
-                .arg(format_tag, filename, save_file.errorString()));
-    }
-
-    return vchar64::Result<qint64>::ok(bytes_written);
-}
-
-// Converts a byte-count export result into a void Result, preserving any error.
-[[nodiscard]] vchar64::Result<void> ToVoidResult(const vchar64::Result<qint64>& byte_result)
-{
-    if (!byte_result.isOk()) {
-        return vchar64::Result<void>::err(byte_result.error().code, byte_result.error().detail);
-    }
-    return vchar64::Result<void>::ok();
+    return CommitTextSaveFile(save_file, out, filename, format_tag + QStringLiteral(" file"));
 }
 
 // Returns the ASM/C identifier for `map_index`: `base_label` (e.g. "map" or
@@ -913,13 +896,13 @@ template <typename ElementT>
 {
     switch (format) {
     case State::EXPORT_FORMAT_RAW:
-        return ToVoidResult(StateExport::saveRaw(target_filename, data, size));
+        return StateExport::saveRaw(target_filename, data, size).toVoid();
     case State::EXPORT_FORMAT_PRG:
-        return ToVoidResult(StateExport::savePRG(target_filename, data, size, load_address));
+        return StateExport::savePRG(target_filename, data, size, load_address).toVoid();
     case State::EXPORT_FORMAT_ASM:
-        return ToVoidResult(StateExport::saveAsm(target_filename, data, size, label, dialect));
+        return StateExport::saveAsm(target_filename, data, size, label, dialect).toVoid();
     case State::EXPORT_FORMAT_C:
-        return ToVoidResult(StateExport::saveC(target_filename, data, size, label));
+        return StateExport::saveC(target_filename, data, size, label).toVoid();
     }
     return vchar64::Result<void>::err(
         vchar64::ErrorCode::InvalidExportFormat,
@@ -938,13 +921,13 @@ template <typename ElementT>
 {
     switch (format) {
     case State::EXPORT_FORMAT_RAW:
-        return ToVoidResult(StateExport::saveRaw16(target_filename, data, count));
+        return StateExport::saveRaw16(target_filename, data, count).toVoid();
     case State::EXPORT_FORMAT_PRG:
-        return ToVoidResult(StateExport::savePRG16(target_filename, data, count, load_address));
+        return StateExport::savePRG16(target_filename, data, count, load_address).toVoid();
     case State::EXPORT_FORMAT_ASM:
-        return ToVoidResult(StateExport::saveAsm16(target_filename, data, count, label, dialect));
+        return StateExport::saveAsm16(target_filename, data, count, label, dialect).toVoid();
     case State::EXPORT_FORMAT_C:
-        return ToVoidResult(StateExport::saveC16(target_filename, data, count, label));
+        return StateExport::saveC16(target_filename, data, count, label).toVoid();
     }
     return vchar64::Result<void>::err(
         vchar64::ErrorCode::InvalidExportFormat,
@@ -1070,32 +1053,11 @@ template <typename ElementT>
     return text;
 }
 
-// Inserts `suffix` immediately before the final file extension of `path`
-// (preserving multi-dot stems and root `/` paths), or appends it when `path`
-// has no extension.
-[[nodiscard]] QString AppendSuffixBeforeExtension(const QString& path, const QString& suffix)
-{
-    const QFileInfo info(path);
-    const QString ext = info.suffix();
-    if (ext.isEmpty()) {
-        return path + suffix;
-    }
-    const QString dir = info.path();
-    const QString file_name = info.completeBaseName() + suffix + QLatin1Char('.') + ext;
-    if (dir.isEmpty() || dir == QStringLiteral(".")) {
-        return file_name;
-    }
-    if (dir.endsWith(QLatin1Char('/'))) {
-        return dir + file_name;
-    }
-    return dir + QLatin1Char('/') + file_name;
-}
-
 // Inserts `_b<bank_index>` immediately before the file extension of `path`
 // (or appends it when `path` has no extension).
 [[nodiscard]] QString AppendBankSuffixToPath(const QString& path, int bank_index)
 {
-    return AppendSuffixBeforeExtension(path, QStringLiteral("_b%1").arg(bank_index));
+    return FileUtils::appendSuffixBeforeExtension(path, QStringLiteral("_b%1").arg(bank_index));
 }
 
 // Builds and returns the v6 "BNKS" multi-bank Charset/Tileset chunk payload.
@@ -1624,21 +1586,7 @@ template <typename ElementT>
             << "\n";
     }
 
-    out.flush();
-    if (out.status() != QTextStream::Ok || save_file.error() != QFileDevice::NoError) {
-        const QString error_message = save_file.errorString();
-        save_file.cancelWriting();
-        return vchar64::Result<qint64>::err(
-            vchar64::ErrorCode::FileWriteFailed,
-            QStringLiteral("Stream error while writing ASM entities '%1': %2").arg(filename, error_message));
-    }
-    const qint64 bytes_written = save_file.pos();
-    if (!save_file.commit()) {
-        return vchar64::Result<qint64>::err(
-            vchar64::ErrorCode::FileCommitFailed,
-            QStringLiteral("Failed to commit ASM entities '%1': %2").arg(filename, save_file.errorString()));
-    }
-    return vchar64::Result<qint64>::ok(bytes_written);
+    return CommitTextSaveFile(save_file, out, filename, QStringLiteral("ASM entities"));
 }
 
 // Atomically writes a map's entity and trigger zone tables as strict ISO C17.
@@ -1743,21 +1691,7 @@ template <typename ElementT>
         out << "};\n";
     }
 
-    out.flush();
-    if (out.status() != QTextStream::Ok || save_file.error() != QFileDevice::NoError) {
-        const QString error_message = save_file.errorString();
-        save_file.cancelWriting();
-        return vchar64::Result<qint64>::err(
-            vchar64::ErrorCode::FileWriteFailed,
-            QStringLiteral("Stream error while writing C entities '%1': %2").arg(filename, error_message));
-    }
-    const qint64 bytes_written = save_file.pos();
-    if (!save_file.commit()) {
-        return vchar64::Result<qint64>::err(
-            vchar64::ErrorCode::FileCommitFailed,
-            QStringLiteral("Failed to commit C entities '%1': %2").arg(filename, save_file.errorString()));
-    }
-    return vchar64::Result<qint64>::ok(bytes_written);
+    return CommitTextSaveFile(save_file, out, filename, QStringLiteral("C entities"));
 }
 
 // Exports either the active plane or every plane in `planes` for `format`, applying
@@ -1982,7 +1916,7 @@ template <typename BufferT>
                 map_banks.push_back(static_cast<uint8_t>(state.mapBankIndex(i)));
             }
             const QString base_map_path = State::filenameFixSuffix(filename, State::EXPORT_FEATURE_MAP);
-            const QString mb_file = AppendSuffixBeforeExtension(base_map_path, QStringLiteral("_banks"));
+            const QString mb_file = FileUtils::appendSuffixBeforeExtension(base_map_path, QStringLiteral("_banks"));
             const vchar64::Result<void> mb_status = WriteSection8(
                 format,
                 mb_file,
@@ -2109,22 +2043,24 @@ template <typename BufferT>
             vchar64::Result<void> status = vchar64::Result<void>::ok();
             if (use_16bit_tiles) {
                 if (emit_named_comments && format == State::EXPORT_FORMAT_ASM) {
-                    status = ToVoidResult(StateExport::saveTilesAsm16(
+                    status = StateExport::saveTilesAsm16(
                         tiles_filename,
                         tiles_words.data(),
                         tiles_words.size(),
                         tile_area,
                         bank_tile_names,
                         tiles_label,
-                        properties.asmDialect));
+                        properties.asmDialect)
+                                 .toVoid();
                 } else if (emit_named_comments && format == State::EXPORT_FORMAT_C) {
-                    status = ToVoidResult(StateExport::saveTilesC16(
+                    status = StateExport::saveTilesC16(
                         tiles_filename,
                         tiles_words.data(),
                         tiles_words.size(),
                         tile_area,
                         bank_tile_names,
-                        tiles_label));
+                        tiles_label)
+                                 .toVoid();
                 } else {
                     status = WriteSection16(
                         format,
@@ -2141,22 +2077,24 @@ template <typename BufferT>
                     tiles_bytes[i] = static_cast<uint8_t>(tiles_words[i] & 0xFFU);
                 }
                 if (emit_named_comments && format == State::EXPORT_FORMAT_ASM) {
-                    status = ToVoidResult(StateExport::saveTilesAsm(
+                    status = StateExport::saveTilesAsm(
                         tiles_filename,
                         tiles_bytes.data(),
                         tiles_bytes.size(),
                         tile_area,
                         bank_tile_names,
                         tiles_label,
-                        properties.asmDialect));
+                        properties.asmDialect)
+                                 .toVoid();
                 } else if (emit_named_comments && format == State::EXPORT_FORMAT_C) {
-                    status = ToVoidResult(StateExport::saveTilesC(
+                    status = StateExport::saveTilesC(
                         tiles_filename,
                         tiles_bytes.data(),
                         tiles_bytes.size(),
                         tile_area,
                         bank_tile_names,
-                        tiles_label));
+                        tiles_label)
+                                 .toVoid();
                 } else {
                     status = WriteSection8(
                         format,
@@ -2250,20 +2188,22 @@ template <typename BufferT>
             const bool emit_material_constants = has_named_materials && (!bundling_active || b == 0);
             vchar64::Result<void> status = vchar64::Result<void>::ok();
             if (format == State::EXPORT_FORMAT_ASM && emit_material_constants) {
-                status = ToVoidResult(StateExport::saveMaterialsAsm(
+                status = StateExport::saveMaterialsAsm(
                     materials_filename,
                     materials_bytes.data(),
                     materials_bytes.size(),
                     state.materialPalette(),
                     materials_label,
-                    properties.asmDialect));
+                    properties.asmDialect)
+                             .toVoid();
             } else if (format == State::EXPORT_FORMAT_C && emit_material_constants) {
-                status = ToVoidResult(StateExport::saveMaterialsC(
+                status = StateExport::saveMaterialsC(
                     materials_filename,
                     materials_bytes.data(),
                     materials_bytes.size(),
                     state.materialPalette(),
-                    materials_label));
+                    materials_label)
+                             .toVoid();
             } else {
                 status = WriteSection8(
                     format,
@@ -2373,7 +2313,7 @@ template <typename BufferT>
                     emit_type_constants);
                 break;
             }
-            const vchar64::Result<void> status = ToVoidResult(entities_result);
+            const vchar64::Result<void> status = entities_result.toVoid();
             if (!status.isOk()) {
                 return status;
             }
@@ -2422,7 +2362,7 @@ template <typename BufferT>
                 tile_height_chars);
             break;
         }
-        const vchar64::Result<void> status = ToVoidResult(kerning_result);
+        const vchar64::Result<void> status = kerning_result.toVoid();
         if (!status.isOk()) {
             return status;
         }
@@ -3423,26 +3363,7 @@ vchar64::Result<qint64> StateExport::saveKerningAsm(
 
     out << vchar64::FormatAsmDecConst(dialect, QStringLiteral("KERNING_GLYPH_COUNT"), glyph_count) << "\n";
     out << vchar64::FormatAsmDecConst(dialect, QStringLiteral("KERNING_PAIR_COUNT"), pair_count) << "\n";
-    out.flush();
-
-    if (out.status() != QTextStream::Ok || save_file.error() != QFileDevice::NoError) {
-        const QString error_message = save_file.errorString();
-        save_file.cancelWriting();
-        return vchar64::Result<qint64>::err(
-            vchar64::ErrorCode::FileWriteFailed,
-            QStringLiteral("Stream error while writing kerning ASM file '%1': %2")
-                .arg(filename, error_message));
-    }
-
-    const qint64 bytes_written = save_file.pos();
-    if (!save_file.commit()) {
-        return vchar64::Result<qint64>::err(
-            vchar64::ErrorCode::FileCommitFailed,
-            QStringLiteral("Failed to commit kerning ASM file '%1': %2")
-                .arg(filename, save_file.errorString()));
-    }
-
-    return vchar64::Result<qint64>::ok(bytes_written);
+    return CommitTextSaveFile(save_file, out, filename, QStringLiteral("kerning ASM file"));
 }
 
 vchar64::Result<qint64> StateExport::saveKerningC(
@@ -3560,26 +3481,7 @@ vchar64::Result<qint64> StateExport::saveKerningC(
         out << "};\n";
     }
 
-    out.flush();
-
-    if (out.status() != QTextStream::Ok || save_file.error() != QFileDevice::NoError) {
-        const QString error_message = save_file.errorString();
-        save_file.cancelWriting();
-        return vchar64::Result<qint64>::err(
-            vchar64::ErrorCode::FileWriteFailed,
-            QStringLiteral("Stream error while writing kerning C file '%1': %2")
-                .arg(filename, error_message));
-    }
-
-    const qint64 bytes_written = save_file.pos();
-    if (!save_file.commit()) {
-        return vchar64::Result<qint64>::err(
-            vchar64::ErrorCode::FileCommitFailed,
-            QStringLiteral("Failed to commit kerning C file '%1': %2")
-                .arg(filename, save_file.errorString()));
-    }
-
-    return vchar64::Result<qint64>::ok(bytes_written);
+    return CommitTextSaveFile(save_file, out, filename, QStringLiteral("kerning C file"));
 }
 
 vchar64::Result<qint64> StateExport::saveEntitiesRaw(

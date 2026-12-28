@@ -128,6 +128,10 @@ public:
         return isOk() ? QString { } : std::get<IoError>(_storage).detail;
     }
 
+    // Converts this result into a `Result<void>`, discarding the value on
+    // success and preserving the error payload on failure.
+    [[nodiscard]] Result<void> toVoid() const;
+
 private:
     explicit Result(T value)
         : _storage(std::move(value))
@@ -195,6 +199,16 @@ private:
 
     std::variant<std::monostate, IoError> _storage;
 };
+
+template <typename T>
+inline Result<void> Result<T>::toVoid() const
+{
+    if (!isOk()) {
+        const IoError& io_error = std::get<IoError>(_storage);
+        return Result<void>::err(io_error.code, io_error.detail);
+    }
+    return Result<void>::ok();
+}
 
 } // namespace vchar64
 

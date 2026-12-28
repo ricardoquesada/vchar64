@@ -57,6 +57,13 @@ public:
         const QString& filename,
         const QString& newExtension);
 
+    // Inserts `suffix` immediately before the final file extension of `path`
+    // (preserving multi-dot stems and root `/` paths), or appends it when
+    // `path` has no extension.
+    [[nodiscard]] static QString appendSuffixBeforeExtension(
+        const QString& path,
+        const QString& suffix);
+
     // Classifies dropped `urls` (from `QMimeData::urls()`) by case-insensitive
     // extension into open or import actions:
     //

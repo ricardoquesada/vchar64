@@ -74,8 +74,41 @@ struct WorkingState {
     bool is_ecm = false;
     bool is_bitmap = false;
     bool is_bitmap_hires = false;
+    bool multi_bank = false;
     bool converted_to_arbitrary = false;
 };
+
+// Remaps active-bank tile kerning entries via `bank_new_to_old` while keeping
+// kerning glyphs and pairs at indices `>= old_bank_tile_count` belonging to
+// larger inactive banks in multi-bank projects.
+void RemapFontKerningForBank(
+    WorkingState& work,
+    const std::vector<int>& bank_new_to_old,
+    int old_bank_tile_count,
+    int new_bank_tile_count)
+{
+    if (!work.font_kerning.enabled) {
+        return;
+    }
+    const int existing_glyph_count = static_cast<int>(work.font_kerning.glyphs.size());
+    if (!work.multi_bank || existing_glyph_count <= old_bank_tile_count) {
+        work.font_kerning.remapTilesFromSurvivors(bank_new_to_old, new_bank_tile_count, work.tile_width * 8);
+        return;
+    }
+
+    const int preserved_count = std::max(new_bank_tile_count, existing_glyph_count);
+    std::vector<int> full_new_to_old(static_cast<size_t>(preserved_count), -1);
+    const int bank_limit = std::min(new_bank_tile_count, static_cast<int>(bank_new_to_old.size()));
+    for (int i = 0; i < bank_limit; ++i) {
+        full_new_to_old[static_cast<size_t>(i)] = bank_new_to_old[static_cast<size_t>(i)];
+    }
+    for (int i = old_bank_tile_count; i < existing_glyph_count; ++i) {
+        if (i >= new_bank_tile_count) {
+            full_new_to_old[static_cast<size_t>(i)] = i;
+        }
+    }
+    work.font_kerning.remapTilesFromSurvivors(full_new_to_old, preserved_count, work.tile_width * 8);
+}
 
 // Returns true when any of the 8 glyph bytes at `physical_slot` is non-zero.
 [[nodiscard]] bool IsPhysicalGlyphNonZero(
@@ -861,7 +894,7 @@ void RemapFormulaOneByOneTileMetadata(
             new_to_old[static_cast<size_t>(dest_index)] = char_index;
         }
     }
-    work.font_kerning.remapTilesFromSurvivors(new_to_old, work.tile_count, work.tile_width * 8);
+    RemapFontKerningForBank(work, new_to_old, work.tile_count, work.tile_count);
 
     if (work.tile_index >= 0 && work.tile_index < pool_size
         && physical_remap[static_cast<size_t>(work.tile_index)] >= 0) {
@@ -921,7 +954,7 @@ void CompactSurvivingTiles(
     RemapMaps(work.maps, tile_remap, old_count);
     RemapTerrainSets(work.terrain_sets, tile_remap);
     RemapTileAnimations(work.animation_set, tile_remap);
-    work.font_kerning.remapTilesFromSurvivors(survivors, new_count, work.tile_width * 8);
+    RemapFontKerningForBank(work, survivors, old_count, new_count);
 
     if (work.tile_index >= 0 && work.tile_index < old_count
         && tile_remap[static_cast<size_t>(work.tile_index)] >= 0) {
@@ -1741,7 +1774,7 @@ void ApplySortTilesStage(
     RemapMaps(work.maps, old_to_new, count);
     RemapTerrainSets(work.terrain_sets, old_to_new);
     RemapTileAnimations(work.animation_set, old_to_new);
-    work.font_kerning.remapTilesFromSurvivors(order, count, work.tile_width * 8);
+    RemapFontKerningForBank(work, order, count, count);
     work.tile_index = old_to_new[static_cast<size_t>(work.tile_index)];
 
     if (work.tile_properties.layoutMode != State::TILE_LAYOUT_ARBITRARY) {
@@ -1760,13 +1793,13 @@ void ApplySortTilesStage(
 // Plans single-bank optimization for `bank_index` without mutating `state`.
 // Isolates only map cells, terrain sets, and animations belonging to
 // `bank_index` so cells and assets in other banks are never read or mutated.
+// When optimization produces changes, updates `running_maps`,
+// `running_animations`, and `running_terrains` directly in place so multi-bank
+// passes avoid copying untouched maps across every bank iteration.
 struct SingleBankPlanResult {
     State::CharsetBank after_bank;
     State::TileProperties after_tile_properties { };
-    std::vector<State::MapBuffer> updated_maps;
     vchar64::FontKerningTable after_kerning;
-    vchar64::AnimationSet after_animation_set;
-    std::vector<vchar64::TerrainSet> after_terrain_sets;
     int after_char_index = 0;
     int after_tile_index = 0;
     vchar64::AssetOptimizationStats stats;
@@ -1775,9 +1808,9 @@ struct SingleBankPlanResult {
 [[nodiscard]] SingleBankPlanResult PlanSingleBankOptimization(
     const State& state,
     int bank_index,
-    const std::vector<State::MapBuffer>& current_maps,
-    const vchar64::AnimationSet& current_animations,
-    const std::vector<vchar64::TerrainSet>& current_terrains,
+    std::vector<State::MapBuffer>& running_maps,
+    vchar64::AnimationSet& running_animations,
+    std::vector<vchar64::TerrainSet>& running_terrains,
     const vchar64::AssetOptimizationOptions& options)
 {
     SingleBankPlanResult out;
@@ -1819,54 +1852,70 @@ struct SingleBankPlanResult {
     work.is_ecm = is_ecm;
     work.is_bitmap = is_bitmap;
     work.is_bitmap_hires = is_bitmap_hires;
+    work.multi_bank = multi_bank;
 
-    // Extract only map cells, terrains, and animations belonging to `bank_index`.
+    // Extract only maps/cells, terrains, and animations belonging to `bank_index`.
+    // Maps without per-room bank overrides use a whole-map fast path: maps assigned
+    // to another bank are skipped in O(1), and maps assigned to `bank_index` operate
+    // directly on their map buffer without allocating per-cell position pairs.
+    std::vector<size_t> whole_map_indices;
     std::vector<std::pair<size_t, size_t>> extracted_cell_positions;
     std::vector<size_t> extracted_terrain_indices;
     std::vector<size_t> extracted_tile_anim_indices;
     std::vector<size_t> extracted_char_cycle_indices;
     if (!multi_bank) {
-        work.maps = current_maps;
-        work.terrain_sets = current_terrains;
-        work.animation_set = current_animations;
+        work.maps = running_maps;
+        work.terrain_sets = running_terrains;
+        work.animation_set = running_animations;
     } else {
-        State::MapBuffer bank_cells;
-        for (size_t map_idx = 0U; map_idx < current_maps.size(); ++map_idx) {
-            const QSize map_size = state.getMapSize(static_cast<int>(map_idx));
+        State::MapBuffer override_bank_cells;
+        for (size_t map_idx = 0U; map_idx < running_maps.size(); ++map_idx) {
+            const int map_index_int = static_cast<int>(map_idx);
+            if (!state.hasRoomBankOverrides(map_index_int)) {
+                if (state.mapBankIndex(map_index_int) != bank_index) {
+                    continue;
+                }
+                whole_map_indices.push_back(map_idx);
+                work.maps.push_back(running_maps[map_idx]);
+                continue;
+            }
+            const QSize map_size = state.getMapSize(map_index_int);
             const int width = map_size.width();
             const int height = map_size.height();
-            const State::MapBuffer& map_buf = current_maps[map_idx];
+            const State::MapBuffer& map_buf = running_maps[map_idx];
             for (int y = 0; y < height; ++y) {
                 const size_t row_base = static_cast<size_t>(y) * static_cast<size_t>(width);
                 for (int x = 0; x < width; ++x) {
                     const size_t linear = row_base + static_cast<size_t>(x);
                     if (linear < map_buf.size()
-                        && state.effectiveBankForCell(QPoint(x, y), static_cast<int>(map_idx)) == bank_index) {
+                        && state.effectiveBankForCell(QPoint(x, y), map_index_int) == bank_index) {
                         extracted_cell_positions.emplace_back(map_idx, linear);
-                        bank_cells.push_back(map_buf[linear]);
+                        override_bank_cells.push_back(map_buf[linear]);
                     }
                 }
             }
         }
-        work.maps.push_back(std::move(bank_cells));
+        if (!extracted_cell_positions.empty()) {
+            work.maps.push_back(std::move(override_bank_cells));
+        }
 
-        for (size_t i = 0U; i < current_terrains.size(); ++i) {
-            if (current_terrains[i].bankIndex == bank_index) {
+        for (size_t i = 0U; i < running_terrains.size(); ++i) {
+            if (running_terrains[i].bankIndex == bank_index) {
                 extracted_terrain_indices.push_back(i);
-                work.terrain_sets.push_back(current_terrains[i]);
+                work.terrain_sets.push_back(running_terrains[i]);
             }
         }
-        work.animation_set.videoStandard = current_animations.videoStandard;
-        for (size_t i = 0U; i < current_animations.tileAnimations.size(); ++i) {
-            if (current_animations.tileAnimations[i].bankIndex == bank_index) {
+        work.animation_set.videoStandard = running_animations.videoStandard;
+        for (size_t i = 0U; i < running_animations.tileAnimations.size(); ++i) {
+            if (running_animations.tileAnimations[i].bankIndex == bank_index) {
                 extracted_tile_anim_indices.push_back(i);
-                work.animation_set.tileAnimations.push_back(current_animations.tileAnimations[i]);
+                work.animation_set.tileAnimations.push_back(running_animations.tileAnimations[i]);
             }
         }
-        for (size_t i = 0U; i < current_animations.charCycles.size(); ++i) {
-            if (current_animations.charCycles[i].bankIndex == bank_index) {
+        for (size_t i = 0U; i < running_animations.charCycles.size(); ++i) {
+            if (running_animations.charCycles[i].bankIndex == bank_index) {
                 extracted_char_cycle_indices.push_back(i);
-                work.animation_set.charCycles.push_back(current_animations.charCycles[i]);
+                work.animation_set.charCycles.push_back(running_animations.charCycles[i]);
             }
         }
     }
@@ -1963,9 +2012,6 @@ struct SingleBankPlanResult {
             || (work.tile_table != source_bank.tileTable);
     }
 
-    out.updated_maps = current_maps;
-    out.after_terrain_sets = current_terrains;
-    out.after_animation_set = current_animations;
     if (out.stats.changed) {
         out.after_bank.name = source_bank.name;
         out.after_bank.charset = std::move(work.charset);
@@ -1984,24 +2030,29 @@ struct SingleBankPlanResult {
         out.after_tile_index = std::clamp(work.tile_index, 0, std::max(1, work.tile_count) - 1);
 
         if (!multi_bank) {
-            out.updated_maps = std::move(work.maps);
-            out.after_terrain_sets = std::move(work.terrain_sets);
-            out.after_animation_set = std::move(work.animation_set);
+            running_maps = std::move(work.maps);
+            running_terrains = std::move(work.terrain_sets);
+            running_animations = std::move(work.animation_set);
         } else {
-            const State::MapBuffer& remapped_cells = work.maps[0];
-            for (size_t i = 0U; i < extracted_cell_positions.size(); ++i) {
-                const auto [map_idx, linear] = extracted_cell_positions[i];
-                out.updated_maps[map_idx][linear] = remapped_cells[i];
+            for (size_t i = 0U; i < whole_map_indices.size(); ++i) {
+                running_maps[whole_map_indices[i]] = std::move(work.maps[i]);
+            }
+            if (!extracted_cell_positions.empty()) {
+                const State::MapBuffer& remapped_cells = work.maps[whole_map_indices.size()];
+                for (size_t i = 0U; i < extracted_cell_positions.size(); ++i) {
+                    const auto [map_idx, linear] = extracted_cell_positions[i];
+                    running_maps[map_idx][linear] = remapped_cells[i];
+                }
             }
             for (size_t i = 0U; i < extracted_terrain_indices.size(); ++i) {
-                out.after_terrain_sets[extracted_terrain_indices[i]] = work.terrain_sets[i];
+                running_terrains[extracted_terrain_indices[i]] = work.terrain_sets[i];
             }
             for (size_t i = 0U; i < extracted_tile_anim_indices.size(); ++i) {
-                out.after_animation_set.tileAnimations[extracted_tile_anim_indices[i]]
+                running_animations.tileAnimations[extracted_tile_anim_indices[i]]
                     = work.animation_set.tileAnimations[i];
             }
             for (size_t i = 0U; i < extracted_char_cycle_indices.size(); ++i) {
-                out.after_animation_set.charCycles[extracted_char_cycle_indices[i]]
+                running_animations.charCycles[extracted_char_cycle_indices[i]]
                     = work.animation_set.charCycles[i];
             }
         }
@@ -2105,9 +2156,6 @@ AssetOptimizationPlan planAssetOptimization(
             bank_converted[static_cast<size_t>(b)] = bank_res.stats.convertedToArbitrary;
 
             all_banks[static_cast<size_t>(b)] = std::move(bank_res.after_bank);
-            running_maps = std::move(bank_res.updated_maps);
-            running_terrains = std::move(bank_res.after_terrain_sets);
-            running_animations = std::move(bank_res.after_animation_set);
             if (b == state.activeBankIndex()) {
                 final_char_index = bank_res.after_char_index;
                 final_tile_index = bank_res.after_tile_index;
@@ -2133,6 +2181,17 @@ AssetOptimizationPlan planAssetOptimization(
         if (final_props.layoutMode == State::TILE_LAYOUT_ARBITRARY) {
             final_props.tileCount = all_banks[static_cast<size_t>(state.activeBankIndex())].tileCount;
         }
+        if (final_kerning.enabled) {
+            int max_after_tiles = (final_props.layoutMode == State::TILE_LAYOUT_ARBITRARY)
+                ? final_props.tileCount
+                : state.maxTiles();
+            if (final_props.layoutMode == State::TILE_LAYOUT_ARBITRARY) {
+                for (const State::CharsetBank& bank : all_banks) {
+                    max_after_tiles = std::max(max_after_tiles, bank.tileCount);
+                }
+            }
+            final_kerning.normalize(max_after_tiles, std::max(1, final_props.size.width()) * 8);
+        }
 
         plan.afterSnapshot.optimizeAllBanks = true;
         plan.afterSnapshot.activeBankIndex = state.activeBankIndex();
@@ -2148,12 +2207,15 @@ AssetOptimizationPlan planAssetOptimization(
     }
 
     const int active_bank = state.activeBankIndex();
+    std::vector<State::MapBuffer> single_maps = state.maps();
+    vchar64::AnimationSet single_animations = state.animationSet();
+    std::vector<vchar64::TerrainSet> single_terrains = state.terrainSets();
     SingleBankPlanResult single = PlanSingleBankOptimization(
         state,
         active_bank,
-        state.maps(),
-        state.animationSet(),
-        state.terrainSets(),
+        single_maps,
+        single_animations,
+        single_terrains,
         options);
     plan.stats = single.stats;
 
@@ -2179,10 +2241,10 @@ AssetOptimizationPlan planAssetOptimization(
         plan.afterSnapshot.banks = std::move(all_banks);
         plan.afterSnapshot.tileProperties = single.after_tile_properties;
         plan.afterSnapshot.tileProperties.tileCount = plan.afterSnapshot.banks[static_cast<size_t>(active_bank)].tileCount;
-        plan.afterSnapshot.maps = std::move(single.updated_maps);
+        plan.afterSnapshot.maps = std::move(single_maps);
         plan.afterSnapshot.fontKerning = std::move(single.after_kerning);
-        plan.afterSnapshot.animationSet = std::move(single.after_animation_set);
-        plan.afterSnapshot.terrainSets = std::move(single.after_terrain_sets);
+        plan.afterSnapshot.animationSet = std::move(single_animations);
+        plan.afterSnapshot.terrainSets = std::move(single_terrains);
         plan.afterSnapshot.charIndex = single.after_char_index;
         plan.afterSnapshot.tileIndex = single.after_tile_index;
         return plan;
@@ -2201,10 +2263,10 @@ AssetOptimizationPlan planAssetOptimization(
     plan.afterSnapshot.tileNames = std::move(single.after_bank.tileNames);
     plan.afterSnapshot.tileProperties = single.after_tile_properties;
     plan.afterSnapshot.tileTable = std::move(single.after_bank.tileTable);
-    plan.afterSnapshot.maps = std::move(single.updated_maps);
+    plan.afterSnapshot.maps = std::move(single_maps);
     plan.afterSnapshot.fontKerning = std::move(single.after_kerning);
-    plan.afterSnapshot.animationSet = std::move(single.after_animation_set);
-    plan.afterSnapshot.terrainSets = std::move(single.after_terrain_sets);
+    plan.afterSnapshot.animationSet = std::move(single_animations);
+    plan.afterSnapshot.terrainSets = std::move(single_terrains);
     plan.afterSnapshot.charIndex = single.after_char_index;
     plan.afterSnapshot.tileIndex = single.after_tile_index;
     return plan;
