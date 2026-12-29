@@ -79,5 +79,5 @@ Use the **Contiki TCP/IP server** for live previews on a real Commodore 64 CRT o
 
 ```mermaid
 flowchart LR
-    V["VChar64 Editor"] -->|"Contiki TCP/IP<br/>Port 6464"| C64["Real C64 / Ultimate 64<br/>(server/vchar64-server.prg)"]
+    V["VChar64 Editor"] -->|"Contiki TCP/IP<br/>Port 6464"| C64["Real C64 / Ultimate 64<br/>(server/vchar64d-c64.d64)"]
 ```

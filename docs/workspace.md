@@ -129,17 +129,17 @@ Room Grid (`5×4` rooms, `40×11` tiles per room) in [`examples/game_bruce_lee_w
 
 ---
 
-## Shared Charset / Tileset Banks (Character Modes)
+## Shared Charset / Tileset Banks (All 5 VIC-II Modes)
 
-In Character modes (**Hi-Res**, **Multicolor**, and **Extended Color**), a single `.vchar64proj` project can hold up to **64 independent Charset/Tileset Banks** (`Bank 0` through `Bank 63`). Each bank owns its own name, `256`/`64`-character charset, tileset (including independent Arbitrary tile count, tile colors, tags, and names), per-character colors (`CHCL`), and character materials (`CHMT`).
+A single `.vchar64proj` v6 project can hold up to **64 independent Charset/Tileset Banks** (`Bank 0` through `Bank 63`) across all 5 VIC-II modes (**Hi-Res**, **Multicolor**, **Extended Color**, **Bitmap Hi-Res**, and **Bitmap Multicolor**). Each bank owns its own name, video mode, foreground color mode, tile geometry (`1×1..32×32`, Formulaic or Arbitrary), charset or bitmap glyphs (`256`/`64` chars in Text/ECM, up to `4,096` cells in Bitmap), tile colors/tags/names, per-character colors (`CHCL`), and character materials (`CHMT`). One project can mix Text and Bitmap banks (for example, a Bitmap Multicolor title screen map alongside Text Multicolor level maps).
 
-Banks resolve with the same 3-tier cascade as per-room palettes: **`Room override -> Map bank -> Bank 0`**.
+Banks resolve with the same 3-tier cascade as per-room palettes: **`Room override -> Map bank -> Bank 0`**. Within a Room Grid map, room bank overrides filter to banks compatible with that map's default bank (matching video mode, foreground color mode, and tile size).
 
 - **Zero clutter for single-bank projects**: The dock Bank bar stays hidden while a project has only `Bank 0`. Create or manage banks anytime via **`Tile -> Charset Banks`** (`Manage Charset Banks...`, `Duplicate Current Bank`, `New Blank Bank`, `Import Charset as Bank...`), **`Map -> Room -> Charset Bank`**, or **`Map -> Map Properties...`**.
 - **Direct-Assign Dock Bar**: Once a project has `> 1` bank, a compact **Bank** bar (`Bank (R14): [combo] [+] [...]`) appears in both the **Charset** and **Tileset** docks. Pick a bank to assign it directly to the active Room (or active Map when Room Grid is off or you choose **Map Default**). Every assignment supports ++ctrl+z++ undo/redo.
 - **Auto-Follow & Hover Preview**: Clicking a room badge, navigating rooms, or clicking/painting inside another room automatically switches the active room, palette, and charset/tileset bank. Hovering a brush over a different room previews the ghost tile using that room's bank and palette.
 - **Room Badges**: Overridden rooms show `R{N} · B{K}` (for example, `R134 · B5`) on the canvas, and hovering shows the full bank name in the status bar (`Room: R134 · Bank 5 (Deep Sanctum)`).
-- **Bank Manager (`Tile -> Charset Banks -> Manage Charset Banks...`)**: Inspect or edit any bank without changing map or room assignments. Duplicate, create blank banks, import `.raw`/`.64c`/`.prg` charsets as new banks, rename, reorder (remapping map, room, terrain, and animation references), or delete banks with undo.
+- **Bank Manager (`Tile -> Charset Banks -> Manage Charset Banks...`)**: Inspect or edit any bank without changing map or room assignments (decoupled from the active map's mode). Each row displays the bank's mode, color mode, tile size, glyph/tile counts, and reference count. Choose any of the 5 VIC-II modes when creating a **New Blank** bank, duplicate banks, import `.raw`/`.bin`/`.chr`/`.64c`/`.prg` charsets as new banks, rename, reorder (remapping map, room, terrain, and animation references), or delete banks with undo.
 - **Example Project**: Open [`examples/game_antiriad_underground_multi_charset_4x4_room_grid.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_antiriad_underground_multi_charset_4x4_room_grid.vchar64proj) to explore a 50-room, 7-bank, 10-palette C64 connected world in native Character Multicolor mode.
 
 ---

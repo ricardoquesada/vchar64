@@ -104,7 +104,7 @@ Use the compact two-row footer at the bottom of the workbench to choose where ri
 
 - **New Project** *(default from Main Window)*: Opens a new project tab with only the assets you check (`Charset`/`Bitmap`, `Tileset`, `Materials`, `Map`, and `Colors`). Any active map crop applies automatically to the imported map.
 - **Merge into `"<project>"`**: Merges selected assets directly into your open `.vchar64proj` inside **one single `Ctrl+Z` Undo step** without creating a new tab.
-    - **Charset**: Replaces character pixels in Text or ECM projects while keeping existing Materials, Terrains, Tile Tags, Tile Names, Maps, and Animations intact.
+    - **Charset**: Choose **Replace Active Bank** to overwrite character pixels in Text or ECM projects (keeping existing Materials, Terrains, Tile Tags, Tile Names, Maps, and Animations intact), or choose **Add as New Bank** to append the ripped charset (and any extra detected charsets) as new Charset Bank(s) and bind imported maps to the new bank.
     - **Tileset**: Replaces tile dimensions, Arbitrary tile composition table, and ripped tile or char colors in one undoable step. Checking **Tileset** (or **Tileset (1x1)** when merging a Standard `1×1` snapshot into a multi-char project) also unlocks **Map** when the snapshot uses a different tile size.
     - **Materials**: Replaces the 256-entry 4-bit character materials table from the **Tileset** stage's **Materials @** RAM source.
     - **Map**: Choose **New Map Tab** to append the ripped or cropped map as a new tab, even with different dimensions (`16×119` into `40×200`). Choose **Replace Active Map** to overwrite and resize only the active map.

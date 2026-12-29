@@ -172,7 +172,7 @@ Follow the [Guided Tutorial](tutorial.md) for a 10-minute walkthrough, or read [
 
 ## Example Projects in This Guide
 
-Every example shown in this documentation ships inside the repository's `examples/` folder. Browse all 43 rendered previews on the [Example Projects](examples.md) page, or open any `.vchar64proj` file in VChar64:
+Every example shown in this documentation ships inside the repository's `examples/` folder. Browse all 45 rendered previews on the [Example Projects](examples.md) page, or open any `.vchar64proj` file in VChar64:
 
 | Project File | What It Demonstrates | Guide Section |
 | :--- | :--- | :--- |

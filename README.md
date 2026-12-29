@@ -24,7 +24,7 @@ I built VChar64 for my own C64 projects. Send pull requests, bug reports, or ide
 
 - **Video modes & profiles**: 5 VIC-II modes (Hi-Res, Multicolor, ECM, Bitmap Hi-Res/Multicolor) plus Atari 8-bit, C16/Plus4, C128 VDC, and ZX Spectrum profiles.
 - **Colors & palettes**: Global, Per Tile, Per Map Cell (`$D800`), and Per Char colors. Includes Colodore, Pepto, VICE, CCS64, Frodo, Grayscale, luminance sorting, and `.vpl` files.
-- **Tiles & Charset Banks**: Edit `1×1` to `32×32` tiles (Formulaic or Arbitrary) across up to `64` shared Charset/Tileset Banks.
+- **Tiles & Charset Banks**: Edit `1×1` to `32×32` tiles (Formulaic or Arbitrary) across up to `64` shared Charset/Tileset Banks, each with its own VIC-II mode (Text or Bitmap), foreground color mode, and tile size.
 - **Maps & Room Grid**: Store up to `255` named maps per project with per-map and per-room palettes, Room Grid overlays, stamps, and 7 Key Maps.
 - **Level layers**: Paint 4-bit character **Materials** (`M`), 4-bit Edge/Corner **Terrains** (`A`), and 8-bit **Entities & Trigger Zones** (`N`).
 - **Animations & live previews**: Author PAL (`50 Hz`) and NTSC (`60 Hz`) tile and charset animations (`P`), preview PAL CRT scanlines, or stream to a C64 over TCP/IP ([server](server/README.md)).

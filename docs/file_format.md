@@ -1,6 +1,6 @@
 ---
 icon: material/file-code-outline
-description: Complete binary file format specification for VChar64 project files (.vchar64proj v6), covering headers, data planes, v5 compatibility, and all 16 trailing FourCC metadata chunks.
+description: Complete binary file format specification for VChar64 project files (.vchar64proj v6), covering headers, data planes, v5 compatibility, and all 20 trailing FourCC metadata chunks.
 ---
 
 # Project File Format (`.vchar64proj` v6)
@@ -24,7 +24,7 @@ This reference specifies the binary layout of native **VChar64 `.vchar64proj` v6
   - Tile size (`tile_width × tile_height`): `1..32 × 1..32` characters.
   - Maps (`num_maps`): `1..255` maps per project.
   - Map dimensions: `1..4,096` cells per axis. A file holds at most `16,777,216` cells per map and `67,108,864` aggregate cells across all maps.
-  - Metadata chunks: at most `256` trailing chunks. Each chunk allows a max payload of `1 MiB` (`1,048,576` bytes), except `"ENTY"` which allows up to `32 MiB` (`33,554,432` bytes).
+  - Metadata chunks: at most `256` trailing chunks. Each chunk allows a max payload of `1 MiB` (`1,048,576` bytes), except `"ENTY"` (`32 MiB` / `33,554,432` bytes), `"MSCR"` (`64 MiB + 4 KiB` / `67,112,960` bytes), and `"BNKS"` (`128 MiB` / `134,217,728` bytes).
 
 !!! info "Bitmap Color Terminology (`VmxHi`, `VmxLo`, `CmxLo`)"
     In VIC-II and CharPad Pro terminology, **`Vmx`** is the **Video Matrix** (Screen RAM, e.g. `$0400–$07E7`). **`Cmx`** is the **Color Matrix** (`$D800` Color RAM). **`Hi`** and **`Lo`** refer to the high nybble (`bits 7..4`) and low nybble (`bits 3..0`) of a byte:
@@ -129,7 +129,7 @@ Immediately follows `VChar64Header` at file offset `0x20` through `0x2F` in all 
 | `0x29` | `1` | `u8` | `tile_table_cell_width` | *(v6, `0` in v5)* Bytes per Arbitrary tile table entry: `1` (`u8`) or `2` (`u16 LE`, used when `num_chars > 256`). |
 | `0x2A` | `1` | `u8` | `has_screen_colors` | *(v6, `0` in v5)* `1` if Screen RAM color planes follow the `$D800` color maps, `0` otherwise. |
 | `0x2B` | `2` | `u16 LE` | `address_screen_colors` | *(v6, `0` in v5)* PRG export load address for `-screen-colors` (default `0x4C00`). |
-| `0x2D` | `1` | `u8` | `v6_flags` | *(v6, `0` in v5)* Bit `0` (`0x01`): trailing FourCC metadata chunks present. Bit `1` (`0x02`): per-map variable dimension table present. |
+| `0x2D` | `1` | `u8` | `v6_flags` | *(v6, `0` in v5)* Bit `0` (`0x01`): trailing FourCC metadata chunks present. Bit `1` (`0x02`): per-map variable dimension table present. Bit `2` (`0x04`): sparse per-map Bitmap Screen RAM color planes stored in trailing `"MSCR"` chunk instead of dense Plane 7 map buffers. |
 | `0x2E` | `2` | `u8[2]` | `reserved` | Zero-filled (`0x00, 0x00`). |
 
 !!! info "Formulaic `num_tiles` Requirement"
@@ -193,10 +193,10 @@ When `v6_flags & 0x02` is clear, every map has dimensions `(header.map_width, he
 ### 7. Screen RAM Color Planes *(Conditional, v6)*
 
 - **Present when**: `has_screen_colors == 1`.
-- **Size**: `colors_count + sum(cells(m))` bytes.
+- **Size**: `colors_count + sum(cells(m))` bytes when `(v6_flags & 0x04) == 0`, or `colors_count` bytes only when `(v6_flags & 0x04) != 0`.
 - **Layout**:
-  1. **Tile Screen Colors**: `colors_count` bytes of per-tile packed VIC-II Screen RAM bytes `(VmxHi << 4) | VmxLo`.
-  2. **Map Screen Color Planes**: `num_maps` sequential row-major buffers (`cells(m)` bytes each) of per-cell packed Screen RAM bytes `(VmxHi << 4) | VmxLo`.
+  1. **Tile Screen Colors**: `colors_count` bytes of per-tile packed VIC-II Screen RAM bytes `(VmxHi << 4) | VmxLo` for Bank `0`.
+  2. **Map Screen Color Planes** *(Present iff `(v6_flags & 0x04) == 0`)*: `num_maps` sequential row-major buffers (`cells(m)` bytes each) of per-cell packed Screen RAM bytes `(VmxHi << 4) | VmxLo`. In multi-bank projects that contain any Bitmap bank, VChar64 sets `v6_flags` bit `2` (`0x04`), omits these dense map planes here, and stores Bitmap map planes sparsely in the trailing [`MSCR`](#mscr-sparse-per-map-bitmap-screen-ram-colors) chunk.
 
 ---
 
@@ -235,9 +235,10 @@ When `(v6_flags & 0x01) != 0`, zero or more IFF-style chunks follow immediately 
 | [`ANIM`](#anim-tile-and-charset-animations) | `1` or `2` | PAL/NTSC tile frame-sequence animations and charset pixel-cycling animations (`v2` adds per-item `bank_index`). |
 | [`HWP0`](#hwp0-target-hardware-profile) | `1` | Target 8-bit hardware profile enum (`2` bytes). |
 | [`KMAP`](#kmap-text-mode-key-map) | `1` | Active Text Mode key map preset and optional 128-byte custom lookup table. |
-| [`BNKS`](#bnks-shared-charset-tileset-banks) | `1` | Bank names (`0..N-1`) and full bank payloads (`1..N-1`) for multi-bank Character Mode projects (max `8 MiB`). |
-| [`MBNK`](#mbnk-per-map-default-bank-indices) | `1` | Per-map default Charset/Tileset bank index (`0..31`) parallel to maps. |
+| [`BNKS`](#bnks-shared-charset-tileset-banks) | `1` or `2` | Bank names (`0..N-1`) and full bank payloads (`1..N-1`) across all 5 VIC-II modes (`v2` adds per-bank video mode, color mode, tile geometry, and Bitmap screen colors; max `128 MiB`). |
+| [`MBNK`](#mbnk-per-map-default-bank-indices) | `1` | Per-map default Charset/Tileset bank index (`0..63`) parallel to maps. |
 | [`RBNK`](#rbnk-per-room-bank-overrides) | `1` | Sparse per-room Charset/Tileset bank overrides (`(map_idx, room_id, bank_idx)`). |
+| [`MSCR`](#mscr-sparse-per-map-bitmap-screen-ram-colors) | `1` | Sparse per-map Bitmap Screen RAM color planes for multi-bank projects with `v6_flags & 0x04` (max `64 MiB + 4 KiB`). |
 
 ---
 
@@ -351,6 +352,7 @@ Each **Terrain Set** record contains:
 | :--- | :--- | :--- |
 | `set_name_len` + `set_name` | `u8` + `char[]` | Printable ASCII set name (`0..32` bytes). |
 | `match_type` | `u8` | `0` = Edge 4-bit (`NESW`), `1` = Corner 4-bit (`Wang`). |
+| `bank_index` | `u8` | *(Present iff `version >= 2`)* Target Charset/Tileset bank index (`0..63`). |
 | `empty_tile` | `u16 LE` | Erase tile index (`0 .. num_tiles - 1`). |
 | `terrain_count` | `u8` | Number of named terrains (`0..15`, 1-based IDs `1..terrain_count`). |
 | `terrains[terrain_count]` | repeated | Each terrain: `u8 r`, `u8 g`, `u8 b`, `u8 name_len` (`0..32`), `char[name_len]`. |
@@ -467,6 +469,7 @@ Each **Tile Animation** record:
 | Field | Type | Description |
 | :--- | :--- | :--- |
 | `name_len` + `name` | `u8` + `char[]` | Printable ASCII name (`0..32` bytes). |
+| `bank_index` | `u8` | *(Present iff `version >= 2`)* Target Charset/Tileset bank index (`0..63`). |
 | `source_tile` | `u16 LE` | Map tile index replaced during playback. |
 | `ping_pong` | `u8` | `0` = forward loop, `1` = ping-pong loop. |
 | `frame_count` | `u16 LE` | Number of frames (`0..64`). |
@@ -477,6 +480,7 @@ Each **Charset Pixel-Cycle** record:
 | Field | Type | Description |
 | :--- | :--- | :--- |
 | `name_len` + `name` | `u8` + `char[]` | Printable ASCII name (`0..32` bytes). |
+| `bank_index` | `u8` | *(Present iff `version >= 2`)* Target Charset/Tileset bank index (`0..63`). |
 | `char_index` | `u16 LE` | Character glyph index (`0 .. num_chars - 1`). |
 | `direction` | `u8` | `0` = Up, `1` = Down, `2` = Left, `3` = Right. |
 | `interval_frames` | `u16 LE` | Video frames per shift step (`>= 1`). |
@@ -511,11 +515,11 @@ Stores the active [Text Mode Key Map](hardware_and_keymaps.md#part-3-text-mode-k
 
 ### `BNKS` — Shared Charset / Tileset Banks
 
-Stores up to `64` shared Charset/Tileset banks for Character Mode projects (`Hi-Res`, `Multicolor`, `ECM`). VChar64 ignores this chunk in Bitmap modes. **Bank `0`** always lives in the primary v6 body (along with its `CHCL`/`CHMT`/`TLTG`/`TLNM` chunks). `"BNKS"` carries all bank names (`0..bank_count - 1`) and full asset payloads for **Banks `1..bank_count - 1`** (max payload `16 MiB`):
+Stores up to `64` shared Charset/Tileset banks across all 5 VIC-II modes (`Hi-Res`, `Multicolor`, `ECM`, `Bitmap Hi-Res`, and `Bitmap Multicolor`). **Bank `0`** always lives in the primary v6 body (along with its `CHCL`/`CHMT`/`TLTG`/`TLNM` chunks). `"BNKS"` carries all bank names (`0..bank_count - 1`) and full asset payloads for **Banks `1..bank_count - 1`** (max payload `128 MiB`):
 
 | Field | Type | Description |
 | :--- | :--- | :--- |
-| `version` | `u8` | Must be `1`. |
+| `version` | `u8` | `2` (current writer; `StateImport` also reads legacy `version == 1` Character-mode banks that inherit Bank `0`'s video mode, color mode, and tile properties). |
 | `bank_count` | `u8` | Total banks in project (`1..64`). |
 | `names[bank_count]` | repeated | Bank `0..bank_count - 1` names: `u16 LE utf8_len` + `utf8_len` UTF-8 bytes (clamped to `64` chars). |
 | `banks[bank_count - 1]` | repeated | Asset records for Banks `1..bank_count - 1` (layout below). |
@@ -524,14 +528,21 @@ Each **Bank `1..N-1`** record contains:
 
 | Field | Type | Description |
 | :--- | :--- | :--- |
-| `char_count` | `u16 LE` | Characters in bank (`1..256`). |
+| `bank_mode` | `u8` | *(v2 only)* Bank video mode (`0` = Hi-Res, `1` = Multicolor, `2` = ECM, `3` = Bitmap Hi-Res, `4` = Bitmap Multicolor). |
+| `bank_color_mode` | `u8` | *(v2 only)* Bank foreground color mode (`0` = Global, `1` = Per Tile, `2` = Per Map Cell, `3` = Per Char Def). |
+| `tile_width` | `u8` | *(v2 only)* Bank tile width in characters (`1..32`). |
+| `tile_height` | `u8` | *(v2 only)* Bank tile height in characters (`1..32`). |
+| `char_interleaved` | `u8` | *(v2 only)* Formulaic interleave or 2D Sheet row stride (`1..255`; `1` for Arbitrary). |
+| `tile_layout_mode` | `u8` | *(v2 only)* `0` = Formulaic, `1` = Arbitrary, `2` = Formulaic 2D Sheet (Text/ECM only). |
+| `char_count` | `u16 LE` | Characters in bank (`1..256` in Text/ECM, `1..4,096` in Bitmap). |
 | `charset` | `u8[char_count * 8]` | Raw `8×8` glyph bitmaps. |
-| `num_tiles` | `u16 LE` | Tile count for this bank (`1..4,096` in Arbitrary mode). |
-| `colors_count` | `u16 LE` | Tile color entries (`num_tiles` in Arbitrary mode, or `max(256, num_tiles)` in Formula mode). |
+| `num_tiles` | `u16 LE` | Tile count for this bank (`1..1,024` in Text/ECM, `1..4,096` in Bitmap; must match exact formula count in Formulaic modes). |
+| `colors_count` | `u16 LE` | Tile color entries (`num_tiles` in Arbitrary mode, or `max(256, num_tiles)` in Formulaic mode). |
 | `tile_colors` | `u8[colors_count]` | Per-tile `$D800` foreground color (`& 0x0F`). |
-| `tile_table` | *(Arbitrary mode only)* | `u8 tile_table_cell_width` (`1`), followed by `num_tiles * tile_width * tile_height` glyph indices. |
-| `meta_flags` | `u8` | Bit `0`: per-char colors (`CHCL`). Bit `1`: char materials (`CHMT`). Bit `2`: tile tags (`TLTG`). Bit `3`: tile names (`TLNM`). |
-| `optional_meta` | variable | For each set bit in `meta_flags` (in bit order `0..3`): `u16 LE count` followed by `u8[count]` bytes (or `count` length-prefixed `u16 LE + ASCII` strings for tile names). |
+| `tile_screen_colors` | `u8[colors_count]` | *(Present iff `bank_mode` is Bitmap)* Per-tile packed `(VmxHi << 4) | VmxLo` Screen RAM colors. |
+| `tile_table` | *(Arbitrary mode only)* | `u8 tile_table_cell_width` (`1` or `2`; must be `2` when `char_count > 256`), followed by `num_tiles * tile_width * tile_height` glyph indices (`u8` or `u16 LE`). |
+| `meta_flags` | `u8` | Bit `0` (`0x01`): per-char colors (`CHCL`). Bit `1` (`0x02`): char materials (`CHMT`). Bit `2` (`0x04`): tile tags (`TLTG`). Bit `3` (`0x08`): tile names (`TLNM`). Bit `4` (`0x10`, Bitmap banks only): per-char Screen RAM colors (`char_screen_colors`). |
+| `optional_meta` | variable | Serialized in wire order **`0x01`, `0x10`, `0x02`, `0x04`, `0x08`**. Each present section starts with `u16 LE count`, followed by `u8[count]` bytes (or `count` length-prefixed `u16 LE + ASCII` strings for `0x08` tile names). |
 
 ---
 
@@ -556,6 +567,18 @@ Stores sparse per-room Charset/Tileset bank overrides for Room Grid maps (`Room 
 | `version` | `u8` | Must be `1`. |
 | `record_count` | `u32 LE` | Number of room bank override records. |
 | `records[record_count]` | repeated | `5` bytes each: `u16 LE map_index`, `u16 LE room_index`, `u8 bank_index` (`0 .. bank_count - 1`). |
+
+---
+
+### `MSCR` — Sparse Per-Map Bitmap Screen RAM Colors
+
+Stores per-map Bitmap Screen RAM color planes (`(VmxHi << 4) | VmxLo`) for multi-bank projects that contain at least one Bitmap bank (`(v6_flags & 0x04) != 0`, max payload `64 MiB + 4 KiB`). Non-Bitmap maps take zero bytes:
+
+| Field | Type | Description |
+| :--- | :--- | :--- |
+| `version` | `u8` | Must be `1`. |
+| `entry_count` | `u16 LE` | Number of Bitmap map entries (`0 .. num_maps`). |
+| `entries[entry_count]` | repeated | Strictly increasing `map_index` records: `u16 LE map_index`, followed by `u8[width(map_index) * height(map_index)]` packed Screen RAM color bytes. |
 
 ---
 

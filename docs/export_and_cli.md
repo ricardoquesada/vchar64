@@ -64,7 +64,7 @@ Match the exported byte order to your scrolling or room-loading engine:
 ### Multi-Bank Export Behavior
 
 - **Single-bank projects** keep exact existing filenames and labels (`-charset`, `-tiles`, `-colors`, `-charset.png`) with zero changes.
-- **Multi-bank projects** (`> 1` bank) emit per-bank asset files and labels (`-charset_b0`, `-charset_b1`, `-tiles_b0`, `-colors_b0`, `-charset_b0.png`, ...), emit `<label>_room_banks` in Room-Sliced ASM/C exports, and emit `-map_banks` when maps use non-zero default banks.
+- **Multi-bank projects** (`> 1` bank) emit per-bank asset files and labels (`-charset_b0`, `-charset_b1`, `-tiles_b0`, `-colors_b0`, `-charset_b0.png`, ...), emit `<label>_room_banks` in Room-Sliced ASM/C exports, emit `-map_banks` (`map_banks` label) when maps use non-zero default banks, and emit `-map_bank_modes` (`bank_modes` label) when banks use different VIC-II modes.
 
 ### 6502-Friendly RLE Compression (`--rle`)
 
@@ -175,6 +175,8 @@ vchar64-cli <info|export> <project> [options]
 | `--dialect` | `64tass`, `kickasm`, `ca65`, `acme`, `dasm` | 6502 assembler syntax for `asm` (default: `64tass`). |
 | `--addr` | `$2000`, `0x2000`, or decimal (`0..65535`) | Load address applied to all exported `prg` sections. |
 | `--sections` | `all` or comma list: `charset`, `map`, `colors`, `char-colors`, `tiles`, `screen-colors`, `materials`, `tile-tags`, `kerning`, `entities` | Sections to emit (rejects empty lists). |
+| `--ecm-full-charset` | *(flag)* | Exports all `256` characters (`2,048` bytes) in Extended Color Mode instead of `64`. |
+| `--no-ecm-full-charset` | *(flag)* | Exports only the `64` hardware characters (`512` bytes) in Extended Color Mode. |
 | `--map-order` | `row-major`, `column-major`, `room-sliced` | Map cell serialization order. |
 | `--rle` | *(flag)* | Compresses exported map and color planes with PackBits RLE. |
 | `--bundle` | *(flag)* | Combines all ASM or C sections into one output file. |
