@@ -27,6 +27,7 @@ Every `.vchar64proj` file below ships inside the repository's [`examples/`](http
 | [Sherwood](#sherwood) | Room Grid | Multicolor · `2×2` Arbitrary · `10` banks | `9×4` Room Grid, 13 room palettes, 27 room banks | [`.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_sherwood_forest_multi_charset_2x2_room_grid.vchar64proj) |
 | [Zorro](#zorro) | Room Grid | Bitmap Multicolor · `2` maps | Bitmap Room Grid, 9 room palettes | [`.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_zorro_world_bitmap_multimap_room_grid.vchar64proj) |
 | [Ghosts'n Goblins Arcade](#ghostsn-goblins-arcade) | Multi-Map | Multicolor · `1×1` · `12` maps | 12 stage sections, 12 Charset Banks, 10 map palettes | [`.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_ghosts_n_goblins_arcade_multi_charset_multimap.vchar64proj) |
+| [Sam's Journey](#sams-journey) | Multi-Map | Multicolor · `4×4` Arbitrary · `14` banks · `63` maps | 30 World 1–3 levels + 32 sub-areas + Intro, 14 Charset Banks, 59 map palettes | [`.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_sams_journey_multi_charset_4x4_multimap.vchar64proj) |
 | [Maniac Mansion](#maniac-mansion) | Multi-Map | Multicolor · `1×1` · `52` maps | 52 named maps, 52 Charset Banks, variable widths | [`.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_maniac_mansion_multi_charset_multimap.vchar64proj) |
 | [Zak McKracken](#zak-mckracken) | Multi-Map | Multicolor · `1×1` · `56` maps | 56 named maps, 56 Charset Banks, 55 map palettes | [`.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_zak_mckracken_multi_charset_multimap.vchar64proj) |
 | [Impossible Mission](#impossible-mission) | Multi-Map | Multicolor · `1×1` · `34` maps | 34 maps, 4 Charset Banks, 33 map palettes | [`.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_impossible_mission_multi_charset_multimap.vchar64proj) |
@@ -264,6 +265,19 @@ All 11 playable stage sections (Stages 1–7) plus the Overworld Stage Map from 
 - :material-star-outline: **Features:** `12` variable-size maps (`39×18` up to `108×146`), `12` dedicated Charset Banks (`BNKS` + `MBNK`), per-cell `$D800` Color RAM, and `10` per-map palette overrides (`MCOL`).
 
 [:material-github: Project (.vchar64proj)](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_ghosts_n_goblins_arcade_multi_charset_multimap.vchar64proj){ .md-button .md-button--primary }
+
+### Sam's Journey
+
+[![Sam's Journey 1-01 Happy Grassland thumbnail](assets/examples/game_sams_journey.png){ width="520" loading=lazy }](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_sams_journey_multi_charset_4x4_multimap.vchar64proj)
+
+/// caption
+All 63 gameplay areas (30 World 1–3 levels, 32 door-linked sub-areas, and the Intro Skydrop) from Knights of Bytes's *Sam's Journey* in one multi-bank project.
+///
+
+- :material-grid: **Mode:** Text Multicolor · **Tiles:** `140`–`193` per bank (`4×4` Arbitrary, `2,367` total) · **Banks:** `14` · **Maps:** `63` (`10×6` up to `235×14` and `26×78`)
+- :material-star-outline: **Features:** `14` named Charset Banks (`BNKS` + `MBNK`), per-char Color RAM (`CHCL`), variable-size multi-map worlds across Lowlands, Midlands, and Highlands, and `59` per-map VIC-II palette overrides (`MCOL`).
+
+[:material-github: Project (.vchar64proj)](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_sams_journey_multi_charset_4x4_multimap.vchar64proj){ .md-button .md-button--primary }
 
 ### Maniac Mansion
 

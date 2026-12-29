@@ -1986,7 +1986,7 @@ void CaptureExampleThumbnailsIfRequested()
     const QDir examples_out_dir(QDir(QString::fromUtf8(dir_env)).filePath(QStringLiteral("examples")));
     QVERIFY(examples_out_dir.mkpath(QStringLiteral(".")));
 
-    constexpr std::array<ExampleThumbnailSpec, 46> kExampleSpecs { {
+    constexpr std::array<ExampleThumbnailSpec, 47> kExampleSpecs { {
         // Feature Showcases & Demos
         { "examples/demo_fortress_materials_entities_anims_room_grid.vchar64proj", "demo_fortress.png", 0, 0, 0, 0, 0, true },
         { "examples/demo_autotiling_edges_dungeon.vchar64proj", "demo_autotiling_edges_dungeon.png", 0, 0, 0, 0, 0, false },
@@ -2006,6 +2006,7 @@ void CaptureExampleThumbnailsIfRequested()
         { "examples/game_zorro_world_bitmap_multimap_room_grid.vchar64proj", "game_zorro.png", 0, 0, 0, 960, 528, true },
         // Multi-Map & Multi-Bank Games
         { "examples/game_ghosts_n_goblins_arcade_multi_charset_multimap.vchar64proj", "game_ghosts_n_goblins_arcade.png", 0, 0, 0, 384, 144, false },
+        { "examples/game_sams_journey_multi_charset_4x4_multimap.vchar64proj", "game_sams_journey.png", 0, 0, 0, 576, 288, false },
         { "examples/game_maniac_mansion_multi_charset_multimap.vchar64proj", "game_maniac_mansion.png", 0, 260, 0, 360, 136, false },
         { "examples/game_zak_mckracken_multi_charset_multimap.vchar64proj", "game_zak_mckracken.png", 0, 0, 0, 0, 0, false },
         { "examples/game_impossible_mission_multi_charset_multimap.vchar64proj", "game_impossible_mission.png", 0, 0, 0, 0, 0, false },
@@ -6225,6 +6226,77 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
         QVERIFY(state.getCharsetBufferForBank(0) != state.getCharsetBufferForBank(10));
         QVERIFY(state.getCharsetBufferForBank(0) != state.getCharsetBufferForBank(15));
         QVERIFY(state.getCharColorsForBank(0) != state.getCharColorsForBank(10));
+    }
+
+    // 31. Sam's Journey (Knights of Bytes EasyFlash 1 MB Platformer: 63 Areas
+    //     across 30 World 1-3 Levels, 32 Door-Linked Sub-Areas, and the Intro
+    //     Skydrop, 14 Native 256-Char Theme Banks from EasyFlash Files $A0-$AD
+    //     via BNKS + MBNK, 4x4 Arbitrary Metatiles, Per-Char CHCL Colors from
+    //     $0400, and Per-Map MCOL VIC-II Palette Overrides)
+    {
+        const QString project_path = examples_dir
+            + QStringLiteral("/game_sams_journey_multi_charset_4x4_multimap.vchar64proj");
+        QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
+        State state;
+        const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, project_path);
+        QVERIFY2(load_result.isOk(), qPrintable(load_result.errorMessage()));
+        QCOMPARE(state.characterMode(), State::CHARACTER_MODE_MULTICOLOR);
+        QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_CHAR_DEF);
+        QCOMPARE(state.activeCharCount(), 256);
+        QCOMPARE(state.tileProperties().layoutMode, State::TILE_LAYOUT_ARBITRARY);
+        QCOMPARE(state.tileProperties().size, QSize(4, 4));
+        QCOMPARE(state.maxTiles(), 158);
+        QCOMPARE(state.bankCount(), 14);
+        QCOMPARE(state.bankName(0), QStringLiteral("Grassland"));
+        QCOMPARE(state.bankName(1), QStringLiteral("Deep Woods"));
+        QCOMPARE(state.bankName(4), QStringLiteral("Fungus Ruins"));
+        QCOMPARE(state.bankName(11), QStringLiteral("Stone Castle"));
+        QCOMPARE(state.bankName(13), QStringLiteral("Glacier Cavern"));
+        QCOMPARE(state.getMapCount(), 63);
+        QCOMPARE(state.getMapName(0), QStringLiteral("1-01 Happy Grassland"));
+        QCOMPARE(state.getMapSize(0), QSize(90, 9));
+        QCOMPARE(state.getMapName(2), QStringLiteral("1-02 Deep Woods"));
+        QCOMPARE(state.getMapSize(2), QSize(88, 16));
+        QCOMPARE(state.getMapName(21), QStringLiteral("1-11 A Green Problem"));
+        QCOMPARE(state.getMapSize(21), QSize(10, 8));
+        QCOMPARE(state.getMapName(22), QStringLiteral("2-01 Underground"));
+        QCOMPARE(state.getMapSize(22), QSize(125, 21));
+        QCOMPARE(state.getMapName(43), QStringLiteral("3-01 Highlands Gate"));
+        QCOMPARE(state.getMapSize(43), QSize(75, 23));
+        QCOMPARE(state.getMapName(61), QStringLiteral("3-09 The Claw"));
+        QCOMPARE(state.getMapSize(61), QSize(10, 6));
+        QCOMPARE(state.getMapName(62), QStringLiteral("Intro: Skydrop"));
+        QCOMPARE(state.getMapSize(62), QSize(26, 78));
+        QCOMPARE(state.mapBankIndex(0), 0);
+        QCOMPARE(state.mapBankIndex(2), 1);
+        QCOMPARE(state.mapBankIndex(21), 4);
+        QCOMPARE(state.mapBankIndex(22), 12);
+        QCOMPARE(state.mapBankIndex(43), 11);
+        QCOMPARE(state.mapBankIndex(61), 3);
+        QCOMPARE(state.mapBankIndex(62), 4);
+        QCOMPARE(state.basePenColor(State::PEN_BACKGROUND), uint8_t { 0x09U });
+        QCOMPARE(state.basePenColor(State::PEN_MULTICOLOR1), uint8_t { 0x0DU });
+        QCOMPARE(state.basePenColor(State::PEN_MULTICOLOR2), uint8_t { 0x0AU });
+        QCOMPARE(state.basePenColor(State::PEN_FOREGROUND), uint8_t { 0x0BU });
+        QVERIFY(!state.roomGrid().enabled);
+        QVERIFY(!state.mapColorOverride(0).enabled);
+        QVERIFY(state.mapColorOverride(2).enabled);
+        QCOMPARE(state.mapColorOverride(2).penColors[State::PEN_BACKGROUND], uint8_t { 0x0AU });
+        QCOMPARE(state.mapColorOverride(2).penColors[State::PEN_MULTICOLOR1], uint8_t { 0x00U });
+        QCOMPARE(state.mapColorOverride(2).penColors[State::PEN_MULTICOLOR2], uint8_t { 0x08U });
+        QVERIFY(state.mapColorOverride(43).enabled);
+        QCOMPARE(state.mapColorOverride(43).penColors[State::PEN_BACKGROUND], uint8_t { 0x0BU });
+        QCOMPARE(state.mapColorOverride(43).penColors[State::PEN_MULTICOLOR1], uint8_t { 0x0CU });
+        QCOMPARE(state.mapColorOverride(43).penColors[State::PEN_MULTICOLOR2], uint8_t { 0x0DU });
+        QVERIFY(state.mapColorOverride(62).enabled);
+        QCOMPARE(state.mapColorOverride(62).penColors[State::PEN_BACKGROUND], uint8_t { 0x0DU });
+        QCOMPARE(state.mapColorOverride(62).penColors[State::PEN_MULTICOLOR1], uint8_t { 0x0AU });
+        QCOMPARE(state.mapColorOverride(62).penColors[State::PEN_MULTICOLOR2], uint8_t { 0x04U });
+        QVERIFY(state.getCharsetBufferForBank(0) != state.getCharsetBufferForBank(1));
+        QVERIFY(state.getCharsetBufferForBank(0) != state.getCharsetBufferForBank(4));
+        QVERIFY(state.getCharsetBufferForBank(0) != state.getCharsetBufferForBank(11));
+        QVERIFY(state.getCharsetBufferForBank(0) != state.getCharsetBufferForBank(13));
+        QVERIFY(state.getCharColorsForBank(0) != state.getCharColorsForBank(4));
     }
 }
 
