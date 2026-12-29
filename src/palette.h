@@ -61,8 +61,9 @@ public:
     // Returns the active palette's QColor for colorIndex & 0x0F.
     [[nodiscard]] static const QColor& getColor(int colorIndex);
 
-    // Resolves the effective display QColor for pen (0..3) in state, applying
-    // VIC-II multicolor 3-bit foreground masking (& 0x07) when active.
+    // Resolves the effective display QColor for pen (`0..State::PEN_MAX - 1`)
+    // in state, applying VIC-II multicolor 3-bit foreground masking (& 0x07)
+    // when active.
     [[nodiscard]] static const QColor& getColorForPen(const State* state, int pen);
 
     // Returns the localized display name for colorIndex & 0x0F using the

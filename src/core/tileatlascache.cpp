@@ -136,7 +136,7 @@ void TileAtlasCache::clearColorLayers() noexcept
 {
     for (ColorLayer& layer : _colorLayers) {
         layer.atlas = QImage { };
-        layer.dirty_tiles.reset();
+        layer.dirtyTiles.reset();
         layer.initialized = false;
     }
 }
@@ -296,13 +296,13 @@ void TileAtlasCache::sync(const State& state, int room_index, int bank_index)
     } else if (_allDirty || shared_context_changed) {
         for (ColorLayer& layer : _colorLayers) {
             if (layer.initialized) {
-                layer.dirty_tiles.set();
+                layer.dirtyTiles.set();
             }
         }
     } else if (_dirtyTiles.any()) {
         for (ColorLayer& layer : _colorLayers) {
             if (layer.initialized) {
-                layer.dirty_tiles |= _dirtyTiles;
+                layer.dirtyTiles |= _dirtyTiles;
             }
         }
     }
@@ -380,22 +380,22 @@ const QImage& TileAtlasCache::atlasImageForColor(
         || layer.atlas.format() != QImage::Format_ARGB32_Premultiplied) {
         layer.atlas = QImage(required_atlas_size, QImage::Format_ARGB32_Premultiplied);
         if (layer.atlas.isNull()) {
-            layer.dirty_tiles.reset();
+            layer.dirtyTiles.reset();
             layer.initialized = false;
             return _nullAtlas;
         }
         layer.atlas.fill(0U);
-        layer.dirty_tiles.set();
+        layer.dirtyTiles.set();
         layer.initialized = true;
     }
 
-    if (layer.dirty_tiles.any()) {
+    if (layer.dirtyTiles.any()) {
         const State::TileProperties tile_properties = state.tilePropertiesForBank(_cachedContext.bankIndex);
         const int tile_width = std::clamp(tile_properties.size.width(), 1, State::MAX_TILE_WIDTH);
         const int tile_height = std::clamp(tile_properties.size.height(), 1, State::MAX_TILE_HEIGHT);
 
         for (int tile_index = 0; tile_index < _maxTiles; ++tile_index) {
-            if (!layer.dirty_tiles.test(static_cast<size_t>(tile_index))) {
+            if (!layer.dirtyTiles.test(static_cast<size_t>(tile_index))) {
                 continue;
             }
             rasterizeTile(
@@ -408,7 +408,7 @@ const QImage& TileAtlasCache::atlasImageForColor(
                 effective_room,
                 _cachedContext.bankIndex);
         }
-        layer.dirty_tiles.reset();
+        layer.dirtyTiles.reset();
     }
 
     return layer.atlas;

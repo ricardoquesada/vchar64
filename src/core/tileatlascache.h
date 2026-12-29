@@ -163,7 +163,7 @@ private:
 
     struct ColorLayer {
         QImage atlas;
-        std::bitset<kMaxTiles> dirty_tiles { };
+        std::bitset<kMaxTiles> dirtyTiles { };
         bool initialized = false;
     };
 

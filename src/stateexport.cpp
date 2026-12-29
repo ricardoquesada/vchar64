@@ -1078,8 +1078,8 @@ template <typename ElementT>
         payload.append(reinterpret_cast<const char*>(bytes.data()), 2);
     };
 
-    for (int b = 0; b < bank_count; ++b) {
-        const QByteArray utf8 = state.rawBankName(b).trimmed().left(State::kMaxBankNameLength).toUtf8();
+    for (int bank_index = 0; bank_index < bank_count; ++bank_index) {
+        const QByteArray utf8 = state.rawBankName(bank_index).trimmed().left(State::kMaxBankNameLength).toUtf8();
         const qsizetype clamped_len = std::min<qsizetype>(utf8.size(), 256);
         append_u16(static_cast<uint16_t>(clamped_len));
         if (clamped_len > 0) {
@@ -1087,11 +1087,11 @@ template <typename ElementT>
         }
     }
 
-    for (int b = 1; b < bank_count; ++b) {
-        const State::CharacterMode bank_mode = state.characterModeForBank(b);
+    for (int bank_index = 1; bank_index < bank_count; ++bank_index) {
+        const State::CharacterMode bank_mode = state.characterModeForBank(bank_index);
         const bool bank_is_bitmap = State::isBitmapMode(bank_mode);
-        const State::ForegroundColorMode bank_fg_mode = state.foregroundColorModeForBank(b);
-        const State::TileProperties bank_tile_props = state.tilePropertiesForBank(b);
+        const State::ForegroundColorMode bank_fg_mode = state.foregroundColorModeForBank(bank_index);
+        const State::TileProperties bank_tile_props = state.tilePropertiesForBank(bank_index);
         const bool bank_is_arbitrary = (bank_tile_props.layoutMode == State::TILE_LAYOUT_ARBITRARY);
         const int bank_tile_width = std::clamp(bank_tile_props.size.width(), 1, State::MAX_TILE_WIDTH);
         const int bank_tile_height = std::clamp(bank_tile_props.size.height(), 1, State::MAX_TILE_HEIGHT);
@@ -1108,10 +1108,10 @@ template <typename ElementT>
         payload.append(static_cast<char>(static_cast<uint8_t>(bank_interleaved)));
         payload.append(static_cast<char>(static_cast<uint8_t>(bank_tile_props.layoutMode)));
 
-        const State::CharsetBuffer& charset = state.getCharsetBufferForBank(b);
+        const State::CharsetBuffer& charset = state.getCharsetBufferForBank(bank_index);
         const int bank_max_chars = State::maxChars(bank_mode);
         const uint16_t char_count = static_cast<uint16_t>(
-            std::clamp(state.activeCharCountForBank(b), 1, bank_max_chars));
+            std::clamp(state.activeCharCountForBank(bank_index), 1, bank_max_chars));
         const size_t charset_bytes = static_cast<size_t>(char_count) * 8U;
         append_u16(char_count);
         const size_t copy_charset_bytes = std::min(charset.size(), charset_bytes);
@@ -1125,21 +1125,21 @@ template <typename ElementT>
         }
 
         const int bank_max_tiles = State::maxAllowedTiles(bank_mode);
-        const int num_tiles = std::clamp(state.maxTilesForBank(b), 1, bank_max_tiles);
+        const int num_tiles = std::clamp(state.maxTilesForBank(bank_index), 1, bank_max_tiles);
         const uint16_t colors_count = bank_is_arbitrary
             ? static_cast<uint16_t>(num_tiles)
             : static_cast<uint16_t>(std::max(State::kLegacyTileColorsCount, num_tiles));
         append_u16(static_cast<uint16_t>(num_tiles));
         append_u16(colors_count);
 
-        const State::TileColorsBuffer& tile_colors = state.getTileColorsForBank(b);
+        const State::TileColorsBuffer& tile_colors = state.getTileColorsForBank(bank_index);
         for (size_t i = 0U; i < static_cast<size_t>(colors_count); ++i) {
             const uint8_t color = (i < tile_colors.size()) ? tile_colors[i] : State::TILE_COLORS_DEFAULT;
             payload.append(static_cast<char>(color & 0x0FU));
         }
 
         if (bank_is_bitmap) {
-            const State::TileScreenColorsBuffer& tile_screen_colors = state.getTileScreenColorsForBank(b);
+            const State::TileScreenColorsBuffer& tile_screen_colors = state.getTileScreenColorsForBank(bank_index);
             for (size_t i = 0U; i < static_cast<size_t>(colors_count); ++i) {
                 const uint8_t screen_color = (i < tile_screen_colors.size())
                     ? tile_screen_colors[i]
@@ -1151,23 +1151,23 @@ template <typename ElementT>
         if (bank_is_arbitrary) {
             const uint8_t tile_table_cell_width = (char_count > 256U) ? 2U : 1U;
             payload.append(static_cast<char>(tile_table_cell_width));
-            const std::vector<uint16_t>& tile_table = state.getTileTableForBank(b);
+            const std::vector<uint16_t>& tile_table = state.getTileTableForBank(bank_index);
             const size_t entries = static_cast<size_t>(num_tiles) * bank_tile_area;
             for (size_t i = 0U; i < entries; ++i) {
-                const uint16_t ch = (i < tile_table.size()) ? tile_table[i] : uint16_t { 0U };
+                const uint16_t char_index = (i < tile_table.size()) ? tile_table[i] : uint16_t { 0U };
                 if (tile_table_cell_width == 2U) {
-                    append_u16(ch);
+                    append_u16(char_index);
                 } else {
-                    payload.append(static_cast<char>(static_cast<uint8_t>(ch & 0xFFU)));
+                    payload.append(static_cast<char>(static_cast<uint8_t>(char_index & 0xFFU)));
                 }
             }
         }
 
-        const State::CharColorsBuffer& char_colors = state.getCharColorsForBank(b);
-        const State::CharScreenColorsBuffer& char_screen_colors = state.getCharScreenColorsForBank(b);
-        const std::vector<uint8_t>& char_materials = state.getCharMaterialsForBank(b);
-        const std::vector<uint8_t>& tile_tags = state.getTileTagsForBank(b);
-        const std::vector<QString>& tile_names = state.getTileNamesForBank(b);
+        const State::CharColorsBuffer& char_colors = state.getCharColorsForBank(bank_index);
+        const State::CharScreenColorsBuffer& char_screen_colors = state.getCharScreenColorsForBank(bank_index);
+        const std::vector<uint8_t>& char_materials = state.getCharMaterialsForBank(bank_index);
+        const std::vector<uint8_t>& tile_tags = state.getTileTagsForBank(bank_index);
+        const std::vector<QString>& tile_names = state.getTileNamesForBank(bank_index);
 
         const size_t char_limit = static_cast<size_t>(char_count);
         const bool has_non_default_char_colors = std::any_of(
@@ -1208,17 +1208,17 @@ template <typename ElementT>
         if (has_char_colors) {
             append_u16(char_count);
             for (size_t i = 0U; i < char_limit; ++i) {
-                const uint8_t c = (i < char_colors.size()) ? char_colors[i] : State::TILE_COLORS_DEFAULT;
-                payload.append(static_cast<char>(c & 0x0FU));
+                const uint8_t char_color = (i < char_colors.size()) ? char_colors[i] : State::TILE_COLORS_DEFAULT;
+                payload.append(static_cast<char>(char_color & 0x0FU));
             }
         }
         if (has_char_screen_colors) {
             append_u16(char_count);
             for (size_t i = 0U; i < char_limit; ++i) {
-                const uint8_t c = (i < char_screen_colors.size())
+                const uint8_t screen_color = (i < char_screen_colors.size())
                     ? char_screen_colors[i]
                     : State::kDefaultScreenColor;
-                payload.append(static_cast<char>(c));
+                payload.append(static_cast<char>(screen_color));
             }
         }
         if (has_char_materials) {
@@ -2009,16 +2009,16 @@ template <typename BufferT>
 
     if ((properties.features & State::EXPORT_FEATURE_CHARSET) != 0U) {
         const QString base_charset_path = State::filenameFixSuffix(filename, State::EXPORT_FEATURE_CHARSET);
-        for (int b = 0; b < bank_count; ++b) {
+        for (int bank_index = 0; bank_index < bank_count; ++bank_index) {
             const QString target_path = multi_bank
-                ? AppendBankSuffixToPath(base_charset_path, b)
+                ? AppendBankSuffixToPath(base_charset_path, bank_index)
                 : base_charset_path;
             const QString label = multi_bank
-                ? QStringLiteral("charset_b%1").arg(b)
+                ? QStringLiteral("charset_b%1").arg(bank_index)
                 : QStringLiteral("charset");
-            const State::CharsetBuffer& bank_charset = state.getCharsetBufferForBank(b);
+            const State::CharsetBuffer& bank_charset = state.getCharsetBufferForBank(bank_index);
             const size_t bytes_to_write = std::min(
-                state.exportCharsetByteCountForBank(b, properties),
+                state.exportCharsetByteCountForBank(bank_index, properties),
                 bank_charset.size());
             const vchar64::Result<void> status = WriteSection8(
                 format,
@@ -2078,8 +2078,8 @@ template <typename BufferT>
             if (state.hasHeterogeneousBankModes()) {
                 std::vector<uint8_t> bank_modes;
                 bank_modes.reserve(static_cast<size_t>(bank_count));
-                for (int b = 0; b < bank_count; ++b) {
-                    bank_modes.push_back(static_cast<uint8_t>(state.characterModeForBank(b)));
+                for (int bank_index = 0; bank_index < bank_count; ++bank_index) {
+                    bank_modes.push_back(static_cast<uint8_t>(state.characterModeForBank(bank_index)));
                 }
                 const QString bank_modes_file = FileUtils::appendSuffixBeforeExtension(
                     base_map_path,
@@ -2101,17 +2101,17 @@ template <typename BufferT>
 
     if ((properties.features & State::EXPORT_FEATURE_COLORS) != 0U) {
         const QString base_colors_path = State::filenameFixSuffix(filename, State::EXPORT_FEATURE_COLORS);
-        for (int b = 0; b < bank_count; ++b) {
+        for (int bank_index = 0; bank_index < bank_count; ++bank_index) {
             const QString target_path = multi_bank
-                ? AppendBankSuffixToPath(base_colors_path, b)
+                ? AppendBankSuffixToPath(base_colors_path, bank_index)
                 : base_colors_path;
             const QString label = multi_bank
-                ? QStringLiteral("colors_b%1").arg(b)
+                ? QStringLiteral("colors_b%1").arg(bank_index)
                 : QStringLiteral("colors");
             vchar64::Result<void> status = vchar64::Result<void>::ok();
-            if (state.foregroundColorModeForBank(b) == State::FOREGROUND_COLOR_PER_CHAR_DEF) {
-                const size_t char_color_count = static_cast<size_t>(state.activeCharCountForBank(b));
-                const State::CharColorsBuffer& char_colors = state.getCharColorsForBank(b);
+            if (state.foregroundColorModeForBank(bank_index) == State::FOREGROUND_COLOR_PER_CHAR_DEF) {
+                const size_t char_color_count = static_cast<size_t>(state.activeCharCountForBank(bank_index));
+                const State::CharColorsBuffer& char_colors = state.getCharColorsForBank(bank_index);
                 std::vector<uint8_t> char_color_bytes(char_color_count, State::TILE_COLORS_DEFAULT);
                 const size_t copy_count = std::min(char_color_count, char_colors.size());
                 for (size_t i = 0U; i < copy_count; ++i) {
@@ -2126,8 +2126,8 @@ template <typename BufferT>
                     properties.addresses[2],
                     properties.asmDialect);
             } else {
-                const State::TileColorsBuffer& tile_colors = state.getTileColorsForBank(b);
-                const size_t tile_color_count = state.exportTileColorsByteCountForBank(b);
+                const State::TileColorsBuffer& tile_colors = state.getTileColorsForBank(bank_index);
+                const size_t tile_color_count = state.exportTileColorsByteCountForBank(bank_index);
                 std::vector<uint8_t> tile_color_bytes(tile_color_count, State::TILE_COLORS_DEFAULT);
                 const size_t copy_count = std::min(tile_color_count, tile_colors.size());
                 std::copy_n(tile_colors.begin(), copy_count, tile_color_bytes.begin());
@@ -2166,24 +2166,24 @@ template <typename BufferT>
     if ((properties.features & State::EXPORT_FEATURE_TILES) != 0U) {
         const QString base_tiles_path = State::filenameFixSuffix(filename, State::EXPORT_FEATURE_TILES);
 
-        for (int b = 0; b < bank_count; ++b) {
-            const int active_chars = state.activeCharCountForBank(b);
+        for (int bank_index = 0; bank_index < bank_count; ++bank_index) {
+            const int active_chars = state.activeCharCountForBank(bank_index);
             const bool use_16bit_tiles = (active_chars > 256);
-            const State::TileProperties tile_properties = state.tilePropertiesForBank(b);
+            const State::TileProperties tile_properties = state.tilePropertiesForBank(bank_index);
             const int tile_width = std::max(1, tile_properties.size.width());
             const int tile_height = std::max(1, tile_properties.size.height());
             const size_t tile_area = static_cast<size_t>(tile_width) * static_cast<size_t>(tile_height);
             std::vector<uint16_t> tiles_words;
-            if (state.isArbitraryTileLayoutForBank(b)) {
-                tiles_words = state.getTileTableForBank(b);
+            if (state.isArbitraryTileLayoutForBank(bank_index)) {
+                tiles_words = state.getTileTableForBank(bank_index);
             } else {
-                const int num_tiles = std::max(1, state.maxTilesForBank(b));
+                const int num_tiles = std::max(1, state.maxTilesForBank(bank_index));
                 tiles_words.resize(static_cast<size_t>(num_tiles) * tile_area, uint16_t { 0U });
                 size_t destination_index = 0U;
                 for (int tile_index = 0; tile_index < num_tiles; ++tile_index) {
                     for (int sub_y = 0; sub_y < tile_height; ++sub_y) {
                         for (int sub_x = 0; sub_x < tile_width; ++sub_x) {
-                            const int char_index = state.getTileCharIndexForBank(b, tile_index, sub_x, sub_y);
+                            const int char_index = state.getTileCharIndexForBank(bank_index, tile_index, sub_x, sub_y);
                             tiles_words[destination_index++] = (char_index >= 0 && char_index < active_chars)
                                 ? static_cast<uint16_t>(char_index)
                                 : uint16_t { 0U };
@@ -2193,12 +2193,12 @@ template <typename BufferT>
             }
 
             const QString tiles_filename = multi_bank
-                ? AppendBankSuffixToPath(base_tiles_path, b)
+                ? AppendBankSuffixToPath(base_tiles_path, bank_index)
                 : base_tiles_path;
             const QString tiles_label = multi_bank
-                ? QStringLiteral("tiles_b%1").arg(b)
+                ? QStringLiteral("tiles_b%1").arg(bank_index)
                 : QStringLiteral("tiles");
-            const std::vector<QString>& bank_tile_names = state.getTileNamesForBank(b);
+            const std::vector<QString>& bank_tile_names = state.getTileNamesForBank(bank_index);
             const bool has_bank_tile_names = std::any_of(
                 bank_tile_names.begin(),
                 bank_tile_names.end(),
@@ -2335,26 +2335,26 @@ template <typename BufferT>
         } else {
             // Per-bank Screen RAM color tables for Bitmap banks with PER_TILE /
             // PER_CHAR_DEF / GLOBAL foreground color modes.
-            for (int b = 0; b < bank_count; ++b) {
-                if (!state.isBitmapModeForBank(b)) {
+            for (int bank_index = 0; bank_index < bank_count; ++bank_index) {
+                if (!state.isBitmapModeForBank(bank_index)) {
                     continue;
                 }
-                const State::ForegroundColorMode bank_fg_mode = state.foregroundColorModeForBank(b);
+                const State::ForegroundColorMode bank_fg_mode = state.foregroundColorModeForBank(bank_index);
                 if (bank_fg_mode == State::FOREGROUND_COLOR_PER_CHAR) {
                     continue;
                 }
-                const QString target_path = AppendBankSuffixToPath(base_screen_colors_path, b);
-                const QString label = QStringLiteral("screen_colors_b%1").arg(b);
+                const QString target_path = AppendBankSuffixToPath(base_screen_colors_path, bank_index);
+                const QString label = QStringLiteral("screen_colors_b%1").arg(bank_index);
                 std::vector<uint8_t> screen_colors_bytes;
                 if (bank_fg_mode == State::FOREGROUND_COLOR_PER_CHAR_DEF) {
-                    const State::CharScreenColorsBuffer& char_screen_colors = state.getCharScreenColorsForBank(b);
-                    const size_t screen_colors_count = static_cast<size_t>(state.activeCharCountForBank(b));
+                    const State::CharScreenColorsBuffer& char_screen_colors = state.getCharScreenColorsForBank(bank_index);
+                    const size_t screen_colors_count = static_cast<size_t>(state.activeCharCountForBank(bank_index));
                     screen_colors_bytes.assign(screen_colors_count, State::kDefaultScreenColor);
                     const size_t copy_count = std::min(screen_colors_count, char_screen_colors.size());
                     std::copy_n(char_screen_colors.begin(), copy_count, screen_colors_bytes.begin());
                 } else {
-                    const State::TileScreenColorsBuffer& tile_screen_colors = state.getTileScreenColorsForBank(b);
-                    const size_t screen_colors_count = state.exportTileColorsByteCountForBank(b);
+                    const State::TileScreenColorsBuffer& tile_screen_colors = state.getTileScreenColorsForBank(bank_index);
+                    const size_t screen_colors_count = state.exportTileColorsByteCountForBank(bank_index);
                     screen_colors_bytes.assign(screen_colors_count, State::kDefaultScreenColor);
                     const size_t copy_count = std::min(screen_colors_count, tile_screen_colors.size());
                     std::copy_n(tile_screen_colors.begin(), copy_count, screen_colors_bytes.begin());
@@ -2421,23 +2421,23 @@ template <typename BufferT>
             filename,
             State::EXPORT_FEATURE_CHAR_MATERIALS);
         const bool has_named_materials = state.materialPalette().hasAnyNamedMaterial();
-        for (int b = 0; b < bank_count; ++b) {
-            const size_t char_count = static_cast<size_t>(state.activeCharCountForBank(b));
+        for (int bank_index = 0; bank_index < bank_count; ++bank_index) {
+            const size_t char_count = static_cast<size_t>(state.activeCharCountForBank(bank_index));
             std::vector<uint8_t> materials_bytes(char_count, 0U);
             for (size_t i = 0U; i < char_count; ++i) {
                 materials_bytes[i] = static_cast<uint8_t>(
-                    state.getCharMaterialInBank(b, static_cast<int>(i)) & State::kMaxCharMaterial);
+                    state.getCharMaterialInBank(bank_index, static_cast<int>(i)) & State::kMaxCharMaterial);
             }
             const QString materials_filename = multi_bank
-                ? AppendBankSuffixToPath(base_materials_path, b)
+                ? AppendBankSuffixToPath(base_materials_path, bank_index)
                 : base_materials_path;
             const QString materials_label = multi_bank
-                ? QStringLiteral("materials_b%1").arg(b)
+                ? QStringLiteral("materials_b%1").arg(bank_index)
                 : QStringLiteral("materials");
             // In single-file ASM/C bundles, emit `MAT_*` constant definitions only
             // for Bank 0 so subsequent banks never emit duplicate macro/symbol
             // redefinitions.
-            const bool emit_material_constants = has_named_materials && (!bundling_active || b == 0);
+            const bool emit_material_constants = has_named_materials && (!bundling_active || bank_index == 0);
             vchar64::Result<void> status = vchar64::Result<void>::ok();
             if (format == State::EXPORT_FORMAT_ASM && emit_material_constants) {
                 status = StateExport::saveMaterialsAsm(
@@ -2476,17 +2476,17 @@ template <typename BufferT>
         const QString base_tags_path = State::filenameFixSuffix(
             filename,
             State::EXPORT_FEATURE_TILE_TAGS);
-        for (int b = 0; b < bank_count; ++b) {
-            const size_t tile_count = static_cast<size_t>(state.maxTilesForBank(b));
+        for (int bank_index = 0; bank_index < bank_count; ++bank_index) {
+            const size_t tile_count = static_cast<size_t>(state.maxTilesForBank(bank_index));
             std::vector<uint8_t> tags_bytes(tile_count, 0U);
             for (size_t i = 0U; i < tile_count; ++i) {
-                tags_bytes[i] = state.getTileTagInBank(b, static_cast<int>(i));
+                tags_bytes[i] = state.getTileTagInBank(bank_index, static_cast<int>(i));
             }
             const QString tags_filename = multi_bank
-                ? AppendBankSuffixToPath(base_tags_path, b)
+                ? AppendBankSuffixToPath(base_tags_path, bank_index)
                 : base_tags_path;
             const QString tags_label = multi_bank
-                ? QStringLiteral("tile_tags_b%1").arg(b)
+                ? QStringLiteral("tile_tags_b%1").arg(bank_index)
                 : QStringLiteral("tile_tags");
             const vchar64::Result<void> status = WriteSection8(
                 format,
@@ -2580,8 +2580,8 @@ template <typename BufferT>
         // KRN1 header never depends on which bank is active during export.
         const int tile_width_chars = state.maxTileWidthAcrossBanks();
         int tile_height_chars = 1;
-        for (int b = 0; b < bank_count; ++b) {
-            tile_height_chars = std::max(tile_height_chars, state.tilePropertiesForBank(b).size.height());
+        for (int bank_index = 0; bank_index < bank_count; ++bank_index) {
+            tile_height_chars = std::max(tile_height_chars, state.tilePropertiesForBank(bank_index).size.height());
         }
         vchar64::Result<qint64> kerning_result = vchar64::Result<qint64>::err(
             vchar64::ErrorCode::InvalidExportFormat,

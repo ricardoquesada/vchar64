@@ -291,7 +291,8 @@ public:
     enum TileLayoutMode : uint8_t {
         // Formulaic 1D Linear (interleaved == 1) or Interleaved progression.
         TILE_LAYOUT_FORMULA = 0,
-        // Explicit _tileTable[tile * W * H + y * W + x] lookup (1..1,024 tiles).
+        // Explicit _tileTable[tile * W * H + y * W + x] lookup
+        // (1..kMaxArbitraryTiles in Text/ECM, 1..kMaxBitmapTiles in Bitmap).
         TILE_LAYOUT_ARBITRARY = 1,
         // Formulaic 2D Charset Sheet (row stride stored in interleaved, default 16).
         TILE_LAYOUT_FORMULA_SHEET = 2,
@@ -382,13 +383,14 @@ public:
     // invalid in Bitmap modes), interleaved holds the 2D sheet row stride in
     // characters (W..255, default 16) so tile (tileCol, tileRow) occupies
     // (tileRow * H + subY) * stride + (tileCol * W + subX). In
-    // TILE_LAYOUT_ARBITRARY, interleaved must be 1 and tileCount (1..1,024)
+    // TILE_LAYOUT_ARBITRARY, interleaved must be 1 and tileCount
+    // (1..kMaxArbitraryTiles in Text/ECM, 1..kMaxBitmapTiles in Bitmap)
     // indexes _tileTable.
     struct TileProperties {
         QSize size { 1, 1 };
         int interleaved = 1;
         TileLayoutMode layoutMode = TILE_LAYOUT_FORMULA;
-        // Active tile count in TILE_LAYOUT_ARBITRARY (1..kMaxArbitraryTiles);
+        // Active tile count in TILE_LAYOUT_ARBITRARY (1..maxAllowedTiles());
         // ignored in Formulaic layout modes.
         int tileCount = 0;
 

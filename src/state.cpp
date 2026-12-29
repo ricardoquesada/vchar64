@@ -2855,11 +2855,11 @@ void State::setCharsetBanksDirect(
     }
     _roomBankOverrides.assign(_maps.size(), RoomBankMap { });
     for (size_t i = 0U; i < std::min(_roomBankOverrides.size(), room_bank_overrides.size()); ++i) {
-        const int map_idx = static_cast<int>(i);
+        const int map_index = static_cast<int>(i);
         for (const auto& [room_id, bank_id] : room_bank_overrides[i]) {
             if (room_id >= 0) {
                 const int clamped_bank = std::clamp(bank_id, 0, total_banks - 1);
-                if (isRoomBankCompatible(map_idx, clamped_bank)) {
+                if (isRoomBankCompatible(map_index, clamped_bank)) {
                     _roomBankOverrides[i][room_id] = clamped_bank;
                 }
             }
@@ -5454,29 +5454,29 @@ void State::replaceTileset(
         const auto next_limit_for_bank = [&](int bank_index) -> int {
             return (bank_index == _activeBankIndex) ? new_max_tiles : maxTilesForBank(bank_index);
         };
-        for (size_t m = 0U; m < after.roomBankOverrides.size() && m < after.maps.size(); ++m) {
-            const int map_idx = static_cast<int>(m);
-            const int map_bank = mapBankIndex(map_idx);
+        for (size_t map_slot = 0U; map_slot < after.roomBankOverrides.size() && map_slot < after.maps.size(); ++map_slot) {
+            const int map_index = static_cast<int>(map_slot);
+            const int map_bank = mapBankIndex(map_index);
             const CharacterMode map_mode = characterModeForBank(map_bank);
             const ForegroundColorMode map_fg = next_fg_for_bank(map_bank);
             const QSize map_tile_size = next_size_for_bank(map_bank);
             const uint16_t map_max_tile = static_cast<uint16_t>(std::max(0, next_limit_for_bank(map_bank) - 1));
-            RoomBankMap& room_map = after.roomBankOverrides[m];
+            RoomBankMap& room_map = after.roomBankOverrides[map_slot];
             for (auto it = room_map.begin(); it != room_map.end();) {
                 const int room_bank = it->second;
                 const bool compatible = (characterModeForBank(room_bank) == map_mode)
                     && (next_fg_for_bank(room_bank) == map_fg)
                     && (next_size_for_bank(room_bank) == map_tile_size);
                 if (!compatible) {
-                    const QRect rect = roomRect(it->first, map_idx);
+                    const QRect rect = roomRect(it->first, map_index);
                     if (!rect.isEmpty()) {
-                        const int map_width = std::max(1, getMapSize(map_idx).width());
+                        const int map_width = std::max(1, getMapSize(map_index).width());
                         for (int y = rect.top(); y <= rect.bottom(); ++y) {
                             const size_t row_base = MapLinearIndex(rect.left(), y, map_width);
                             for (int x = 0; x < rect.width(); ++x) {
                                 const size_t offset = row_base + static_cast<size_t>(x);
-                                if (offset < after.maps[m].size() && after.maps[m][offset] > map_max_tile) {
-                                    after.maps[m][offset] = map_max_tile;
+                                if (offset < after.maps[map_slot].size() && after.maps[map_slot][offset] > map_max_tile) {
+                                    after.maps[map_slot][offset] = map_max_tile;
                                 }
                             }
                         }
@@ -5954,16 +5954,16 @@ bool State::_pruneIncompatibleRoomBankOverrides(int affected_map, bool* out_map_
         ? std::min(static_cast<size_t>(affected_map) + 1U, _roomBankOverrides.size())
         : _roomBankOverrides.size();
     bool any_pruned = false;
-    for (size_t m = first_map; m < end_map; ++m) {
-        const int map_idx = static_cast<int>(m);
-        const int default_bank = mapBankIndex(map_idx);
-        RoomBankMap& room_map = _roomBankOverrides[m];
+    for (size_t map_slot = first_map; map_slot < end_map; ++map_slot) {
+        const int map_index = static_cast<int>(map_slot);
+        const int default_bank = mapBankIndex(map_index);
+        RoomBankMap& room_map = _roomBankOverrides[map_slot];
         for (auto it = room_map.begin(); it != room_map.end();) {
-            if (!isRoomBankCompatible(map_idx, it->second)) {
+            if (!isRoomBankCompatible(map_index, it->second)) {
                 const int room_id = it->first;
                 it = room_map.erase(it);
                 any_pruned = true;
-                _clampMapCellsForRoom(map_idx, room_id, default_bank, out_map_cells_clamped);
+                _clampMapCellsForRoom(map_index, room_id, default_bank, out_map_cells_clamped);
             } else {
                 ++it;
             }

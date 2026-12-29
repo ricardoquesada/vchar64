@@ -101,7 +101,7 @@ struct AssetOptimizationPlan {
 };
 
 // Materializes a row-major `tileCount * W * H` character table from `state`
-// into `newProps`. Clamps `newProps.tileCount` to `[1, State::kMaxArbitraryTiles]`,
+// into `newProps`. Clamps `newProps.tileCount` to `[1, state.maxAllowedTiles()]`,
 // copies overlapping top-left sub-cells from `state`, and zero-pads any newly
 // exposed cells or tiles. Returns an empty vector if `newProps.layoutMode` is
 // not `State::TILE_LAYOUT_ARBITRARY` or `newProps.size` has non-positive

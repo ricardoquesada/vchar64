@@ -98,9 +98,10 @@ public:
     // rectangle into a tight `blockSize * count` row-major subgrid
     // (`offset = 0`, `skip = 0`) so cross-document pastes into maps of
     // different widths use clean destination-stride addressing. Populates
-    // `mapColors` (and `mapScreenColors` in Bitmap modes) only when
-    // `state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR`,
-    // leaving them empty in `GLOBAL`, `PER_TILE`, and `PER_CHAR_DEF` modes.
+    // `mapColors` (and `mapScreenColors` when `state.isBitmapModeForMap()` is
+    // true) only when `state.foregroundColorModeForMap() ==
+    // State::FOREGROUND_COLOR_PER_CHAR`, leaving them empty in `GLOBAL`,
+    // `PER_TILE`, and `PER_CHAR_DEF` modes.
     [[nodiscard]] static ClipboardPayload fromStateSelection(
         const State& state,
         const State::CopyRange& copyRange);

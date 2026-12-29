@@ -118,7 +118,7 @@ struct TerrainSet {
     // Index `i` corresponds to 1-based terrain ID `i + 1` (1..15).
     std::vector<TerrainEntry> terrains;
     std::map<uint16_t, TerrainTileMask> tileMasks;
-    // Charset/Tileset bank index (0..31) this terrain set belongs to.
+    // Charset/Tileset bank index (0..63) this terrain set belongs to.
     int bankIndex = 0;
 
     // Sanitizes a terrain or set name to printable ASCII (<= 32 chars).

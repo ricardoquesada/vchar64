@@ -41,21 +41,16 @@ limitations under the License.
 // `QSaveFile`, ensuring existing user files are never truncated on failure.
 class StateExport {
 public:
-    // Serializes `state` into an extended v5 or v6 `.vchar64proj` file
-    // (32-byte header + 16-byte `VChar64V5ExtHeader` + charset + colors +
-    // optional Arbitrary `_tileTable` + 1..255 sequential 8-bit or 16-bit LE
-    // map buffers + 1..255 sequential masked `$D800` color-map buffers +
-    // optional v6 Screen RAM color planes).
-    //
-    // Emits v5 for standard Text/ECM projects (`!isBitmapMode()`,
-    // `activeCharCount() <= 256`, empty `_screenColorMaps`,
-    // `EXPORT_FEATURE_SCREEN_COLORS` unset, no custom map names, no font
-    // kerning, not `FOREGROUND_COLOR_PER_CHAR_DEF`, no non-default per-char
-    // colors or character/tile metadata, and default material/tag export
-    // settings) for backwards compatibility, and v6 otherwise (emitting
-    // optional `"MNAM"`, `"KERN"`, `"CHCL"`, `"CHMT"`, `"TLTG"`, and `"TLNM"`
-    // trailing FourCC metadata chunks). Zero-initializes both headers so
-    // uninitialized stack bytes never leak into saved project files.
+    // Serializes `state` into a canonical v6 `.vchar64proj` file (32-byte
+    // `VChar64Header` + 16-byte `VChar64V5ExtHeader` + charset + tile colors +
+    // optional Arbitrary `_tileTable` + optional variable map dimensions +
+    // 1..255 sequential 8-bit or 16-bit LE map buffers + 1..255 sequential
+    // masked `$D800` color-map buffers + optional Bitmap Screen RAM color
+    // planes + trailing FourCC metadata chunks for non-default metadata such as
+    // `"MNAM"`, `"KERN"`, `"CHCL"`, `"CHMT"`, `"TLTG"`, `"TLNM"`, `"BNKS"`,
+    // `"MBNK"`, `"MCOL"`, `"RCOL"`, `"RBNK"`, `"ROOM"`, `"MSCR"`, `"ANIM"`,
+    // `"ENTY"`, `"TRRN"`, `"XOPT"`, `"HWP0"`, and `"KMAP"`). Zero-initializes
+    // both headers so uninitialized stack bytes never leak into saved files.
     //
     // Returns the total bytes written on success, or an `ErrorCode` on
     // validation or I/O failure.

@@ -1245,13 +1245,13 @@ vchar64::Result<ResultT> OpenAndParseFile(const QString& filename, ParserFn&& pa
             bank.tileTable.resize(entries);
             if (tile_table_cell_width == 1U) {
                 for (size_t i = 0U; i < entries; ++i) {
-                    const uint16_t ch = static_cast<uint16_t>(data[offset + i]);
-                    bank.tileTable[i] = std::min(ch, max_valid_char);
+                    const uint16_t char_index = static_cast<uint16_t>(data[offset + i]);
+                    bank.tileTable[i] = std::min(char_index, max_valid_char);
                 }
             } else {
                 for (size_t i = 0U; i < entries; ++i) {
-                    const uint16_t ch = qFromLittleEndian<quint16>(data + offset + i * 2U);
-                    bank.tileTable[i] = std::min(ch, max_valid_char);
+                    const uint16_t char_index = qFromLittleEndian<quint16>(data + offset + i * 2U);
+                    bank.tileTable[i] = std::min(char_index, max_valid_char);
                 }
             }
             offset += table_bytes;

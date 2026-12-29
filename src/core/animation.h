@@ -69,7 +69,7 @@ struct TileAnimation {
     uint16_t sourceTile = 0U;
     std::vector<TileAnimationFrame> frames;
     bool pingPong = false;
-    // Charset/Tileset bank index (0..31) this animation belongs to.
+    // Charset/Tileset bank index (0..63) this animation belongs to.
     int bankIndex = 0;
 
     [[nodiscard]] bool operator==(const TileAnimation& other) const noexcept
@@ -97,7 +97,7 @@ struct CharCycleAnimation {
     uint16_t intervalFrames = 4U;
     // When true, horizontal shifts rotate 2-bit pixel pairs instead of 1 bit.
     bool multicolor = false;
-    // Charset/Tileset bank index (0..31) this char-cycle belongs to.
+    // Charset/Tileset bank index (0..63) this char-cycle belongs to.
     int bankIndex = 0;
 
     [[nodiscard]] bool operator==(const CharCycleAnimation& other) const noexcept

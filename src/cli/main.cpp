@@ -26,6 +26,7 @@ limitations under the License.
 #include <iterator>
 #include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <QChar>
@@ -606,11 +607,11 @@ struct ProjectInfoSummary {
 
     summary.bank_count = state.bankCount();
     summary.bank_metrics.reserve(static_cast<size_t>(summary.bank_count));
-    for (int b = 0; b < summary.bank_count; ++b) {
-        BankMetrics metrics = ComputeBankMetrics(state, b);
-        summary.total_chars += state.activeCharCountForBank(b);
-        summary.total_charset_bytes += static_cast<qint64>(state.getCharsetBufferForBank(b).size());
-        summary.total_tiles += state.maxTilesForBank(b);
+    for (int bank_index = 0; bank_index < summary.bank_count; ++bank_index) {
+        BankMetrics metrics = ComputeBankMetrics(state, bank_index);
+        summary.total_chars += state.activeCharCountForBank(bank_index);
+        summary.total_charset_bytes += static_cast<qint64>(state.getCharsetBufferForBank(bank_index).size());
+        summary.total_tiles += state.maxTilesForBank(bank_index);
         summary.total_assigned_materials += metrics.assigned_materials;
         summary.total_assigned_tile_tags += metrics.assigned_tile_tags;
         summary.total_named_tiles += static_cast<int>(metrics.named_tiles.size());
@@ -621,10 +622,10 @@ struct ProjectInfoSummary {
     }
 
     summary.map_count = state.getMapCount();
-    for (int m = 0; m < summary.map_count; ++m) {
-        const QSize map_size = state.getMapSize(m);
+    for (int map_index = 0; map_index < summary.map_count; ++map_index) {
+        const QSize map_size = state.getMapSize(map_index);
         summary.total_map_cells += static_cast<qint64>(map_size.width()) * static_cast<qint64>(map_size.height());
-        const vchar64::MapEntityLayer& layer = state.entityLayer(m);
+        const vchar64::MapEntityLayer& layer = state.entityLayer(map_index);
         summary.total_entities += static_cast<int>(layer.entities.size());
         summary.total_zones += static_cast<int>(layer.zones.size());
     }
@@ -941,10 +942,10 @@ struct ProjectInfoSummary {
         QStringLiteral("frameIntervalMs"),
         vchar64::VideoStandardFrameIntervalMs(animations.videoStandard));
     QJsonArray tile_anims_array;
-    for (size_t a = 0U; a < animations.tileAnimations.size(); ++a) {
-        const vchar64::TileAnimation& anim = animations.tileAnimations[a];
+    for (size_t anim_index = 0U; anim_index < animations.tileAnimations.size(); ++anim_index) {
+        const vchar64::TileAnimation& anim = animations.tileAnimations[anim_index];
         QJsonObject anim_object;
-        anim_object.insert(QStringLiteral("index"), static_cast<int>(a));
+        anim_object.insert(QStringLiteral("index"), static_cast<int>(anim_index));
         anim_object.insert(QStringLiteral("name"), anim.name);
         anim_object.insert(QStringLiteral("bank"), anim.bankIndex);
         anim_object.insert(QStringLiteral("sourceTile"), static_cast<int>(anim.sourceTile));
@@ -965,10 +966,10 @@ struct ProjectInfoSummary {
     }
     animations_object.insert(QStringLiteral("tileAnimations"), tile_anims_array);
     QJsonArray char_cycles_array;
-    for (size_t c = 0U; c < animations.charCycles.size(); ++c) {
-        const vchar64::CharCycleAnimation& cycle = animations.charCycles[c];
+    for (size_t cycle_index = 0U; cycle_index < animations.charCycles.size(); ++cycle_index) {
+        const vchar64::CharCycleAnimation& cycle = animations.charCycles[cycle_index];
         QJsonObject cycle_object;
-        cycle_object.insert(QStringLiteral("index"), static_cast<int>(c));
+        cycle_object.insert(QStringLiteral("index"), static_cast<int>(cycle_index));
         cycle_object.insert(QStringLiteral("name"), cycle.name);
         cycle_object.insert(QStringLiteral("bank"), cycle.bankIndex);
         cycle_object.insert(QStringLiteral("charIndex"), static_cast<int>(cycle.charIndex));
@@ -984,35 +985,35 @@ struct ProjectInfoSummary {
 
     // Always emit all Charset/Tileset banks (`0..bankCount()-1`).
     QJsonArray banks_array;
-    for (int b = 0; b < summary.bank_count; ++b) {
-        const State::TileProperties bank_props = state.tilePropertiesForBank(b);
-        const BankMetrics& metrics = summary.bank_metrics[static_cast<size_t>(b)];
+    for (int bank_index = 0; bank_index < summary.bank_count; ++bank_index) {
+        const State::TileProperties bank_props = state.tilePropertiesForBank(bank_index);
+        const BankMetrics& metrics = summary.bank_metrics[static_cast<size_t>(bank_index)];
         QJsonObject bank_object;
-        bank_object.insert(QStringLiteral("index"), b);
-        bank_object.insert(QStringLiteral("name"), state.bankName(b));
-        bank_object.insert(QStringLiteral("customName"), state.rawBankName(b));
+        bank_object.insert(QStringLiteral("index"), bank_index);
+        bank_object.insert(QStringLiteral("name"), state.bankName(bank_index));
+        bank_object.insert(QStringLiteral("customName"), state.rawBankName(bank_index));
         bank_object.insert(
             QStringLiteral("mode"),
-            QString::fromLatin1(CharacterModeName(state.characterModeForBank(b))));
+            QString::fromLatin1(CharacterModeName(state.characterModeForBank(bank_index))));
         bank_object.insert(
             QStringLiteral("colorMode"),
-            QString::fromLatin1(ForegroundColorModeName(state.foregroundColorModeForBank(b))));
-        bank_object.insert(QStringLiteral("chars"), state.activeCharCountForBank(b));
+            QString::fromLatin1(ForegroundColorModeName(state.foregroundColorModeForBank(bank_index))));
+        bank_object.insert(QStringLiteral("chars"), state.activeCharCountForBank(bank_index));
         bank_object.insert(
             QStringLiteral("charsetBytes"),
-            static_cast<qint64>(state.getCharsetBufferForBank(b).size()));
-        bank_object.insert(QStringLiteral("tiles"), state.maxTilesForBank(b));
+            static_cast<qint64>(state.getCharsetBufferForBank(bank_index).size()));
+        bank_object.insert(QStringLiteral("tiles"), state.maxTilesForBank(bank_index));
         bank_object.insert(QStringLiteral("tileWidth"), bank_props.size.width());
         bank_object.insert(QStringLiteral("tileHeight"), bank_props.size.height());
         bank_object.insert(
             QStringLiteral("tileLayoutMode"),
             QString::fromLatin1(TileLayoutModeName(bank_props.layoutMode)));
         bank_object.insert(QStringLiteral("tileInterleaved"), bank_props.interleaved);
-        bank_object.insert(QStringLiteral("arbitraryLayout"), state.isArbitraryTileLayoutForBank(b));
+        bank_object.insert(QStringLiteral("arbitraryLayout"), state.isArbitraryTileLayoutForBank(bank_index));
         bank_object.insert(
             QStringLiteral("tileTableEntries"),
-            static_cast<int>(state.getTileTableForBank(b).size()));
-        bank_object.insert(QStringLiteral("referenceCount"), state.bankReferenceCount(b));
+            static_cast<int>(state.getTileTableForBank(bank_index).size()));
+        bank_object.insert(QStringLiteral("referenceCount"), state.bankReferenceCount(bank_index));
         bank_object.insert(QStringLiteral("nonDefaultCharColors"), metrics.non_default_char_colors);
         bank_object.insert(QStringLiteral("nonDefaultCharScreenColors"), metrics.non_default_char_screen_colors);
         bank_object.insert(QStringLiteral("nonDefaultTileColors"), metrics.non_default_tile_colors);
@@ -1022,9 +1023,9 @@ struct ProjectInfoSummary {
         bank_object.insert(QStringLiteral("uniqueTileTags"), metrics.unique_tile_tags);
         bank_object.insert(QStringLiteral("namedTileCount"), static_cast<int>(metrics.named_tiles.size()));
         QJsonArray named_tiles_array;
-        for (const auto& [tile_idx, tile_name] : metrics.named_tiles) {
+        for (const auto& [tile_index, tile_name] : metrics.named_tiles) {
             QJsonObject named_tile_object;
-            named_tile_object.insert(QStringLiteral("index"), tile_idx);
+            named_tile_object.insert(QStringLiteral("index"), tile_index);
             named_tile_object.insert(QStringLiteral("name"), tile_name);
             named_tiles_array.append(named_tile_object);
         }
@@ -1084,10 +1085,10 @@ struct ProjectInfoSummary {
             QStringLiteral("roomBankOverrides"),
             static_cast<int>(room_bank_overrides.size()));
         QJsonArray room_banks_array;
-        for (const auto& [room_id, bank_idx] : room_bank_overrides) {
+        for (const auto& [room_id, bank_index] : room_bank_overrides) {
             QJsonObject room_bank_object;
             room_bank_object.insert(QStringLiteral("room"), room_id);
-            room_bank_object.insert(QStringLiteral("bank"), bank_idx);
+            room_bank_object.insert(QStringLiteral("bank"), bank_index);
             room_banks_array.append(room_bank_object);
         }
         map_object.insert(QStringLiteral("roomBankOverrideDetails"), room_banks_array);
@@ -1148,7 +1149,7 @@ void PrintInfoText(
     std::cout << "Project: " << project_path.toStdString() << "\n";
     std::cout << "File:    " << summary.file_size << " bytes (" << report.bytesRead << " bytes read)\n";
     std::cout << "Format:  "
-              << (container.format.isEmpty() ? "unknown" : container.format.toStdString());
+              << (container.format.isEmpty() ? std::string("unknown") : container.format.toStdString());
     if (container.formatVersion > 0U) {
         std::cout << " v" << static_cast<int>(container.formatVersion);
     }
@@ -1267,7 +1268,7 @@ void PrintInfoText(
         }
         const QString macro = material_palette.macroIdentifier(id);
         std::cout << "  [" << id << "] "
-                  << (mat_name.isEmpty() ? "(unnamed)" : mat_name.toStdString());
+                  << (mat_name.isEmpty() ? std::string("(unnamed)") : mat_name.toStdString());
         if (!macro.isEmpty()) {
             std::cout << " (" << macro.toStdString() << ")";
         }
@@ -1326,9 +1327,9 @@ void PrintInfoText(
     std::cout << "Anims:   " << animations.tileAnimations.size()
               << " tile, " << animations.charCycles.size() << " char-cycles ("
               << VideoStandardDisplayName(animations.videoStandard) << ")\n";
-    for (size_t a = 0U; a < animations.tileAnimations.size(); ++a) {
-        const vchar64::TileAnimation& anim = animations.tileAnimations[a];
-        std::cout << "  Tile [" << a << "] " << anim.name.toStdString()
+    for (size_t anim_index = 0U; anim_index < animations.tileAnimations.size(); ++anim_index) {
+        const vchar64::TileAnimation& anim = animations.tileAnimations[anim_index];
+        std::cout << "  Tile [" << anim_index << "] " << anim.name.toStdString()
                   << " (bank: " << anim.bankIndex
                   << ", source-tile: " << anim.sourceTile
                   << ", " << (anim.pingPong ? "ping-pong" : "forward")
@@ -1345,9 +1346,9 @@ void PrintInfoText(
         }
         std::cout << "\n";
     }
-    for (size_t c = 0U; c < animations.charCycles.size(); ++c) {
-        const vchar64::CharCycleAnimation& cycle = animations.charCycles[c];
-        std::cout << "  CharCycle [" << c << "] " << cycle.name.toStdString()
+    for (size_t cycle_index = 0U; cycle_index < animations.charCycles.size(); ++cycle_index) {
+        const vchar64::CharCycleAnimation& cycle = animations.charCycles[cycle_index];
+        std::cout << "  CharCycle [" << cycle_index << "] " << cycle.name.toStdString()
                   << " (bank: " << cycle.bankIndex
                   << ", char: " << cycle.charIndex
                   << ", dir: " << CycleDirectionName(cycle.direction)
@@ -1358,23 +1359,23 @@ void PrintInfoText(
     // Always list all banks (`0..bankCount()-1`), keeping the exact header and
     // summary line format expected by existing tooling and unit tests.
     std::cout << "Banks:   " << summary.bank_count << "\n";
-    for (int b = 0; b < summary.bank_count; ++b) {
-        const State::TileProperties bank_props = state.tilePropertiesForBank(b);
-        const BankMetrics& metrics = summary.bank_metrics[static_cast<size_t>(b)];
-        std::cout << "  [" << b << "] " << state.bankName(b).toStdString()
-                  << " (" << CharacterModeName(state.characterModeForBank(b))
-                  << ", " << ForegroundColorModeName(state.foregroundColorModeForBank(b))
-                  << ", " << state.activeCharCountForBank(b) << " chars"
+    for (int bank_index = 0; bank_index < summary.bank_count; ++bank_index) {
+        const State::TileProperties bank_props = state.tilePropertiesForBank(bank_index);
+        const BankMetrics& metrics = summary.bank_metrics[static_cast<size_t>(bank_index)];
+        std::cout << "  [" << bank_index << "] " << state.bankName(bank_index).toStdString()
+                  << " (" << CharacterModeName(state.characterModeForBank(bank_index))
+                  << ", " << ForegroundColorModeName(state.foregroundColorModeForBank(bank_index))
+                  << ", " << state.activeCharCountForBank(bank_index) << " chars"
                   << ", " << bank_props.size.width() << "x" << bank_props.size.height()
                   << " " << TileLayoutModeName(bank_props.layoutMode)
-                  << ", tiles: " << state.maxTilesForBank(b) << ")\n";
-        std::cout << "      bytes: " << state.getCharsetBufferForBank(b).size()
+                  << ", tiles: " << state.maxTilesForBank(bank_index) << ")\n";
+        std::cout << "      bytes: " << state.getCharsetBufferForBank(bank_index).size()
                   << ", interleaved: " << bank_props.interleaved
-                  << ", tile-table: " << state.getTileTableForBank(b).size()
-                  << ", refs: " << state.bankReferenceCount(b)
+                  << ", tile-table: " << state.getTileTableForBank(bank_index).size()
+                  << ", refs: " << state.bankReferenceCount(bank_index)
                   << ", char-colors: " << metrics.non_default_char_colors << " non-default"
                   << ", tile-colors: " << metrics.non_default_tile_colors << " non-default";
-        if (state.isBitmapModeForBank(b)) {
+        if (state.isBitmapModeForBank(bank_index)) {
             std::cout << ", char-screen-colors: " << metrics.non_default_char_screen_colors << " non-default"
                       << ", tile-screen-colors: " << metrics.non_default_tile_screen_colors << " non-default";
         }
@@ -1450,9 +1451,9 @@ void PrintInfoText(
         if (!room_bank_overrides.empty()) {
             std::cout << "      room-bank-overrides:";
             bool first = true;
-            for (const auto& [room_id, bank_idx] : room_bank_overrides) {
+            for (const auto& [room_id, bank_index] : room_bank_overrides) {
                 std::cout << (first ? " " : ", ")
-                          << "room " << room_id << "->bank " << bank_idx;
+                          << "room " << room_id << "->bank " << bank_index;
                 first = false;
             }
             std::cout << "\n";

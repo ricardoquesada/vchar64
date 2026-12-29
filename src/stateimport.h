@@ -161,7 +161,7 @@ public:
         uint16_t num_chars; // 16-bit LE number of chars (256 in v1..v5; 1..4,096 in v6).
         uint8_t tile_width; // Tile width (1-32).
         uint8_t tile_height; // Tile height (1-32).
-        uint8_t char_interleaved; // Character interleave stride (1-128).
+        uint8_t char_interleaved; // Character interleave stride (1-255).
 
         // Version 2+ fields.
         uint8_t color_mode; // 0 = Global, 1 = Per Tile, 2 = Per Map Cell (v5+), 3 = Per Char Def (v6+).

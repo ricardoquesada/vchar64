@@ -17,6 +17,7 @@ limitations under the License.
 #ifndef VCHAR64_CORE_INDEXFORMAT_H_
 #define VCHAR64_CORE_INDEXFORMAT_H_
 
+#include <QLatin1Char>
 #include <QString>
 
 namespace vchar64 {

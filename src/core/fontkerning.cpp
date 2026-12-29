@@ -86,6 +86,7 @@ struct OpticalPairGlyph {
     return code_point;
 }
 
+// Clamps a glyph left margin in pixels to `[-kMaxDeltaPx, kMaxDeltaPx]`.
 [[nodiscard]] int16_t ClampLeftMargin(int margin_px) noexcept
 {
     return static_cast<int16_t>(std::clamp(
@@ -94,6 +95,7 @@ struct OpticalPairGlyph {
         vchar64::FontKerningTable::kMaxDeltaPx));
 }
 
+// Clamps a glyph advance width in pixels to `[0, kMaxAdvancePx]`.
 [[nodiscard]] uint16_t ClampAdvanceWidth(int advance_px) noexcept
 {
     return static_cast<uint16_t>(std::clamp(
@@ -102,6 +104,7 @@ struct OpticalPairGlyph {
         vchar64::FontKerningTable::kMaxAdvancePx));
 }
 
+// Clamps a pairwise kerning adjustment in pixels to `[-kMaxDeltaPx, kMaxDeltaPx]`.
 [[nodiscard]] int16_t ClampDeltaPx(int delta_px) noexcept
 {
     return static_cast<int16_t>(std::clamp(
