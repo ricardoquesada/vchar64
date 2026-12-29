@@ -156,6 +156,7 @@ private slots:
     void testMultiBankOptimizationPreservesUpperBankFontKerning();
     void testAuditWave6MultiBankFastPathMixedRoomOverridesAndNonOverrides();
     void testPonytailAuditMultiBankEqualSizePreservesInactiveBankKerning();
+    void testPerBankHeterogeneousOptimizeSingleAndAllBanksUndo();
 
 private:
     int _savedPalette = Palette::PEPTO;
@@ -2765,16 +2766,17 @@ void TestAssetOptimizer::testWave1MultiBankFormulaicToArbitraryAndAllBanksUnchan
         QVERIFY(stats.convertedToArbitrary);
         QVERIFY(state.isArbitraryTileLayout());
         QVERIFY(state.maxTilesForBank(0) < 64);
-        // Inactive Bank 1 must preserve all 64 materialized 2x2 tiles intact.
+        // Per-bank tileProperties: inactive Bank 1 stays Formulaic with empty tileTable!
+        QCOMPARE(state.tilePropertiesForBank(1).layoutMode, State::TILE_LAYOUT_FORMULA);
+        QVERIFY(state.getTileTableForBank(1).empty());
         QCOMPARE(state.maxTilesForBank(1), 64);
-        QCOMPARE(state.getTileTableForBank(1).size(), static_cast<size_t>(64 * 4));
         QCOMPARE(state.getTileCharIndexForBank(1, 5, 0, 0), 20);
         QCOMPARE(state.getTileCharIndexForBank(1, 5, 1, 0), 21);
         QCOMPARE(state.getTileCharIndexForBank(1, 5, 0, 1), 22);
         QCOMPARE(state.getTileCharIndexForBank(1, 5, 1, 1), 23);
         QCOMPARE(DocumentImageRenderer::renderMap(state, 0), before_render);
 
-        // Undo must restore Formulaic mode and all bank tiles cleanly.
+        // Undo must restore Bank 0 to Formulaic mode cleanly.
         state.undo();
         QVERIFY(!state.isArbitraryTileLayout());
         QCOMPARE(state.maxTilesForBank(0), 64);
@@ -2841,8 +2843,9 @@ void TestAssetOptimizer::testWave1MultiBankFormulaicToArbitraryAndAllBanksUnchan
         QVERIFY(stats.convertedToArbitrary);
         QVERIFY(state.isArbitraryTileLayout());
         QVERIFY(state.maxTilesForBank(0) < 64);
+        QCOMPARE(state.tilePropertiesForBank(1).layoutMode, State::TILE_LAYOUT_FORMULA);
+        QVERIFY(state.getTileTableForBank(1).empty());
         QCOMPARE(state.maxTilesForBank(1), 64);
-        QCOMPARE(state.getTileTableForBank(1).size(), static_cast<size_t>(64 * 4));
         QCOMPARE(state.getTileCharIndexForBank(1, 63, 1, 1), 255);
         AssertMapPixelsEqual(state, before);
 
@@ -2889,7 +2892,8 @@ void TestAssetOptimizer::testWave1MultiBankFormulaicToArbitraryAndAllBanksUnchan
         QVERIFY(state.isArbitraryTileLayout());
         QCOMPARE(state.maxTilesForBank(0), 4);
         QCOMPARE(state.maxTilesForBank(1), 64);
-        QCOMPARE(state.getTileTableForBank(1).size(), static_cast<size_t>(64 * 4));
+        QCOMPARE(state.tilePropertiesForBank(1).layoutMode, State::TILE_LAYOUT_FORMULA);
+        QVERIFY(state.getTileTableForBank(1).empty());
         QCOMPARE(state.getTileCharIndexForBank(1, 5, 0, 0), 20);
 
         state.undo();
@@ -3186,6 +3190,190 @@ void TestAssetOptimizer::testPonytailAuditMultiBankEqualSizePreservesInactiveBan
     QCOMPARE(plan.afterSnapshot.fontKerning.pairs[0].leftTile, uint16_t { 20U });
     QCOMPARE(plan.afterSnapshot.fontKerning.pairs[0].rightTile, uint16_t { 21U });
     QCOMPARE(plan.afterSnapshot.fontKerning.pairs[0].deltaPx, int16_t { -2 });
+}
+
+void TestAssetOptimizer::testPerBankHeterogeneousOptimizeSingleAndAllBanksUndo()
+{
+    State state;
+    // Bank 0 (Map 0): Bitmap Multicolor, PER_CHAR, 1x1 Formulaic, 400 chars with duplicates & unused glyphs.
+    State::CharsetBuffer bmp_charset = State::makeDefaultCharsetBuffer(400);
+    WriteGlyph(bmp_charset, 1, MakeGlyph(0x5AU));
+    WriteGlyph(bmp_charset, 2, MakeGlyph(0x5AU)); // Duplicate of char 1.
+    WriteGlyph(bmp_charset, 350, MakeGlyph(0xC3U)); // Distinct glyph > 256.
+    WriteGlyph(bmp_charset, 380, MakeGlyph(0x3CU)); // Unused glyph > 256.
+    State::MapBuffer map0(16U, uint16_t { 0U });
+    map0[0] = 1U;
+    map0[1] = 2U;
+    map0[2] = 350U;
+    State::ColorMapBuffer map0_colors(16U, uint8_t { 14U });
+    State::ScreenColorMapBuffer map0_screen(16U, State::packScreenColor(5U, 7U));
+    QVERIFY(state.assignImportedBuffers(
+        bmp_charset,
+        State::makeDefaultTileColorsBuffer(400),
+        QSize(4, 4),
+        { map0 },
+        { map0_colors },
+        State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 400 },
+        { },
+        State::CHARACTER_MODE_BITMAP_MULTICOLOR,
+        State::makeDefaultTileScreenColorsBuffer(400),
+        { map0_screen }));
+    state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR);
+
+    // Map 1 + Bank 1: Text Multicolor, PER_CHAR_DEF, 2x2 Formulaic (64 tiles) with duplicate tiles 1 & 2.
+    state.mapAdd();
+    const int bank1 = state.addCharsetBank(
+        QStringLiteral("Text2x2"),
+        -1,
+        nullptr,
+        1,
+        -1,
+        State::CHARACTER_MODE_MULTICOLOR,
+        State::FOREGROUND_COLOR_PER_CHAR_DEF,
+        State::TileProperties { QSize(2, 2), 1, State::TILE_LAYOUT_FORMULA, 0 });
+    QCOMPARE(bank1, 1);
+    state.setActiveBankIndex(bank1);
+    {
+        State::CharsetBuffer text_charset = State::makeDefaultCharsetBuffer(256);
+        for (int c = 0; c < 4; ++c) {
+            const uint8_t pattern = static_cast<uint8_t>(0x21U + static_cast<unsigned int>(c));
+            WriteGlyph(text_charset, 4 + c, MakeGlyph(pattern)); // Tile 1
+            WriteGlyph(text_charset, 8 + c, MakeGlyph(pattern)); // Tile 2 (duplicate of Tile 1)
+            WriteGlyph(text_charset, 12 + c, MakeGlyph(static_cast<uint8_t>(0x80U + static_cast<unsigned int>(c)))); // Tile 3
+        }
+        state.setCharsetBytes(text_charset.data(), text_charset.size());
+    }
+    state.setMapIndex(1);
+    state.mapPaint(QPoint(0, 0), 1, false);
+    state.mapPaint(QPoint(1, 0), 2, false);
+    state.mapPaint(QPoint(2, 0), 3, false);
+
+    // Attach 2x2-width kerning (14px > Bank 0's 8px width!) on surviving glyph 1
+    // to verify kerning width is normalized against maxTileWidthAcrossBanks() * 8 (16px).
+    vchar64::FontKerningTable kerning;
+    kerning.enabled = true;
+    kerning.normalize(400, 16);
+    kerning.glyphs[1].advanceWidth = 14U;
+    state.setFontKerningDirect(kerning);
+    state.clearUndoStack();
+
+    const QImage before_map0 = DocumentImageRenderer::renderMap(state, 0);
+    const QImage before_map1 = DocumentImageRenderer::renderMap(state, 1);
+
+    // 1. Single-bank optimize on Bank 0 (1x1 Bitmap) while keeping Bank 1 (2x2 Text) untouched.
+    state.setActiveBankIndex(0);
+    vchar64::AssetOptimizationOptions single_opts;
+    single_opts.removeUnusedTiles = true;
+    single_opts.removeDuplicateTiles = true;
+    single_opts.removeUnusedChars = true;
+    single_opts.removeDuplicateChars = true;
+    single_opts.keepIndexZero = true;
+    single_opts.optimizeAllBanks = false;
+
+    const vchar64::AssetOptimizationStats single_stats = state.optimizeAssets(single_opts);
+    QVERIFY(single_stats.changed);
+    QCOMPARE(state.characterModeForBank(0), State::CHARACTER_MODE_BITMAP_MULTICOLOR);
+    QCOMPARE(state.characterModeForBank(1), State::CHARACTER_MODE_MULTICOLOR);
+    QCOMPARE(state.tilePropertiesForBank(1).layoutMode, State::TILE_LAYOUT_FORMULA);
+    QVERIFY(state.getTileTableForBank(1).empty());
+    QCOMPARE(state.maxTilesForBank(1), 64);
+    QCOMPARE(state.fontKerning().glyphs[1].advanceWidth, uint16_t { 14U });
+    QCOMPARE(DocumentImageRenderer::renderMap(state, 0), before_map0);
+    QCOMPARE(DocumentImageRenderer::renderMap(state, 1), before_map1);
+
+    // 2. Landmine #19 cross-mode undo trap: switch active bank to Text Bank 1 (256 chars),
+    //    then undo Bank 0's optimization (400-char Bitmap)! Must NOT silently abort and must
+    //    emit colorPropertiesUpdated(PEN_MULTICOLOR1/2) + tileColorUpdated(-1) (Finding #4).
+    const auto spyHasPen = [](const QSignalSpy& spy, int pen) -> bool {
+        for (int i = 0; i < spy.size(); ++i) {
+            if (spy.at(i).at(0).toInt() == pen) {
+                return true;
+            }
+        }
+        return false;
+    };
+    QSignalSpy color_spy(&state, &State::colorPropertiesUpdated);
+    QSignalSpy tile_color_spy(&state, &State::tileColorUpdated);
+
+    state.setActiveBankIndex(bank1);
+    QCOMPARE(state.activeCharCount(), 256);
+    color_spy.clear();
+    tile_color_spy.clear();
+    state.undo();
+    QCOMPARE(state.activeBankIndex(), 0);
+    QCOMPARE(state.characterModeForBank(0), State::CHARACTER_MODE_BITMAP_MULTICOLOR);
+    QCOMPARE(state.tilePropertiesForBank(0).layoutMode, State::TILE_LAYOUT_FORMULA);
+    QCOMPARE(state.activeCharCountForBank(0), 400);
+    QCOMPARE(state.maxTilesForBank(0), 400);
+    QCOMPARE(state.fontKerning().glyphs[1].advanceWidth, uint16_t { 14U });
+    QCOMPARE(DocumentImageRenderer::renderMap(state, 0), before_map0);
+    QCOMPARE(DocumentImageRenderer::renderMap(state, 1), before_map1);
+    QVERIFY(spyHasPen(color_spy, State::PEN_MULTICOLOR1));
+    QVERIFY(spyHasPen(color_spy, State::PEN_MULTICOLOR2));
+    QVERIFY(spyHasPen(tile_color_spy, -1));
+
+    // 2B. Reverse single-bank cross-mode undo (Bitmap -> Text, where !isBitmapMode() after undo):
+    //     optimize Bank 1 (Text MC, PER_CHAR_DEF), switch to Bank 0 (Bitmap MC, PER_CHAR),
+    //     undo, and verify MC1/MC2 + tileColorUpdated(-1) still fire cleanly.
+    state.setActiveBankIndex(bank1);
+    const vchar64::AssetOptimizationStats bank1_stats = state.optimizeAssets(single_opts);
+    QVERIFY(bank1_stats.changed);
+    state.setActiveBankIndex(0);
+    color_spy.clear();
+    tile_color_spy.clear();
+    state.undo();
+    QCOMPARE(state.activeBankIndex(), bank1);
+    QCOMPARE(state.characterMode(), State::CHARACTER_MODE_MULTICOLOR);
+    QVERIFY(spyHasPen(color_spy, State::PEN_MULTICOLOR1));
+    QVERIFY(spyHasPen(color_spy, State::PEN_MULTICOLOR2));
+    QVERIFY(spyHasPen(tile_color_spy, -1));
+
+    // 3. `optimizeAllBanks = true`: optimize both Bank 0 (1x1 Bitmap) and Bank 1 (2x2 Text) in one command.
+    state.setActiveBankIndex(0);
+    vchar64::AssetOptimizationOptions all_opts = single_opts;
+    all_opts.optimizeAllBanks = true;
+    const vchar64::AssetOptimizationStats all_stats = state.optimizeAssets(all_opts);
+    QVERIFY(all_stats.changed);
+    QCOMPARE(state.characterModeForBank(0), State::CHARACTER_MODE_BITMAP_MULTICOLOR);
+    QCOMPARE(state.characterModeForBank(1), State::CHARACTER_MODE_MULTICOLOR);
+    QCOMPARE(state.tilePropertiesForBank(0).size, QSize(1, 1));
+    QCOMPARE(state.tilePropertiesForBank(1).size, QSize(2, 2));
+    QVERIFY(state.maxTilesForBank(1) < 64);
+    QCOMPARE(state.tilePropertiesForBank(1).layoutMode, State::TILE_LAYOUT_ARBITRARY);
+    QCOMPARE(state.fontKerning().glyphs[1].advanceWidth, uint16_t { 14U });
+    QCOMPARE(DocumentImageRenderer::renderMap(state, 0), before_map0);
+    QCOMPARE(DocumentImageRenderer::renderMap(state, 1), before_map1);
+
+    // Single undo from Text Bank 1 back to Bitmap Bank 0 restores both banks and emits MC1/MC2 + tileColorUpdated(-1).
+    state.setActiveBankIndex(bank1);
+    color_spy.clear();
+    tile_color_spy.clear();
+    state.undo();
+    QCOMPARE(state.activeBankIndex(), 0);
+    QCOMPARE(state.tilePropertiesForBank(0).layoutMode, State::TILE_LAYOUT_FORMULA);
+    QCOMPARE(state.tilePropertiesForBank(1).layoutMode, State::TILE_LAYOUT_FORMULA);
+    QCOMPARE(state.maxTilesForBank(0), 400);
+    QCOMPARE(state.maxTilesForBank(1), 64);
+    QCOMPARE(state.fontKerning().glyphs[1].advanceWidth, uint16_t { 14U });
+    QCOMPARE(DocumentImageRenderer::renderMap(state, 0), before_map0);
+    QCOMPARE(DocumentImageRenderer::renderMap(state, 1), before_map1);
+    QVERIFY(spyHasPen(color_spy, State::PEN_MULTICOLOR1));
+    QVERIFY(spyHasPen(color_spy, State::PEN_MULTICOLOR2));
+    QVERIFY(spyHasPen(tile_color_spy, -1));
+
+    // Also verify `optimizeAllBanks = true` undo transitioning Bitmap -> Text emits MC1/MC2 + tileColorUpdated(-1).
+    state.setActiveBankIndex(bank1);
+    const vchar64::AssetOptimizationStats all_stats_from_text = state.optimizeAssets(all_opts);
+    QVERIFY(all_stats_from_text.changed);
+    state.setActiveBankIndex(0);
+    color_spy.clear();
+    tile_color_spy.clear();
+    state.undo();
+    QCOMPARE(state.activeBankIndex(), bank1);
+    QCOMPARE(state.characterMode(), State::CHARACTER_MODE_MULTICOLOR);
+    QVERIFY(spyHasPen(color_spy, State::PEN_MULTICOLOR1));
+    QVERIFY(spyHasPen(color_spy, State::PEN_MULTICOLOR2));
+    QVERIFY(spyHasPen(tile_color_spy, -1));
 }
 
 QTEST_GUILESS_MAIN(TestAssetOptimizer)

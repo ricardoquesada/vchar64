@@ -802,11 +802,16 @@ Result<std::unique_ptr<State>> ViceRipSession::buildFinalizedNewProjectState(
                 extra_config.charsetOrBitmapAddress = extra_address;
                 State::CharsetBank extra_bank;
                 extra_bank.name = formatCharsetBankName(extra_address);
+                extra_bank.characterMode = result_state->characterMode();
+                extra_bank.foregroundColorMode = result_state->getForegroundColorMode();
+                extra_bank.tileProperties = props;
+                if (is_arbitrary) {
+                    extra_bank.tileProperties.tileCount = default_tile_count;
+                }
                 extra_bank.charset = RipCharsetBytes(ram_64k, extra_config);
                 extra_bank.tileColors = result_state->makeDefaultTileColorsBuffer();
                 extra_bank.tileScreenColors = result_state->makeDefaultTileScreenColorsBuffer();
                 extra_bank.charColors = result_state->makeDefaultCharColorsBuffer();
-                extra_bank.tileCount = default_tile_count;
                 if (is_arbitrary) {
                     extra_bank.tileTable.assign(
                         static_cast<size_t>(default_tile_count) * tile_area,
@@ -881,20 +886,25 @@ ViceMergePayload ViceRipSession::buildFinalizedMergePayload(
     const std::optional<QRect> crop = selection.importMap
         ? ResolveEffectiveCropRect(_config.mapCropRect, _previewState->getMapSize())
         : std::nullopt;
+    const State::ScreenColorMapBuffer* const preview_screen_colors = _previewState->screenColorMapAt(0);
     if (crop.has_value()) {
         CroppedMapBuffers cropped = CropMapBuffers(
             _previewState->getMapSize(),
             _previewState->map(),
             _previewState->colorMap(),
-            nullptr,
+            preview_screen_colors,
             *crop);
         payload.mapSize = cropped.map_size;
         payload.mapCells = std::move(cropped.map_cells);
         payload.colorCells = std::move(cropped.color_cells);
+        payload.screenColorCells = std::move(cropped.screen_color_cells);
     } else {
         payload.mapSize = _previewState->getMapSize();
         payload.mapCells = _previewState->map();
         payload.colorCells = _previewState->colorMap();
+        if (preview_screen_colors != nullptr) {
+            payload.screenColorCells = *preview_screen_colors;
+        }
     }
 
     return payload;

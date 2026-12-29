@@ -69,6 +69,9 @@ struct WorkingState {
     int tile_width = 1;
     int tile_height = 1;
     int tile_area = 1;
+    // Project-wide maximum tile width in pixels (`maxTileWidthAcrossBanks() * 8`)
+    // so optimizing a narrow bank never truncates wider banks' kerning advances.
+    int kerning_max_advance_px = 8;
     int char_count = 256;
     int max_allowed_tiles = State::kMaxArbitraryTiles;
     int char_index = 0;
@@ -100,7 +103,7 @@ void RemapFontKerningForBank(
         : 0;
     const int preserved_count = std::max(new_bank_tile_count, inactive_tail);
     if (!work.multi_bank || preserved_count <= new_bank_tile_count) {
-        work.font_kerning.remapTilesFromSurvivors(bank_new_to_old, new_bank_tile_count, work.tile_width * 8);
+        work.font_kerning.remapTilesFromSurvivors(bank_new_to_old, new_bank_tile_count, work.kerning_max_advance_px);
         return;
     }
 
@@ -113,7 +116,7 @@ void RemapFontKerningForBank(
     for (int i = new_bank_tile_count; i < tail_end; ++i) {
         full_new_to_old[static_cast<size_t>(i)] = i;
     }
-    work.font_kerning.remapTilesFromSurvivors(full_new_to_old, preserved_count, work.tile_width * 8);
+    work.font_kerning.remapTilesFromSurvivors(full_new_to_old, preserved_count, work.kerning_max_advance_px);
 }
 
 // Returns true when any of the 8 glyph bytes at `physical_slot` is non-zero.
@@ -275,83 +278,21 @@ void MarkActivePhysicalSlots(
     return active_count;
 }
 
-// Returns a blank (`0x00`) physical glyph slot in `charset` to represent
-// out-of-range Formulaic cells (`char_index < 0 || char_index >= char_count`)
-// after converting to Arbitrary layout, preferring bank 0 (`0..63`) in ECM to
-// preserve transparency.
-[[nodiscard]] uint16_t FindBlankGlyphFallbackSlotForCharset(
-    const State::CharsetBuffer& charset,
-    int char_count,
-    bool is_ecm) noexcept
-{
-    const int pool_limit = is_ecm ? State::ECM_CHAR_COUNT : char_count;
-    for (int slot = 0; slot < pool_limit; ++slot) {
-        if (!IsPhysicalGlyphNonZero(charset, slot)) {
-            return static_cast<uint16_t>(slot);
-        }
-    }
-    return uint16_t { 0U };
-}
-
 // Returns a blank (`0x00`) physical glyph slot to represent out-of-range
-// Formulaic cells (`char_index < 0 || char_index >= work.char_count`) after converting to
-// Arbitrary layout, preferring bank 0 (`0..63`) in ECM to preserve transparency.
+// Formulaic cells (`char_index < 0 || char_index >= work.char_count`) after
+// converting to Arbitrary layout, preferring bank 0 (`0..63`) in ECM to
+// preserve transparency.
 [[nodiscard]] uint16_t FindBlankGlyphFallbackSlot(
     const WorkingState& work,
     bool is_ecm) noexcept
 {
-    return FindBlankGlyphFallbackSlotForCharset(work.charset, work.char_count, is_ecm);
-}
-
-// Materializes a Formulaic `State::CharsetBank` into `TILE_LAYOUT_ARBITRARY`
-// (`interleaved = 1`) using `state.maxTilesForBank(bank_index)` and a verified
-// blank-glyph fallback from `bank.charset` for out-of-range Formulaic cells.
-// Updates both `bank.tileCount` and `bank.tileTable`.
-void MaterializeFormulaicBankToArbitrary(
-    const State& state,
-    int bank_index,
-    const State::TileProperties& source_properties,
-    State::CharsetBank& bank)
-{
-    const int tile_width = std::max(1, source_properties.size.width());
-    const int tile_height = std::max(1, source_properties.size.height());
-    const size_t tile_area = static_cast<size_t>(tile_width) * static_cast<size_t>(tile_height);
-    const int expected_tiles = std::clamp(
-        state.maxTilesForBank(bank_index),
-        1,
-        state.maxAllowedTiles());
-    const size_t expected_table_size = static_cast<size_t>(expected_tiles) * tile_area;
-
-    const int char_count = state.activeCharCount();
-    const bool is_ecm = (state.characterMode() == State::CHARACTER_MODE_EXTENDED_COLOR);
-    const uint16_t blank_fallback = FindBlankGlyphFallbackSlotForCharset(
-        bank.charset,
-        char_count,
-        is_ecm);
-    std::vector<uint16_t> table(expected_table_size, blank_fallback);
-
-    for (int tile_index = 0; tile_index < expected_tiles; ++tile_index) {
-        for (int sub_y = 0; sub_y < tile_height; ++sub_y) {
-            for (int sub_x = 0; sub_x < tile_width; ++sub_x) {
-                const int char_index = State::formulaTileCharIndex(
-                    source_properties,
-                    tile_index,
-                    sub_x,
-                    sub_y,
-                    char_count);
-                if (char_index >= 0 && char_index < char_count) {
-                    const size_t dest_offset = (static_cast<size_t>(tile_index) * static_cast<size_t>(tile_height)
-                                                   + static_cast<size_t>(sub_y))
-                            * static_cast<size_t>(tile_width)
-                        + static_cast<size_t>(sub_x);
-                    table[dest_offset] = static_cast<uint16_t>(char_index);
-                }
-            }
+    const int pool_limit = is_ecm ? State::ECM_CHAR_COUNT : work.char_count;
+    for (int slot = 0; slot < pool_limit; ++slot) {
+        if (!IsPhysicalGlyphNonZero(work.charset, slot)) {
+            return static_cast<uint16_t>(slot);
         }
     }
-
-    bank.tileCount = expected_tiles;
-    bank.tileTable = std::move(table);
+    return uint16_t { 0U };
 }
 
 // Materializes a `Formulaic` WorkingState into `TILE_LAYOUT_ARBITRARY` (`interleaved = 1`).
@@ -1821,20 +1762,20 @@ struct SingleBankPlanResult {
     const vchar64::AssetOptimizationOptions& options)
 {
     SingleBankPlanResult out;
-    const State::CharacterMode char_mode = state.characterMode();
-    const State::ForegroundColorMode foreground_mode = state.getForegroundColorMode();
+    const State::CharacterMode char_mode = state.characterModeForBank(bank_index);
+    const State::ForegroundColorMode foreground_mode = state.foregroundColorModeForBank(bank_index);
     const bool is_ecm = (char_mode == State::CHARACTER_MODE_EXTENDED_COLOR);
     const bool is_bitmap = State::isBitmapMode(char_mode);
     const bool is_bitmap_hires = (char_mode == State::CHARACTER_MODE_BITMAP_HIRES);
     const bool multi_bank = (state.bankCount() > 1);
     const State::CharsetBank source_bank = state.captureCharsetBank(bank_index);
 
-    State::TileProperties original_properties = state.tileProperties();
+    State::TileProperties original_properties = state.tilePropertiesForBank(bank_index);
     const int tiles_before = std::max(1, state.maxTilesForBank(bank_index));
     if (original_properties.layoutMode == State::TILE_LAYOUT_ARBITRARY) {
         original_properties.tileCount = tiles_before;
     }
-    const int char_count = state.activeCharCount();
+    const int char_count = state.activeCharCountForBank(bank_index);
 
     WorkingState work;
     work.charset = source_bank.charset;
@@ -1864,8 +1805,9 @@ struct SingleBankPlanResult {
     work.tile_width = std::max(1, original_properties.size.width());
     work.tile_height = std::max(1, original_properties.size.height());
     work.tile_area = work.tile_width * work.tile_height;
+    work.kerning_max_advance_px = std::max(1, state.maxTileWidthAcrossBanks()) * 8;
     work.char_count = char_count;
-    work.max_allowed_tiles = state.maxAllowedTiles();
+    work.max_allowed_tiles = state.maxAllowedTilesForBank(bank_index);
     work.char_index = std::clamp(state.getCharIndex(), 0, char_count - 1);
     work.tile_index = std::clamp(state.getTileIndex(), 0, tiles_before - 1);
     work.is_ecm = is_ecm;
@@ -2033,6 +1975,9 @@ struct SingleBankPlanResult {
 
     if (out.stats.changed) {
         out.after_bank.name = source_bank.name;
+        out.after_bank.characterMode = source_bank.characterMode;
+        out.after_bank.foregroundColorMode = source_bank.foregroundColorMode;
+        out.after_bank.tileProperties = work.tile_properties;
         out.after_bank.charset = std::move(work.charset);
         out.after_bank.tileColors = std::move(work.tile_colors);
         out.after_bank.tileScreenColors = std::move(work.tile_screen_colors);
@@ -2042,7 +1987,6 @@ struct SingleBankPlanResult {
         out.after_bank.tileTags = std::move(work.tile_tags);
         out.after_bank.tileNames = std::move(work.tile_names);
         out.after_bank.tileTable = std::move(work.tile_table);
-        out.after_bank.tileCount = work.tile_count;
         out.after_tile_properties = work.tile_properties;
         out.after_kerning = std::move(work.font_kerning);
         out.after_char_index = std::clamp(work.char_index, 0, char_count - 1);
@@ -2143,15 +2087,13 @@ AssetOptimizationPlan planAssetOptimization(
 
     if (options.optimizeAllBanks && bank_count > 1 && state.supportsCharsetBanks()) {
         std::vector<State::CharsetBank> all_banks = state.captureAllCharsetBanks();
-        std::vector<bool> bank_converted(static_cast<size_t>(bank_count), false);
         std::vector<State::MapBuffer> running_maps = state.maps();
         std::vector<vchar64::TerrainSet> running_terrains = state.terrainSets();
         vchar64::AnimationSet running_animations = state.animationSet();
-        const State::TileProperties original_properties = state.tileProperties();
-        State::TileProperties final_properties = original_properties;
         vchar64::FontKerningTable final_kerning = state.fontKerning();
         int final_char_index = state.getCharIndex();
         int final_tile_index = state.getTileIndex();
+        int max_after_tiles = 1;
 
         for (int bank_index = 0; bank_index < bank_count; ++bank_index) {
             SingleBankPlanResult bank_result = PlanSingleBankOptimization(
@@ -2172,7 +2114,7 @@ AssetOptimizationPlan planAssetOptimization(
             plan.stats.convertedToArbitrary = plan.stats.convertedToArbitrary || bank_result.stats.convertedToArbitrary;
             plan.stats.tilesReordered = plan.stats.tilesReordered || bank_result.stats.tilesReordered;
             plan.stats.changed = plan.stats.changed || bank_result.stats.changed;
-            bank_converted[static_cast<size_t>(bank_index)] = bank_result.stats.convertedToArbitrary;
+            max_after_tiles = std::max(max_after_tiles, std::max(1, bank_result.stats.tilesAfter));
 
             all_banks[static_cast<size_t>(bank_index)] = std::move(bank_result.after_bank);
             if (bank_index == state.activeBankIndex()) {
@@ -2181,35 +2123,10 @@ AssetOptimizationPlan planAssetOptimization(
                 final_kerning = std::move(bank_result.after_kerning);
             }
         }
-        // If any bank converted to Arbitrary, materialize any remaining Formulaic banks
-        // from their canonical Formulaic tile counts so project-global layoutMode stays
-        // consistent across all banks without reading stale `bank.tileCount` values.
-        if (plan.stats.convertedToArbitrary && final_properties.layoutMode != State::TILE_LAYOUT_ARBITRARY) {
-            final_properties.layoutMode = State::TILE_LAYOUT_ARBITRARY;
-            final_properties.interleaved = 1;
-            for (int bank_index = 0; bank_index < bank_count; ++bank_index) {
-                if (!bank_converted[static_cast<size_t>(bank_index)]) {
-                    MaterializeFormulaicBankToArbitrary(
-                        state,
-                        bank_index,
-                        original_properties,
-                        all_banks[static_cast<size_t>(bank_index)]);
-                }
-            }
-        }
-        if (final_properties.layoutMode == State::TILE_LAYOUT_ARBITRARY) {
-            final_properties.tileCount = all_banks[static_cast<size_t>(state.activeBankIndex())].tileCount;
-        }
+        const State::TileProperties final_properties
+            = all_banks[static_cast<size_t>(state.activeBankIndex())].tileProperties;
         if (final_kerning.enabled) {
-            int max_after_tiles = (final_properties.layoutMode == State::TILE_LAYOUT_ARBITRARY)
-                ? final_properties.tileCount
-                : state.maxTiles();
-            if (final_properties.layoutMode == State::TILE_LAYOUT_ARBITRARY) {
-                for (const State::CharsetBank& bank : all_banks) {
-                    max_after_tiles = std::max(max_after_tiles, bank.tileCount);
-                }
-            }
-            final_kerning.normalize(max_after_tiles, std::max(1, final_properties.size.width()) * 8);
+            final_kerning.normalize(max_after_tiles, std::max(1, state.maxTileWidthAcrossBanks()) * 8);
         }
 
         plan.afterSnapshot.optimizeAllBanks = true;
@@ -2237,46 +2154,6 @@ AssetOptimizationPlan planAssetOptimization(
         single_terrains,
         options);
     plan.stats = single.stats;
-
-    // Converting a Formulaic multi-bank project to Arbitrary changes the
-    // project-global layout mode, so promote the plan to an all-banks snapshot
-    // and materialize every inactive Formulaic bank before applying.
-    if (bank_count > 1 && state.supportsCharsetBanks() && single.stats.convertedToArbitrary) {
-        const State::TileProperties original_properties = state.tileProperties();
-        std::vector<State::CharsetBank> all_banks = state.captureAllCharsetBanks();
-        all_banks[static_cast<size_t>(active_bank)] = std::move(single.after_bank);
-        for (int bank_index = 0; bank_index < bank_count; ++bank_index) {
-            if (bank_index != active_bank) {
-                MaterializeFormulaicBankToArbitrary(
-                    state,
-                    bank_index,
-                    original_properties,
-                    all_banks[static_cast<size_t>(bank_index)]);
-            }
-        }
-        plan.afterSnapshot.optimizeAllBanks = true;
-        plan.afterSnapshot.targetBankIndex = active_bank;
-        plan.afterSnapshot.activeBankIndex = active_bank;
-        if (single.after_kerning.enabled) {
-            int max_after_tiles = single.after_tile_properties.tileCount;
-            for (const State::CharsetBank& bank : all_banks) {
-                max_after_tiles = std::max(max_after_tiles, bank.tileCount);
-            }
-            single.after_kerning.normalize(
-                max_after_tiles,
-                std::max(1, single.after_tile_properties.size.width()) * 8);
-        }
-        plan.afterSnapshot.banks = std::move(all_banks);
-        plan.afterSnapshot.tileProperties = single.after_tile_properties;
-        plan.afterSnapshot.tileProperties.tileCount = plan.afterSnapshot.banks[static_cast<size_t>(active_bank)].tileCount;
-        plan.afterSnapshot.maps = std::move(single_maps);
-        plan.afterSnapshot.fontKerning = std::move(single.after_kerning);
-        plan.afterSnapshot.animationSet = std::move(single_animations);
-        plan.afterSnapshot.terrainSets = std::move(single_terrains);
-        plan.afterSnapshot.charIndex = single.after_char_index;
-        plan.afterSnapshot.tileIndex = single.after_tile_index;
-        return plan;
-    }
 
     plan.afterSnapshot.optimizeAllBanks = false;
     plan.afterSnapshot.targetBankIndex = active_bank;

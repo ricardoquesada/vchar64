@@ -185,7 +185,7 @@ constexpr size_t kMaxKerningGlyphCount = 65535U;
     int tile_count_bound)
 {
     vchar64::FontKerningTable normalized = state.fontKerning();
-    normalized.normalize(std::max(1, tile_count_bound), state.tileProperties().size.width() * 8);
+    normalized.normalize(std::max(1, tile_count_bound), state.maxTileWidthAcrossBanks() * 8);
 
     const bool kerning_enabled = normalized.enabled && !normalized.glyphs.empty();
     const bool export_checked = (export_properties.features & State::EXPORT_FEATURE_KERNING) != 0U;
@@ -241,11 +241,11 @@ constexpr size_t kMaxKerningGlyphCount = 65535U;
 //   optional count * char_screen_color.
 [[nodiscard]] QByteArray BuildCharColorsChunkPayload(const State& state)
 {
-    const int active_chars = state.activeCharCount();
+    const int active_chars = state.activeCharCountForBank(0);
     const uint16_t count = static_cast<uint16_t>(std::max(1, active_chars));
     const State::CharColorsBuffer& char_colors = state.getCharColorsForBank(0);
-    const State::CharScreenColorsBuffer& char_screen_colors = state.charScreenColors();
-    const bool has_screen_colors = state.isBitmapMode() || !char_screen_colors.empty();
+    const State::CharScreenColorsBuffer& char_screen_colors = state.getCharScreenColorsForBank(0);
+    const bool has_screen_colors = state.isBitmapModeForBank(0) || !char_screen_colors.empty();
 
     const size_t total_size = 2U
         + static_cast<size_t>(count)
@@ -292,7 +292,7 @@ constexpr size_t kMaxKerningGlyphCount = 65535U;
         bank0_materials.end(),
         [](uint8_t m) { return (m & State::kMaxCharMaterial) != 0U; });
     const uint16_t count = has_non_default
-        ? static_cast<uint16_t>(state.activeCharCount())
+        ? static_cast<uint16_t>(state.activeCharCountForBank(0))
         : uint16_t { 0U };
 
     const size_t total_size = 5U + static_cast<size_t>(count);
@@ -1057,17 +1057,19 @@ template <typename ElementT>
     return FileUtils::appendSuffixBeforeExtension(path, QStringLiteral("_b%1").arg(bank_index));
 }
 
-// Builds and returns the v6 "BNKS" multi-bank Charset/Tileset chunk payload.
+// Builds and returns the v6 "BNKS" (version 2) multi-bank Charset/Tileset chunk
+// payload carrying all bank display names (0..N-1) plus independent per-bank
+// characterMode, foregroundColorMode, tileProperties, and asset buffers for
+// banks 1..N-1 (Bank 0's assets live in the primary v6 body and Bank-0 chunks).
+// Optional per-bank metadata uses flags bitmask 0x01 (char_colors), 0x10
+// (Bitmap-only char_screen_colors), 0x02 (char_materials), 0x04 (tile_tags),
+// and 0x08 (tile_names), serialized in wire order 0x01, 0x10, 0x02, 0x04, 0x08.
 [[nodiscard]] QByteArray BuildCharsetBanksChunkPayload(const State& state)
 {
     const int bank_count = std::clamp(state.bankCount(), 1, State::kMaxCharsetBanks);
-    const bool is_arbitrary = state.isArbitraryTileLayout();
-    const State::TileProperties tile_properties = state.tileProperties();
-    const size_t tile_area = static_cast<size_t>(std::max(1, tile_properties.size.width()))
-        * static_cast<size_t>(std::max(1, tile_properties.size.height()));
 
     QByteArray payload;
-    payload.append(static_cast<char>(1U));
+    payload.append(static_cast<char>(2U));
     payload.append(static_cast<char>(static_cast<uint8_t>(bank_count)));
 
     const auto append_u16 = [&](uint16_t value) {
@@ -1078,24 +1080,53 @@ template <typename ElementT>
 
     for (int b = 0; b < bank_count; ++b) {
         const QByteArray utf8 = state.rawBankName(b).trimmed().left(State::kMaxBankNameLength).toUtf8();
-        append_u16(static_cast<uint16_t>(std::min<qsizetype>(utf8.size(), 256)));
-        if (!utf8.isEmpty()) {
-            payload.append(utf8.constData(), std::min<qsizetype>(utf8.size(), 256));
+        const qsizetype clamped_len = std::min<qsizetype>(utf8.size(), 256);
+        append_u16(static_cast<uint16_t>(clamped_len));
+        if (clamped_len > 0) {
+            payload.append(utf8.constData(), clamped_len);
         }
     }
 
-    const int active_chars = state.activeCharCount();
     for (int b = 1; b < bank_count; ++b) {
-        const State::CharsetBuffer& charset = state.getCharsetBufferForBank(b);
-        const uint16_t char_count = static_cast<uint16_t>(
-            std::clamp(static_cast<int>(charset.size() / 8U), 1, 256));
-        append_u16(char_count);
-        payload.append(
-            reinterpret_cast<const char*>(charset.data()),
-            static_cast<qsizetype>(char_count) * 8);
+        const State::CharacterMode bank_mode = state.characterModeForBank(b);
+        const bool bank_is_bitmap = State::isBitmapMode(bank_mode);
+        const State::ForegroundColorMode bank_fg_mode = state.foregroundColorModeForBank(b);
+        const State::TileProperties bank_tile_props = state.tilePropertiesForBank(b);
+        const bool bank_is_arbitrary = (bank_tile_props.layoutMode == State::TILE_LAYOUT_ARBITRARY);
+        const int bank_tile_width = std::clamp(bank_tile_props.size.width(), 1, State::MAX_TILE_WIDTH);
+        const int bank_tile_height = std::clamp(bank_tile_props.size.height(), 1, State::MAX_TILE_HEIGHT);
+        const int bank_interleaved = bank_is_arbitrary
+            ? 1
+            : std::clamp(bank_tile_props.interleaved, 1, State::kMaxInterleaved);
+        const size_t bank_tile_area = static_cast<size_t>(bank_tile_width)
+            * static_cast<size_t>(bank_tile_height);
 
-        const int num_tiles = std::clamp(state.maxTilesForBank(b), 1, State::kMaxArbitraryTiles);
-        const uint16_t colors_count = is_arbitrary
+        payload.append(static_cast<char>(static_cast<uint8_t>(bank_mode)));
+        payload.append(static_cast<char>(static_cast<uint8_t>(bank_fg_mode)));
+        payload.append(static_cast<char>(static_cast<uint8_t>(bank_tile_width)));
+        payload.append(static_cast<char>(static_cast<uint8_t>(bank_tile_height)));
+        payload.append(static_cast<char>(static_cast<uint8_t>(bank_interleaved)));
+        payload.append(static_cast<char>(static_cast<uint8_t>(bank_tile_props.layoutMode)));
+
+        const State::CharsetBuffer& charset = state.getCharsetBufferForBank(b);
+        const int bank_max_chars = State::maxChars(bank_mode);
+        const uint16_t char_count = static_cast<uint16_t>(
+            std::clamp(state.activeCharCountForBank(b), 1, bank_max_chars));
+        const size_t charset_bytes = static_cast<size_t>(char_count) * 8U;
+        append_u16(char_count);
+        const size_t copy_charset_bytes = std::min(charset.size(), charset_bytes);
+        if (copy_charset_bytes > 0U) {
+            payload.append(
+                reinterpret_cast<const char*>(charset.data()),
+                static_cast<qsizetype>(copy_charset_bytes));
+        }
+        if (copy_charset_bytes < charset_bytes) {
+            payload.append(static_cast<qsizetype>(charset_bytes - copy_charset_bytes), '\0');
+        }
+
+        const int bank_max_tiles = State::maxAllowedTiles(bank_mode);
+        const int num_tiles = std::clamp(state.maxTilesForBank(b), 1, bank_max_tiles);
+        const uint16_t colors_count = bank_is_arbitrary
             ? static_cast<uint16_t>(num_tiles)
             : static_cast<uint16_t>(std::max(State::kLegacyTileColorsCount, num_tiles));
         append_u16(static_cast<uint16_t>(num_tiles));
@@ -1107,51 +1138,92 @@ template <typename ElementT>
             payload.append(static_cast<char>(color & 0x0FU));
         }
 
-        if (is_arbitrary) {
-            const uint8_t tile_table_cell_width = 1U;
+        if (bank_is_bitmap) {
+            const State::TileScreenColorsBuffer& tile_screen_colors = state.getTileScreenColorsForBank(b);
+            for (size_t i = 0U; i < static_cast<size_t>(colors_count); ++i) {
+                const uint8_t screen_color = (i < tile_screen_colors.size())
+                    ? tile_screen_colors[i]
+                    : State::kDefaultScreenColor;
+                payload.append(static_cast<char>(screen_color));
+            }
+        }
+
+        if (bank_is_arbitrary) {
+            const uint8_t tile_table_cell_width = (char_count > 256U) ? 2U : 1U;
             payload.append(static_cast<char>(tile_table_cell_width));
             const std::vector<uint16_t>& tile_table = state.getTileTableForBank(b);
-            const size_t entries = static_cast<size_t>(num_tiles) * tile_area;
+            const size_t entries = static_cast<size_t>(num_tiles) * bank_tile_area;
             for (size_t i = 0U; i < entries; ++i) {
                 const uint16_t ch = (i < tile_table.size()) ? tile_table[i] : uint16_t { 0U };
-                payload.append(static_cast<char>(static_cast<uint8_t>(ch & 0xFFU)));
+                if (tile_table_cell_width == 2U) {
+                    append_u16(ch);
+                } else {
+                    payload.append(static_cast<char>(static_cast<uint8_t>(ch & 0xFFU)));
+                }
             }
         }
 
         const State::CharColorsBuffer& char_colors = state.getCharColorsForBank(b);
+        const State::CharScreenColorsBuffer& char_screen_colors = state.getCharScreenColorsForBank(b);
         const std::vector<uint8_t>& char_materials = state.getCharMaterialsForBank(b);
         const std::vector<uint8_t>& tile_tags = state.getTileTagsForBank(b);
         const std::vector<QString>& tile_names = state.getTileNamesForBank(b);
 
-        const bool has_char_colors = (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF)
-            || std::any_of(char_colors.begin(), char_colors.end(), [](uint8_t c) {
-                   return (c & 0x0FU) != (State::TILE_COLORS_DEFAULT & 0x0FU);
-               });
-        const bool has_char_materials = std::any_of(char_materials.begin(), char_materials.end(), [](uint8_t m) {
-            return (m & State::kMaxCharMaterial) != 0U;
-        });
-        const bool has_tile_tags = std::any_of(tile_tags.begin(), tile_tags.end(), [](uint8_t t) { return t != 0U; });
-        const bool has_tile_names = std::any_of(tile_names.begin(), tile_names.end(), [](const QString& s) {
-            return !s.isEmpty();
-        });
+        const size_t char_limit = static_cast<size_t>(char_count);
+        const bool has_non_default_char_colors = std::any_of(
+            char_colors.begin(),
+            char_colors.begin() + static_cast<std::ptrdiff_t>(std::min(char_colors.size(), char_limit)),
+            [](uint8_t c) { return (c & 0x0FU) != (State::TILE_COLORS_DEFAULT & 0x0FU); });
+        const bool has_char_colors = (bank_fg_mode == State::FOREGROUND_COLOR_PER_CHAR_DEF)
+            || has_non_default_char_colors;
+        const bool has_non_default_char_screen_colors = bank_is_bitmap
+            && std::any_of(
+                char_screen_colors.begin(),
+                char_screen_colors.begin() + static_cast<std::ptrdiff_t>(std::min(char_screen_colors.size(), char_limit)),
+                [](uint8_t c) { return c != State::kDefaultScreenColor; });
+        const bool has_char_screen_colors = bank_is_bitmap
+            && ((bank_fg_mode == State::FOREGROUND_COLOR_PER_CHAR_DEF)
+                || has_non_default_char_screen_colors);
+        const bool has_char_materials = std::any_of(
+            char_materials.begin(),
+            char_materials.end(),
+            [](uint8_t m) { return (m & State::kMaxCharMaterial) != 0U; });
+        const bool has_tile_tags = std::any_of(
+            tile_tags.begin(),
+            tile_tags.end(),
+            [](uint8_t t) { return t != 0U; });
+        const bool has_tile_names = std::any_of(
+            tile_names.begin(),
+            tile_names.end(),
+            [](const QString& s) { return !s.isEmpty(); });
 
         const uint8_t flags = static_cast<uint8_t>(
             (has_char_colors ? 0x01U : 0U)
             | (has_char_materials ? 0x02U : 0U)
             | (has_tile_tags ? 0x04U : 0U)
-            | (has_tile_names ? 0x08U : 0U));
+            | (has_tile_names ? 0x08U : 0U)
+            | (has_char_screen_colors ? 0x10U : 0U));
         payload.append(static_cast<char>(flags));
 
         if (has_char_colors) {
-            const uint16_t char_colors_count = static_cast<uint16_t>(std::min(active_chars, 256));
-            append_u16(char_colors_count);
-            for (size_t i = 0U; i < static_cast<size_t>(char_colors_count); ++i) {
+            append_u16(char_count);
+            for (size_t i = 0U; i < char_limit; ++i) {
                 const uint8_t c = (i < char_colors.size()) ? char_colors[i] : State::TILE_COLORS_DEFAULT;
                 payload.append(static_cast<char>(c & 0x0FU));
             }
         }
+        if (has_char_screen_colors) {
+            append_u16(char_count);
+            for (size_t i = 0U; i < char_limit; ++i) {
+                const uint8_t c = (i < char_screen_colors.size())
+                    ? char_screen_colors[i]
+                    : State::kDefaultScreenColor;
+                payload.append(static_cast<char>(c));
+            }
+        }
         if (has_char_materials) {
-            const uint16_t char_materials_count = static_cast<uint16_t>(std::min<size_t>(char_materials.size(), 256U));
+            const uint16_t char_materials_count = static_cast<uint16_t>(
+                std::min(char_materials.size(), char_limit));
             append_u16(char_materials_count);
             for (size_t i = 0U; i < static_cast<size_t>(char_materials_count); ++i) {
                 payload.append(static_cast<char>(char_materials[i] & State::kMaxCharMaterial));
@@ -1176,6 +1248,53 @@ template <typename ElementT>
                     payload.append(ascii);
                 }
             }
+        }
+    }
+    return payload;
+}
+
+// Builds and returns the v6 "MSCR" sparse per-map Bitmap Screen RAM color
+// chunk payload: uint8 version=1, uint16 LE entry_count, followed by
+// entry_count records of (uint16 LE map_index, uint8[map_w * map_h]) in
+// strictly increasing map_index order.
+[[nodiscard]] QByteArray BuildMapScreenColorsChunkPayload(const State& state)
+{
+    const int map_count = state.getMapCount();
+    const std::vector<State::MapBuffer>& maps = state.maps();
+    uint16_t entry_count = 0U;
+    size_t total_payload_bytes = 3U;
+    for (int map_index = 0; map_index < map_count; ++map_index) {
+        if (!state.isBitmapModeForMap(map_index)) {
+            continue;
+        }
+        ++entry_count;
+        total_payload_bytes += 2U + maps[static_cast<size_t>(map_index)].size();
+    }
+
+    QByteArray payload;
+    payload.reserve(static_cast<qsizetype>(total_payload_bytes));
+    payload.append(static_cast<char>(1U));
+    std::array<uint8_t, 2> count_bytes { };
+    qToLittleEndian<quint16>(entry_count, count_bytes.data());
+    payload.append(reinterpret_cast<const char*>(count_bytes.data()), 2);
+
+    for (int map_index = 0; map_index < map_count; ++map_index) {
+        if (!state.isBitmapModeForMap(map_index)) {
+            continue;
+        }
+        const size_t expected_cells = maps[static_cast<size_t>(map_index)].size();
+        const State::ScreenColorMapBuffer* const screen_plane = state.screenColorMapAt(map_index);
+        std::array<uint8_t, 2> index_bytes { };
+        qToLittleEndian<quint16>(static_cast<quint16>(map_index), index_bytes.data());
+        payload.append(reinterpret_cast<const char*>(index_bytes.data()), 2);
+        if (screen_plane != nullptr && screen_plane->size() == expected_cells) {
+            payload.append(
+                reinterpret_cast<const char*>(screen_plane->data()),
+                static_cast<qsizetype>(expected_cells));
+        } else if (expected_cells > 0U) {
+            payload.append(
+                static_cast<qsizetype>(expected_cells),
+                static_cast<char>(State::kDefaultScreenColor));
         }
     }
     return payload;
@@ -1701,6 +1820,98 @@ template <typename ElementT>
     return CommitTextSaveFile(save_file, out, filename, QStringLiteral("C entities"));
 }
 
+// Exports one map plane (`uint8_t` or `uint16_t` cells) to `target_filename`
+// applying map cell ordering (`kRowMajor` / `kColumnMajor` / `kRoomSliced`) and
+// optional RLE compression.
+template <typename BufferT>
+[[nodiscard]] vchar64::Result<void> ExportSingleMapPlane(
+    State::ExportFormat format,
+    const QString& target_filename,
+    const BufferT& plane,
+    const QSize& plane_size,
+    const QSize& room_size,
+    const State::ExportProperties& properties,
+    const QString& label,
+    uint16_t load_address,
+    bool use_16bit)
+{
+    const BufferT ordered = vchar64::ReorderMapCells(
+        plane,
+        plane_size,
+        properties.mapExportOrder,
+        room_size);
+    if constexpr (std::is_same_v<typename BufferT::value_type, uint16_t>) {
+        if (use_16bit) {
+            if (properties.rleCompressMap) {
+                std::vector<uint8_t> little_endian_bytes(ordered.size() * 2U, 0U);
+                for (size_t i = 0U; i < ordered.size(); ++i) {
+                    qToLittleEndian<quint16>(ordered[i], little_endian_bytes.data() + i * 2U);
+                }
+                const std::vector<uint8_t> compressed = vchar64::EncodeRle(little_endian_bytes);
+                return WriteSection8(
+                    format,
+                    target_filename,
+                    compressed.data(),
+                    compressed.size(),
+                    label,
+                    load_address,
+                    properties.asmDialect);
+            }
+            return WriteSection16(
+                format,
+                target_filename,
+                ordered.data(),
+                ordered.size(),
+                label,
+                load_address,
+                properties.asmDialect);
+        }
+        std::vector<uint8_t> narrow_bytes(ordered.size(), 0U);
+        for (size_t i = 0U; i < ordered.size(); ++i) {
+            narrow_bytes[i] = static_cast<uint8_t>(ordered[i] & 0xFFU);
+        }
+        if (properties.rleCompressMap) {
+            const std::vector<uint8_t> compressed = vchar64::EncodeRle(narrow_bytes);
+            return WriteSection8(
+                format,
+                target_filename,
+                compressed.data(),
+                compressed.size(),
+                label,
+                load_address,
+                properties.asmDialect);
+        }
+        return WriteSection8(
+            format,
+            target_filename,
+            narrow_bytes.data(),
+            narrow_bytes.size(),
+            label,
+            load_address,
+            properties.asmDialect);
+    } else {
+        if (properties.rleCompressMap) {
+            const std::vector<uint8_t> compressed = vchar64::EncodeRle(ordered);
+            return WriteSection8(
+                format,
+                target_filename,
+                compressed.data(),
+                compressed.size(),
+                label,
+                load_address,
+                properties.asmDialect);
+        }
+        return WriteSection8(
+            format,
+            target_filename,
+            ordered.data(),
+            ordered.size(),
+            label,
+            load_address,
+            properties.asmDialect);
+    }
+}
+
 // Exports either the active plane or every plane in `planes` for `format`, applying
 // map cell ordering (`kRowMajor` / `kColumnMajor` / `kRoomSliced`) and optional RLE.
 template <typename BufferT>
@@ -1717,88 +1928,6 @@ template <typename BufferT>
     const BufferT& active_plane)
 {
     const QSize room_size = state.roomGrid().roomSize;
-    const auto export_single_plane = [&](
-                                         const QString& target_filename,
-                                         const BufferT& plane,
-                                         const QSize& plane_size,
-                                         const QString& label) -> vchar64::Result<void> {
-        const BufferT ordered = vchar64::ReorderMapCells(
-            plane,
-            plane_size,
-            properties.mapExportOrder,
-            room_size);
-        if constexpr (std::is_same_v<typename BufferT::value_type, uint16_t>) {
-            if (use_16bit) {
-                if (properties.rleCompressMap) {
-                    std::vector<uint8_t> little_endian_bytes(ordered.size() * 2U, 0U);
-                    for (size_t i = 0U; i < ordered.size(); ++i) {
-                        qToLittleEndian<quint16>(ordered[i], little_endian_bytes.data() + i * 2U);
-                    }
-                    const std::vector<uint8_t> compressed = vchar64::EncodeRle(little_endian_bytes);
-                    return WriteSection8(
-                        format,
-                        target_filename,
-                        compressed.data(),
-                        compressed.size(),
-                        label,
-                        load_address,
-                        properties.asmDialect);
-                }
-                return WriteSection16(
-                    format,
-                    target_filename,
-                    ordered.data(),
-                    ordered.size(),
-                    label,
-                    load_address,
-                    properties.asmDialect);
-            }
-            std::vector<uint8_t> narrow_bytes(ordered.size(), 0U);
-            for (size_t i = 0U; i < ordered.size(); ++i) {
-                narrow_bytes[i] = static_cast<uint8_t>(ordered[i] & 0xFFU);
-            }
-            if (properties.rleCompressMap) {
-                const std::vector<uint8_t> compressed = vchar64::EncodeRle(narrow_bytes);
-                return WriteSection8(
-                    format,
-                    target_filename,
-                    compressed.data(),
-                    compressed.size(),
-                    label,
-                    load_address,
-                    properties.asmDialect);
-            }
-            return WriteSection8(
-                format,
-                target_filename,
-                narrow_bytes.data(),
-                narrow_bytes.size(),
-                label,
-                load_address,
-                properties.asmDialect);
-        } else {
-            if (properties.rleCompressMap) {
-                const std::vector<uint8_t> compressed = vchar64::EncodeRle(ordered);
-                return WriteSection8(
-                    format,
-                    target_filename,
-                    compressed.data(),
-                    compressed.size(),
-                    label,
-                    load_address,
-                    properties.asmDialect);
-            }
-            return WriteSection8(
-                format,
-                target_filename,
-                ordered.data(),
-                ordered.size(),
-                label,
-                load_address,
-                properties.asmDialect);
-        }
-    };
-
     const int map_count = static_cast<int>(planes.size());
     const bool current_only = (map_count <= 1)
         || ((properties.features & State::EXPORT_FEATURE_CURRENT_MAP_ONLY) != 0U);
@@ -1807,11 +1936,16 @@ template <typename BufferT>
     if (current_only) {
         const QString target_file = State::filenameFixSuffix(filename, suffix);
         const QString label = QString(base_label);
-        const vchar64::Result<void> status = export_single_plane(
+        const vchar64::Result<void> status = ExportSingleMapPlane(
+            format,
             target_file,
             active_plane,
             state.getMapSize(),
-            label);
+            room_size,
+            properties,
+            label,
+            load_address,
+            use_16bit);
         if (!status.isOk() || !emit_room_colors) {
             return status;
         }
@@ -1828,11 +1962,16 @@ template <typename BufferT>
         const BufferT& plane = planes[static_cast<size_t>(map_index)];
         const QString target_file = State::mapFilenameFixSuffix(filename, map_index, map_count, suffix);
         const QString label = MapExportLabel(map_index, map_count, base_label);
-        const vchar64::Result<void> status = export_single_plane(
+        const vchar64::Result<void> status = ExportSingleMapPlane(
+            format,
             target_file,
             plane,
             state.getMapSize(map_index),
-            label);
+            room_size,
+            properties,
+            label,
+            load_address,
+            use_16bit);
         if (!status.isOk()) {
             return status;
         }
@@ -1867,7 +2006,6 @@ template <typename BufferT>
 {
     const int bank_count = state.bankCount();
     const bool multi_bank = (bank_count > 1);
-    const size_t charset_byte_count = state.exportCharsetByteCount(properties);
 
     if ((properties.features & State::EXPORT_FEATURE_CHARSET) != 0U) {
         const QString base_charset_path = State::filenameFixSuffix(filename, State::EXPORT_FEATURE_CHARSET);
@@ -1879,7 +2017,9 @@ template <typename BufferT>
                 ? QStringLiteral("charset_b%1").arg(b)
                 : QStringLiteral("charset");
             const State::CharsetBuffer& bank_charset = state.getCharsetBufferForBank(b);
-            const size_t bytes_to_write = std::min(charset_byte_count, bank_charset.size());
+            const size_t bytes_to_write = std::min(
+                state.exportCharsetByteCountForBank(b, properties),
+                bank_charset.size());
             const vchar64::Result<void> status = WriteSection8(
                 format,
                 target_path,
@@ -1895,10 +2035,7 @@ template <typename BufferT>
     }
 
     if ((properties.features & State::EXPORT_FEATURE_MAP) != 0U) {
-        int max_tiles_across_banks = state.maxTiles();
-        for (int b = 0; b < bank_count; ++b) {
-            max_tiles_across_banks = std::max(max_tiles_across_banks, state.maxTilesForBank(b));
-        }
+        const int max_tiles_across_banks = state.maxTilesAcrossBanks();
         const bool use_16bit_map = (properties.mapWidth == State::MapExportWidth::k16Bit)
             || (properties.mapWidth == State::MapExportWidth::kAuto && max_tiles_across_banks > 256);
         const vchar64::Result<void> status = ExportMapBuffers(
@@ -1915,25 +2052,49 @@ template <typename BufferT>
         if (!status.isOk()) {
             return status;
         }
-        if (multi_bank && state.hasNonDefaultMapBanks()
-            && (format == State::EXPORT_FORMAT_ASM || format == State::EXPORT_FORMAT_C)) {
-            std::vector<uint8_t> map_banks;
-            map_banks.reserve(static_cast<size_t>(state.getMapCount()));
-            for (int i = 0; i < state.getMapCount(); ++i) {
-                map_banks.push_back(static_cast<uint8_t>(state.mapBankIndex(i)));
-            }
+        if (multi_bank && (format == State::EXPORT_FORMAT_ASM || format == State::EXPORT_FORMAT_C)) {
             const QString base_map_path = State::filenameFixSuffix(filename, State::EXPORT_FEATURE_MAP);
-            const QString map_banks_file = FileUtils::appendSuffixBeforeExtension(base_map_path, QStringLiteral("_banks"));
-            const vchar64::Result<void> map_banks_status = WriteSection8(
-                format,
-                map_banks_file,
-                map_banks.data(),
-                map_banks.size(),
-                QStringLiteral("map_banks"),
-                properties.addresses[1],
-                properties.asmDialect);
-            if (!map_banks_status.isOk()) {
-                return map_banks_status;
+            if (state.hasNonDefaultMapBanks()) {
+                std::vector<uint8_t> map_banks;
+                map_banks.reserve(static_cast<size_t>(state.getMapCount()));
+                for (int i = 0; i < state.getMapCount(); ++i) {
+                    map_banks.push_back(static_cast<uint8_t>(state.mapBankIndex(i)));
+                }
+                const QString map_banks_file = FileUtils::appendSuffixBeforeExtension(
+                    base_map_path,
+                    QStringLiteral("_banks"));
+                const vchar64::Result<void> map_banks_status = WriteSection8(
+                    format,
+                    map_banks_file,
+                    map_banks.data(),
+                    map_banks.size(),
+                    QStringLiteral("map_banks"),
+                    properties.addresses[1],
+                    properties.asmDialect);
+                if (!map_banks_status.isOk()) {
+                    return map_banks_status;
+                }
+            }
+            if (state.hasHeterogeneousBankModes()) {
+                std::vector<uint8_t> bank_modes;
+                bank_modes.reserve(static_cast<size_t>(bank_count));
+                for (int b = 0; b < bank_count; ++b) {
+                    bank_modes.push_back(static_cast<uint8_t>(state.characterModeForBank(b)));
+                }
+                const QString bank_modes_file = FileUtils::appendSuffixBeforeExtension(
+                    base_map_path,
+                    QStringLiteral("_bank_modes"));
+                const vchar64::Result<void> bank_modes_status = WriteSection8(
+                    format,
+                    bank_modes_file,
+                    bank_modes.data(),
+                    bank_modes.size(),
+                    QStringLiteral("bank_modes"),
+                    properties.addresses[1],
+                    properties.asmDialect);
+                if (!bank_modes_status.isOk()) {
+                    return bank_modes_status;
+                }
             }
         }
     }
@@ -1948,8 +2109,8 @@ template <typename BufferT>
                 ? QStringLiteral("colors_b%1").arg(b)
                 : QStringLiteral("colors");
             vchar64::Result<void> status = vchar64::Result<void>::ok();
-            if (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF) {
-                const size_t char_color_count = static_cast<size_t>(state.activeCharCount());
+            if (state.foregroundColorModeForBank(b) == State::FOREGROUND_COLOR_PER_CHAR_DEF) {
+                const size_t char_color_count = static_cast<size_t>(state.activeCharCountForBank(b));
                 const State::CharColorsBuffer& char_colors = state.getCharColorsForBank(b);
                 std::vector<uint8_t> char_color_bytes(char_color_count, State::TILE_COLORS_DEFAULT);
                 const size_t copy_count = std::min(char_color_count, char_colors.size());
@@ -1966,9 +2127,7 @@ template <typename BufferT>
                     properties.asmDialect);
             } else {
                 const State::TileColorsBuffer& tile_colors = state.getTileColorsForBank(b);
-                const size_t tile_color_count = state.isArbitraryTileLayout()
-                    ? static_cast<size_t>(state.maxTilesForBank(b))
-                    : state.exportTileColorsByteCount();
+                const size_t tile_color_count = state.exportTileColorsByteCountForBank(b);
                 std::vector<uint8_t> tile_color_bytes(tile_color_count, State::TILE_COLORS_DEFAULT);
                 const size_t copy_count = std::min(tile_color_count, tile_colors.size());
                 std::copy_n(tile_colors.begin(), copy_count, tile_color_bytes.begin());
@@ -2005,20 +2164,20 @@ template <typename BufferT>
     }
 
     if ((properties.features & State::EXPORT_FEATURE_TILES) != 0U) {
-        const bool use_16bit_tiles = (state.activeCharCount() > 256);
-        const State::TileProperties tile_properties = state.tileProperties();
-        const int tile_width = std::max(1, tile_properties.size.width());
-        const int tile_height = std::max(1, tile_properties.size.height());
-        const size_t tile_area = static_cast<size_t>(tile_width) * static_cast<size_t>(tile_height);
         const QString base_tiles_path = State::filenameFixSuffix(filename, State::EXPORT_FEATURE_TILES);
 
         for (int b = 0; b < bank_count; ++b) {
+            const int active_chars = state.activeCharCountForBank(b);
+            const bool use_16bit_tiles = (active_chars > 256);
+            const State::TileProperties tile_properties = state.tilePropertiesForBank(b);
+            const int tile_width = std::max(1, tile_properties.size.width());
+            const int tile_height = std::max(1, tile_properties.size.height());
+            const size_t tile_area = static_cast<size_t>(tile_width) * static_cast<size_t>(tile_height);
             std::vector<uint16_t> tiles_words;
-            if (state.isArbitraryTileLayout()) {
+            if (state.isArbitraryTileLayoutForBank(b)) {
                 tiles_words = state.getTileTableForBank(b);
             } else {
                 const int num_tiles = std::max(1, state.maxTilesForBank(b));
-                const int active_chars = state.activeCharCount();
                 tiles_words.resize(static_cast<size_t>(num_tiles) * tile_area, uint16_t { 0U });
                 size_t destination_index = 0U;
                 for (int tile_index = 0; tile_index < num_tiles; ++tile_index) {
@@ -2120,54 +2279,140 @@ template <typename BufferT>
     }
 
     if ((properties.features & State::EXPORT_FEATURE_SCREEN_COLORS) != 0U) {
-        vchar64::Result<void> status = vchar64::Result<void>::ok();
-        if (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR
-            && !state.screenColorMaps().empty()) {
-            const State::ScreenColorMapBuffer* active_screen_map = state.screenColorMapAt(state.getMapIndex());
-            if (active_screen_map != nullptr) {
-                status = ExportMapBuffers(
-                    state,
+        const QString base_screen_colors_path = State::filenameFixSuffix(
+            filename,
+            State::EXPORT_FEATURE_SCREEN_COLORS);
+        if (!multi_bank) {
+            vchar64::Result<void> status = vchar64::Result<void>::ok();
+            const State::ForegroundColorMode bank0_fg_mode = state.foregroundColorModeForBank(0);
+            if (bank0_fg_mode == State::FOREGROUND_COLOR_PER_CHAR && state.hasAnyScreenColorMap()) {
+                const State::ScreenColorMapBuffer* active_screen_map = state.screenColorMapAt(state.getMapIndex());
+                if (active_screen_map != nullptr) {
+                    status = ExportMapBuffers(
+                        state,
+                        format,
+                        filename,
+                        properties,
+                        State::EXPORT_FEATURE_SCREEN_COLORS,
+                        QLatin1String("screen_colors"),
+                        properties.addresses[4],
+                        false,
+                        state.screenColorMaps(),
+                        *active_screen_map);
+                }
+            } else if (bank0_fg_mode == State::FOREGROUND_COLOR_PER_CHAR_DEF) {
+                const State::CharScreenColorsBuffer& char_screen_colors = state.getCharScreenColorsForBank(0);
+                const size_t screen_colors_count = static_cast<size_t>(state.activeCharCountForBank(0));
+                std::vector<uint8_t> screen_colors_bytes(screen_colors_count, State::kDefaultScreenColor);
+                const size_t copy_count = std::min(screen_colors_count, char_screen_colors.size());
+                std::copy_n(char_screen_colors.begin(), copy_count, screen_colors_bytes.begin());
+                status = WriteSection8(
                     format,
-                    filename,
-                    properties,
-                    State::EXPORT_FEATURE_SCREEN_COLORS,
-                    QLatin1String("screen_colors"),
+                    base_screen_colors_path,
+                    screen_colors_bytes.data(),
+                    screen_colors_bytes.size(),
+                    QStringLiteral("screen_colors"),
                     properties.addresses[4],
-                    false,
-                    state.screenColorMaps(),
-                    *active_screen_map);
+                    properties.asmDialect);
+            } else {
+                const State::TileScreenColorsBuffer& tile_screen_colors = state.getTileScreenColorsForBank(0);
+                const size_t screen_colors_count = state.exportTileColorsByteCountForBank(0);
+                std::vector<uint8_t> screen_colors_bytes(screen_colors_count, State::kDefaultScreenColor);
+                const size_t copy_count = std::min(screen_colors_count, tile_screen_colors.size());
+                std::copy_n(tile_screen_colors.begin(), copy_count, screen_colors_bytes.begin());
+                status = WriteSection8(
+                    format,
+                    base_screen_colors_path,
+                    screen_colors_bytes.data(),
+                    screen_colors_bytes.size(),
+                    QStringLiteral("screen_colors"),
+                    properties.addresses[4],
+                    properties.asmDialect);
             }
-        } else if (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF) {
-            const State::CharScreenColorsBuffer& char_screen_colors = state.charScreenColors();
-            const size_t screen_colors_count = static_cast<size_t>(state.activeCharCount());
-            std::vector<uint8_t> screen_colors_bytes(screen_colors_count, State::kDefaultScreenColor);
-            const size_t copy_count = std::min(screen_colors_count, char_screen_colors.size());
-            std::copy_n(char_screen_colors.begin(), copy_count, screen_colors_bytes.begin());
-            status = WriteSection8(
-                format,
-                State::filenameFixSuffix(filename, State::EXPORT_FEATURE_SCREEN_COLORS),
-                screen_colors_bytes.data(),
-                screen_colors_bytes.size(),
-                QStringLiteral("screen_colors"),
-                properties.addresses[4],
-                properties.asmDialect);
+            if (!status.isOk()) {
+                return status;
+            }
         } else {
-            const State::TileScreenColorsBuffer& tile_screen_colors = state.tileScreenColors();
-            const size_t screen_colors_count = state.exportTileColorsByteCount();
-            std::vector<uint8_t> screen_colors_bytes(screen_colors_count, State::kDefaultScreenColor);
-            const size_t copy_count = std::min(screen_colors_count, tile_screen_colors.size());
-            std::copy_n(tile_screen_colors.begin(), copy_count, screen_colors_bytes.begin());
-            status = WriteSection8(
-                format,
-                State::filenameFixSuffix(filename, State::EXPORT_FEATURE_SCREEN_COLORS),
-                screen_colors_bytes.data(),
-                screen_colors_bytes.size(),
-                QStringLiteral("screen_colors"),
-                properties.addresses[4],
-                properties.asmDialect);
-        }
-        if (!status.isOk()) {
-            return status;
+            // Per-bank Screen RAM color tables for Bitmap banks with PER_TILE /
+            // PER_CHAR_DEF / GLOBAL foreground color modes.
+            for (int b = 0; b < bank_count; ++b) {
+                if (!state.isBitmapModeForBank(b)) {
+                    continue;
+                }
+                const State::ForegroundColorMode bank_fg_mode = state.foregroundColorModeForBank(b);
+                if (bank_fg_mode == State::FOREGROUND_COLOR_PER_CHAR) {
+                    continue;
+                }
+                const QString target_path = AppendBankSuffixToPath(base_screen_colors_path, b);
+                const QString label = QStringLiteral("screen_colors_b%1").arg(b);
+                std::vector<uint8_t> screen_colors_bytes;
+                if (bank_fg_mode == State::FOREGROUND_COLOR_PER_CHAR_DEF) {
+                    const State::CharScreenColorsBuffer& char_screen_colors = state.getCharScreenColorsForBank(b);
+                    const size_t screen_colors_count = static_cast<size_t>(state.activeCharCountForBank(b));
+                    screen_colors_bytes.assign(screen_colors_count, State::kDefaultScreenColor);
+                    const size_t copy_count = std::min(screen_colors_count, char_screen_colors.size());
+                    std::copy_n(char_screen_colors.begin(), copy_count, screen_colors_bytes.begin());
+                } else {
+                    const State::TileScreenColorsBuffer& tile_screen_colors = state.getTileScreenColorsForBank(b);
+                    const size_t screen_colors_count = state.exportTileColorsByteCountForBank(b);
+                    screen_colors_bytes.assign(screen_colors_count, State::kDefaultScreenColor);
+                    const size_t copy_count = std::min(screen_colors_count, tile_screen_colors.size());
+                    std::copy_n(tile_screen_colors.begin(), copy_count, screen_colors_bytes.begin());
+                }
+                const vchar64::Result<void> status = WriteSection8(
+                    format,
+                    target_path,
+                    screen_colors_bytes.data(),
+                    screen_colors_bytes.size(),
+                    label,
+                    properties.addresses[4],
+                    properties.asmDialect);
+                if (!status.isOk()) {
+                    return status;
+                }
+            }
+
+            // Per-map Screen RAM color planes strictly for Bitmap maps using
+            // PER_CHAR color mode.
+            const int map_count = state.getMapCount();
+            const bool current_only = (map_count <= 1)
+                || ((properties.features & State::EXPORT_FEATURE_CURRENT_MAP_ONLY) != 0U);
+            const int start_map = current_only ? state.getMapIndex() : 0;
+            const int end_map = current_only ? (state.getMapIndex() + 1) : map_count;
+            const QSize room_size = state.roomGrid().roomSize;
+            for (int map_index = start_map; map_index < end_map; ++map_index) {
+                if (!state.isBitmapModeForMap(map_index)
+                    || state.foregroundColorModeForMap(map_index) != State::FOREGROUND_COLOR_PER_CHAR) {
+                    continue;
+                }
+                const State::ScreenColorMapBuffer* const screen_plane = state.screenColorMapAt(map_index);
+                if (screen_plane == nullptr) {
+                    continue;
+                }
+                const QString target_file = current_only
+                    ? base_screen_colors_path
+                    : State::mapFilenameFixSuffix(
+                          filename,
+                          map_index,
+                          map_count,
+                          State::EXPORT_FEATURE_SCREEN_COLORS);
+                const QString label = current_only
+                    ? QStringLiteral("screen_colors")
+                    : MapExportLabel(map_index, map_count, QLatin1String("screen_colors"));
+                const vchar64::Result<void> status = ExportSingleMapPlane(
+                    format,
+                    target_file,
+                    *screen_plane,
+                    state.getMapSize(map_index),
+                    room_size,
+                    properties,
+                    label,
+                    properties.addresses[4],
+                    false);
+                if (!status.isOk()) {
+                    return status;
+                }
+            }
         }
     }
 
@@ -2175,9 +2420,9 @@ template <typename BufferT>
         const QString base_materials_path = State::filenameFixSuffix(
             filename,
             State::EXPORT_FEATURE_CHAR_MATERIALS);
-        const size_t char_count = static_cast<size_t>(state.activeCharCount());
         const bool has_named_materials = state.materialPalette().hasAnyNamedMaterial();
         for (int b = 0; b < bank_count; ++b) {
+            const size_t char_count = static_cast<size_t>(state.activeCharCountForBank(b));
             std::vector<uint8_t> materials_bytes(char_count, 0U);
             for (size_t i = 0U; i < char_count; ++i) {
                 materials_bytes[i] = static_cast<uint8_t>(
@@ -2331,9 +2576,13 @@ template <typename BufferT>
         const QString kerning_filename = State::filenameFixSuffix(
             filename,
             State::EXPORT_FEATURE_KERNING);
-        const State::TileProperties tile_properties = state.tileProperties();
-        const int tile_width_chars = tile_properties.size.width();
-        const int tile_height_chars = tile_properties.size.height();
+        // Compute kerning cell dimensions across all banks so the exported
+        // KRN1 header never depends on which bank is active during export.
+        const int tile_width_chars = state.maxTileWidthAcrossBanks();
+        int tile_height_chars = 1;
+        for (int b = 0; b < bank_count; ++b) {
+            tile_height_chars = std::max(tile_height_chars, state.tilePropertiesForBank(b).size.height());
+        }
         vchar64::Result<qint64> kerning_result = vchar64::Result<qint64>::err(
             vchar64::ErrorCode::InvalidExportFormat,
             QStringLiteral("Unknown export format"));
@@ -2430,21 +2679,24 @@ vchar64::Result<qint64> StateExport::saveVChar64(
             QStringLiteral("Aggregate map cell count exceeds exportable VChar64 maximum"));
     }
 
-    const State::TileProperties tile_properties = state.tileProperties();
-    const bool is_arbitrary = (tile_properties.layoutMode == State::TILE_LAYOUT_ARBITRARY);
     // Always serialize Bank 0 into the primary v6 body regardless of which bank
     // is active in the editor so saved files are canonical and deterministic.
+    // Anchor the primary v5/v6 header, primary buffers, and Bank-0 metadata
+    // chunks strictly to Bank 0 (never `_activeBankIndex`) so saving while
+    // editing Bank 1+ never leaks active-bank state into Bank 0's payload.
+    const State::CharacterMode bank0_mode = state.characterModeForBank(0);
+    const bool bank0_is_bitmap = State::isBitmapMode(bank0_mode);
+    const State::ForegroundColorMode bank0_fg_mode = state.foregroundColorModeForBank(0);
+    const State::TileProperties tile_properties = state.tilePropertiesForBank(0);
+    const bool is_arbitrary = (tile_properties.layoutMode == State::TILE_LAYOUT_ARBITRARY);
     const int num_tiles = state.maxTilesForBank(0);
-    int max_tiles_across_banks = num_tiles;
-    for (int b = 1; b < state.bankCount(); ++b) {
-        max_tiles_across_banks = std::max(max_tiles_across_banks, state.maxTilesForBank(b));
-    }
-    const int active_chars = state.activeCharCount();
-    const int max_allowed_tiles = state.maxAllowedTiles();
+    const int max_tiles_across_banks = state.maxTilesAcrossBanks();
+    const int active_chars = state.activeCharCountForBank(0);
+    const int max_allowed_tiles = state.maxAllowedTilesForBank(0);
     if (tile_properties.size.width() < 1 || tile_properties.size.width() > State::MAX_TILE_WIDTH
         || tile_properties.size.height() < 1 || tile_properties.size.height() > State::MAX_TILE_HEIGHT
         || num_tiles < 1 || num_tiles > max_allowed_tiles
-        || active_chars < 1 || active_chars > state.maxChars()) {
+        || active_chars < 1 || active_chars > state.maxCharsForBank(0)) {
         return vchar64::Result<qint64>::err(
             vchar64::ErrorCode::InvalidDimensions,
             QStringLiteral("Tile properties or charset size out of exportable VChar64 range"));
@@ -2458,13 +2710,24 @@ vchar64::Result<qint64> StateExport::saveVChar64(
     }
 
     const std::vector<State::ScreenColorMapBuffer>& screen_color_maps = state.screenColorMaps();
-    if (!screen_color_maps.empty()) {
-        if (screen_color_maps.size() != maps.size()) {
-            return vchar64::Result<qint64>::err(
-                vchar64::ErrorCode::InvalidDimensions,
-                QStringLiteral("Screen-color map count does not match project map count"));
+    const bool any_screen_color_map = state.hasAnyScreenColorMap();
+    if (!screen_color_maps.empty() && screen_color_maps.size() != maps.size()) {
+        return vchar64::Result<qint64>::err(
+            vchar64::ErrorCode::InvalidDimensions,
+            QStringLiteral("Screen-color map count does not match project map count"));
+    }
+    bool any_map_is_bitmap = false;
+    for (size_t i = 0U; i < maps.size(); ++i) {
+        const bool map_is_bitmap = state.isBitmapModeForMap(static_cast<int>(i));
+        if (map_is_bitmap) {
+            any_map_is_bitmap = true;
         }
-        for (size_t i = 0U; i < screen_color_maps.size(); ++i) {
+        if (i < screen_color_maps.size() && !screen_color_maps[i].empty()) {
+            if (!map_is_bitmap) {
+                return vchar64::Result<qint64>::err(
+                    vchar64::ErrorCode::InvalidDimensions,
+                    QStringLiteral("Unexpected screen-color map buffer on non-Bitmap map"));
+            }
             if (screen_color_maps[i].size() != maps[i].size()) {
                 return vchar64::Result<qint64>::err(
                     vchar64::ErrorCode::InvalidDimensions,
@@ -2495,9 +2758,14 @@ vchar64::Result<qint64> StateExport::saveVChar64(
         bank0_char_colors.begin(),
         bank0_char_colors.end(),
         [](uint8_t c) { return (c & 0x0FU) != (State::TILE_COLORS_DEFAULT & 0x0FU); });
-    const bool has_char_colors_chunk = (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF)
+    const State::CharScreenColorsBuffer& bank0_char_screen_colors = state.getCharScreenColorsForBank(0);
+    const bool bank0_has_non_default_char_screen_colors = std::any_of(
+        bank0_char_screen_colors.begin(),
+        bank0_char_screen_colors.end(),
+        [](uint8_t c) { return c != State::kDefaultScreenColor; });
+    const bool has_char_colors_chunk = (bank0_fg_mode == State::FOREGROUND_COLOR_PER_CHAR_DEF)
         || bank0_has_non_default_char_colors
-        || (state.isBitmapMode() && state.hasNonDefaultCharColors());
+        || (bank0_is_bitmap && bank0_has_non_default_char_screen_colors);
     const std::vector<uint8_t>& bank0_char_materials = state.getCharMaterialsForBank(0);
     const bool bank0_has_non_default_char_materials = std::any_of(
         bank0_char_materials.begin(),
@@ -2533,6 +2801,13 @@ vchar64::Result<qint64> StateExport::saveVChar64(
         && (state.bankCount() > 1 || state.hasCustomBankNames());
     const bool has_map_banks_chunk = state.supportsCharsetBanks() && state.hasNonDefaultMapBanks();
     const bool has_room_banks_chunk = state.supportsCharsetBanks() && state.hasAnyRoomBankOverrides();
+    // Single-bank projects keep kV6FlagPerMapScreenColors clear and emit dense
+    // primary Screen RAM planes for byte-compatibility with legacy v6 files.
+    // Multi-bank projects containing any Bitmap bank set the flag, skip dense
+    // primary screen-color planes, and store sparse Bitmap planes in "MSCR".
+    const bool any_bank_is_bitmap = state.anyBankIsBitmapMode();
+    const bool use_per_map_screen_colors = (state.bankCount() > 1) && any_bank_is_bitmap;
+    const bool has_mscr_chunk = use_per_map_screen_colors && any_map_is_bitmap;
     const bool has_metadata_chunks = has_custom_map_names
         || has_kerning_chunk
         || has_char_colors_chunk
@@ -2551,12 +2826,13 @@ vchar64::Result<qint64> StateExport::saveVChar64(
         || has_key_map_chunk
         || has_banks_chunk
         || has_map_banks_chunk
-        || has_room_banks_chunk;
-    const bool needs_v6 = state.isBitmapMode()
+        || has_room_banks_chunk
+        || has_mscr_chunk;
+    const bool needs_v6 = any_bank_is_bitmap
         || (tile_properties.layoutMode == State::TILE_LAYOUT_FORMULA_SHEET)
         || active_chars > 256
         || !has_uniform_map_sizes
-        || !screen_color_maps.empty()
+        || any_screen_color_map
         || ((export_properties.features & State::EXPORT_FEATURE_SCREEN_COLORS) != 0U)
         || (export_properties.addresses[4] != 0x4C00U)
         || has_metadata_chunks;
@@ -2564,7 +2840,8 @@ vchar64::Result<qint64> StateExport::saveVChar64(
     const uint8_t map_cell_width = (max_tiles_across_banks > 256) ? 2U : 1U;
     const uint8_t tile_table_cell_width = (target_version >= 6U && active_chars > 256) ? 2U : 1U;
     const bool has_screen_colors = (target_version >= 6U)
-        && (state.isBitmapMode() || !screen_color_maps.empty());
+        && (use_per_map_screen_colors ? bank0_is_bitmap : (bank0_is_bitmap || any_screen_color_map));
+    const bool write_dense_screen_color_maps = has_screen_colors && !use_per_map_screen_colors;
     const uint16_t colors_count = is_arbitrary
         ? static_cast<uint16_t>(num_tiles)
         : static_cast<uint16_t>(std::max(State::kLegacyTileColorsCount, num_tiles));
@@ -2593,8 +2870,8 @@ vchar64::Result<qint64> StateExport::saveVChar64(
     header.tile_width = static_cast<uint8_t>(tile_properties.size.width());
     header.tile_height = static_cast<uint8_t>(tile_properties.size.height());
     header.char_interleaved = static_cast<uint8_t>(tile_properties.interleaved);
-    header.vic_res = static_cast<uint8_t>(state.characterMode());
-    header.color_mode = static_cast<uint8_t>(state.getForegroundColorMode());
+    header.vic_res = static_cast<uint8_t>(bank0_mode);
+    header.color_mode = static_cast<uint8_t>(bank0_fg_mode);
     header.map_width = qToLittleEndian<quint16>(static_cast<quint16>(first_map_size.width()));
     header.map_height = qToLittleEndian<quint16>(static_cast<quint16>(first_map_size.height()));
 
@@ -2624,6 +2901,9 @@ vchar64::Result<qint64> StateExport::saveVChar64(
         uint8_t v6_flags = has_metadata_chunks ? StateImport::kV6FlagHasMetadataChunks : 0U;
         if (!has_uniform_map_sizes) {
             v6_flags = static_cast<uint8_t>(v6_flags | StateImport::kV6FlagVariableMapSizes);
+        }
+        if (use_per_map_screen_colors) {
+            v6_flags = static_cast<uint8_t>(v6_flags | StateImport::kV6FlagPerMapScreenColors);
         }
         ext_header.reserved[4] = v6_flags;
     }
@@ -2714,7 +2994,7 @@ vchar64::Result<qint64> StateExport::saveVChar64(
         }
     }
     if (write_ok && has_screen_colors) {
-        const State::TileScreenColorsBuffer& tile_screen_colors = state.tileScreenColors();
+        const State::TileScreenColorsBuffer& tile_screen_colors = state.getTileScreenColorsForBank(0);
         std::vector<uint8_t> staged_tile_screen_colors(
             static_cast<size_t>(colors_count),
             State::kDefaultScreenColor);
@@ -2724,12 +3004,22 @@ vchar64::Result<qint64> StateExport::saveVChar64(
             save_file,
             staged_tile_screen_colors.data(),
             staged_tile_screen_colors.size());
-        if (write_ok) {
-            if (!screen_color_maps.empty()) {
-                for (const State::ScreenColorMapBuffer& screen_color_buffer : screen_color_maps) {
-                    if (!WriteAllBytes(save_file, screen_color_buffer.data(), screen_color_buffer.size())) {
-                        write_ok = false;
-                        break;
+        if (write_ok && write_dense_screen_color_maps) {
+            if (any_screen_color_map) {
+                for (size_t i = 0U; i < maps.size(); ++i) {
+                    if (i < screen_color_maps.size() && !screen_color_maps[i].empty()) {
+                        if (!WriteAllBytes(save_file, screen_color_maps[i].data(), screen_color_maps[i].size())) {
+                            write_ok = false;
+                            break;
+                        }
+                    } else {
+                        const std::vector<uint8_t> default_screen_plane(
+                            maps[i].size(),
+                            State::kDefaultScreenColor);
+                        if (!WriteAllBytes(save_file, default_screen_plane.data(), default_screen_plane.size())) {
+                            write_ok = false;
+                            break;
+                        }
                     }
                 }
             } else {
@@ -2848,6 +3138,11 @@ vchar64::Result<qint64> StateExport::saveVChar64(
         write_ok = WriteMetadataChunk(save_file, "RBNK", room_banks_payload, &metadata_chunk_oversized);
         metadata_bytes += 8ULL + static_cast<uint64_t>(room_banks_payload.size());
     }
+    if (write_ok && has_mscr_chunk) {
+        const QByteArray map_screen_colors_payload = BuildMapScreenColorsChunkPayload(state);
+        write_ok = WriteMetadataChunk(save_file, "MSCR", map_screen_colors_payload, &metadata_chunk_oversized);
+        metadata_bytes += 8ULL + static_cast<uint64_t>(map_screen_colors_payload.size());
+    }
 
     if (!write_ok) {
         const QString error_message = metadata_chunk_oversized
@@ -2862,7 +3157,7 @@ vchar64::Result<qint64> StateExport::saveVChar64(
     const uint64_t tile_table_bytes = static_cast<uint64_t>(expected_table_entries)
         * static_cast<uint64_t>(tile_table_cell_width);
     const uint64_t screen_colors_bytes = has_screen_colors
-        ? (static_cast<uint64_t>(colors_count) + total_map_cells)
+        ? (static_cast<uint64_t>(colors_count) + (write_dense_screen_color_maps ? total_map_cells : 0ULL))
         : 0ULL;
     const uint64_t total_written = static_cast<uint64_t>(sizeof(header))
         + static_cast<uint64_t>(sizeof(ext_header))

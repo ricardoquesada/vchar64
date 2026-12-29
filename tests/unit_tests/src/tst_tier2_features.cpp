@@ -66,6 +66,7 @@ private slots:
     void testHeadlessCliEndToEnd();
     void testHeadlessCliSectionsAllEcmFullAndBundleFailClosed();
     void testWave3EntityClampCrtNanVplWhitespaceAndCliOutputGuards();
+    void testCliPerBankInfoJsonAndExportAllSections();
 };
 
 void TestTier2Features::testAsmDialectsMapOrderAndRle()
@@ -1260,6 +1261,151 @@ void TestTier2Features::testWave3EntityClampCrtNanVplWhitespaceAndCliOutputGuard
             });
         QVERIFY(mkpath_fail_process.waitForFinished(10000));
         QCOMPARE(mkpath_fail_process.exitCode(), 1);
+    }
+}
+
+void TestTier2Features::testCliPerBankInfoJsonAndExportAllSections()
+{
+    const QString cli_path = QStringLiteral(VCHAR64_CLI_PATH);
+    QVERIFY2(QFile::exists(cli_path), qPrintable(QStringLiteral("Missing CLI binary: ") + cli_path));
+
+    QTemporaryDir temp_dir;
+    QVERIFY(temp_dir.isValid());
+
+    // Build the 3-bank heterogeneous fixture with Bank 0 = Text MC (so loaded
+    // default Bank 0 is Text!), Bank 1 = Bitmap MC (600 chars, PER_CHAR),
+    // Bank 2 = Text Hi-Res (1x1, GLOBAL), and Map 1 referencing Bank 1.
+    State state;
+    state.setCharacterMode(State::CHARACTER_MODE_MULTICOLOR);
+    state.setForegroundColorMode(State::FOREGROUND_COLOR_PER_CHAR_DEF);
+    state.setTileProperties(State::TileProperties { QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 120 });
+    state.setMapSize(QSize(16, 10));
+    state.renameCharsetBank(0, QStringLiteral("Gameplay"));
+
+    State::CharsetBuffer bitmap_chars = State::makeDefaultCharsetBuffer(600);
+    bitmap_chars[599U * 8U] = 0xAAU;
+    const int bank1 = state.addCharsetBank(
+        QStringLiteral("Title Screen"),
+        -1,
+        &bitmap_chars,
+        -1,
+        -1,
+        State::CHARACTER_MODE_BITMAP_MULTICOLOR,
+        State::FOREGROUND_COLOR_PER_CHAR,
+        State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 });
+    QCOMPARE(bank1, 1);
+
+    const int bank2 = state.addCharsetBank(
+        QStringLiteral("HUD"),
+        -1,
+        nullptr,
+        -1,
+        -1,
+        State::CHARACTER_MODE_HIRES,
+        State::FOREGROUND_COLOR_GLOBAL,
+        State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 });
+    QCOMPARE(bank2, 2);
+
+    state.mapAdd();
+    state.setMapIndex(1);
+    state.setActiveMapSize(QSize(40, 25));
+    state.setMapBankIndex(1, 1);
+    state.screenColorMapPaint(QPoint(0, 0), 0xB4U);
+
+    state.mapAdd();
+    state.setMapIndex(2);
+    state.setActiveMapSize(QSize(40, 25));
+    state.setMapBankIndex(2, 2);
+
+    // Keep Bank 0 (Text) active when saving.
+    state.setMapIndex(0);
+    state.setActiveBankIndex(0);
+    const QString project_path = temp_dir.filePath(QStringLiteral("heterogeneous_cli.vchar64proj"));
+    QVERIFY(state.saveProject(project_path).isOk());
+
+    // 1. Plain-text `vchar64-cli info` prints per-bank mode, color mode, chars, tile size & layout.
+    {
+        QProcess process;
+        process.start(cli_path, { QStringLiteral("info"), project_path });
+        QVERIFY(process.waitForFinished(10000));
+        QCOMPARE(process.exitCode(), 0);
+        const QString stdout_text = QString::fromUtf8(process.readAllStandardOutput());
+        QVERIFY(stdout_text.contains(
+            QStringLiteral("[0] Gameplay (text_multicolor, per_char_def, 256 chars, 2x2 arbitrary, tiles: 120)")));
+        QVERIFY(stdout_text.contains(
+            QStringLiteral("[1] Title Screen (bitmap_multicolor, per_char, 600 chars, 1x1 formulaic, tiles: 600)")));
+        QVERIFY(stdout_text.contains(
+            QStringLiteral("[2] HUD (text_hires, global, 256 chars, 1x1 formulaic, tiles: 256)")));
+    }
+
+    // 2. JSON `vchar64-cli info --json` reports per-bank and resolved per-map metadata.
+    {
+        QProcess process;
+        process.start(cli_path, { QStringLiteral("info"), project_path, QStringLiteral("--json") });
+        QVERIFY(process.waitForFinished(10000));
+        QCOMPARE(process.exitCode(), 0);
+        const QJsonDocument doc = QJsonDocument::fromJson(process.readAllStandardOutput());
+        QVERIFY(doc.isObject());
+        const QJsonObject root = doc.object();
+        const QJsonArray banks = root.value(QStringLiteral("banks")).toArray();
+        QCOMPARE(banks.size(), 3);
+
+        const QJsonObject b0 = banks[0].toObject();
+        QCOMPARE(b0.value(QStringLiteral("mode")).toString(), QStringLiteral("text_multicolor"));
+        QCOMPARE(b0.value(QStringLiteral("colorMode")).toString(), QStringLiteral("per_char_def"));
+        QCOMPARE(b0.value(QStringLiteral("chars")).toInt(), 256);
+        QCOMPARE(b0.value(QStringLiteral("tiles")).toInt(), 120);
+        QCOMPARE(b0.value(QStringLiteral("tileWidth")).toInt(), 2);
+        QCOMPARE(b0.value(QStringLiteral("tileHeight")).toInt(), 2);
+        QCOMPARE(b0.value(QStringLiteral("tileLayoutMode")).toString(), QStringLiteral("arbitrary"));
+
+        const QJsonObject b1 = banks[1].toObject();
+        QCOMPARE(b1.value(QStringLiteral("mode")).toString(), QStringLiteral("bitmap_multicolor"));
+        QCOMPARE(b1.value(QStringLiteral("colorMode")).toString(), QStringLiteral("per_char"));
+        QCOMPARE(b1.value(QStringLiteral("chars")).toInt(), 600);
+        QCOMPARE(b1.value(QStringLiteral("tiles")).toInt(), 600);
+        QCOMPARE(b1.value(QStringLiteral("tileWidth")).toInt(), 1);
+        QCOMPARE(b1.value(QStringLiteral("tileHeight")).toInt(), 1);
+        QCOMPARE(b1.value(QStringLiteral("tileLayoutMode")).toString(), QStringLiteral("formulaic"));
+
+        const QJsonArray maps = root.value(QStringLiteral("maps")).toArray();
+        QCOMPARE(maps.size(), 3);
+        QCOMPARE(maps[0].toObject().value(QStringLiteral("bank")).toInt(), 0);
+        QCOMPARE(maps[0].toObject().value(QStringLiteral("mode")).toString(), QStringLiteral("text_multicolor"));
+        QCOMPARE(maps[1].toObject().value(QStringLiteral("bank")).toInt(), 1);
+        QCOMPARE(maps[1].toObject().value(QStringLiteral("mode")).toString(), QStringLiteral("bitmap_multicolor"));
+        QCOMPARE(maps[2].toObject().value(QStringLiteral("bank")).toInt(), 2);
+        QCOMPARE(maps[2].toObject().value(QStringLiteral("mode")).toString(), QStringLiteral("text_hires"));
+    }
+
+    // 3. `vchar64-cli export --format raw --sections all` exports Map 1's Bitmap screen colors
+    //    even though Bank 0 (loaded active bank) is Text Multicolor.
+    {
+        const QString out_base = temp_dir.filePath(QStringLiteral("cli_mixed.bin"));
+        QProcess process;
+        process.start(
+            cli_path,
+            {
+                QStringLiteral("export"),
+                project_path,
+                QStringLiteral("--format"),
+                QStringLiteral("raw"),
+                QStringLiteral("--sections"),
+                QStringLiteral("all"),
+                QStringLiteral("-o"),
+                out_base,
+            });
+        QVERIFY(process.waitForFinished(10000));
+        QCOMPARE(process.exitCode(), 0);
+
+        QCOMPARE(ReadWholeFile(temp_dir.filePath(QStringLiteral("cli_mixed-charset_b0.bin"))).size(), 256 * 8);
+        QCOMPARE(ReadWholeFile(temp_dir.filePath(QStringLiteral("cli_mixed-charset_b1.bin"))).size(), 600 * 8);
+        QCOMPARE(ReadWholeFile(temp_dir.filePath(QStringLiteral("cli_mixed-charset_b2.bin"))).size(), 256 * 8);
+        const QByteArray map1_screen = ReadWholeFile(temp_dir.filePath(QStringLiteral("cli_mixed-screen-colors02.bin")));
+        QCOMPARE(map1_screen.size(), 40 * 25);
+        QCOMPARE(static_cast<uint8_t>(map1_screen[0]), uint8_t { 0xB4U });
+        QVERIFY(!QFileInfo::exists(temp_dir.filePath(QStringLiteral("cli_mixed-screen-colors01.bin"))));
+        QVERIFY(!QFileInfo::exists(temp_dir.filePath(QStringLiteral("cli_mixed-screen-colors03.bin"))));
     }
 }
 

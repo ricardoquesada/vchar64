@@ -479,6 +479,8 @@ private slots:
     void testWave4AutoUpdaterTimeoutAndSanitizerLinearSpeed();
     void testAuditWave6AutoUpdaterVersionCompareAndPreviewAbort();
     void testPonytailAuditAutoUpdaterDomainPinningAndUserInfoRejection();
+    void testClipboardCodecCrossModeBitmapTextCopyPaste();
+    void testServerPreviewPerBankBitmapTextPauseResumeAndSameModeNoResync();
 
 private:
     QTemporaryDir temp_settings_dir_;
@@ -4854,6 +4856,253 @@ void TestClipboardAndNetwork::testPonytailAuditAutoUpdaterDomainPinningAndUserIn
         "{\"tag_name\":\"v2.0.0\",\"html_url\":\"https://github.com/ricardoquesada/vchar64/releases/tag/v2.0.0\",\"body\":\"Notes\"}"));
     QCOMPARE(update_available_spy.count(), 1);
     QCOMPARE(check_failed_spy.count(), 0);
+}
+
+void TestClipboardAndNetwork::testClipboardCodecCrossModeBitmapTextCopyPaste()
+{
+    State state(QString(), QSize(6, 4));
+
+    // Bank 0: Bitmap Multicolor, PER_CHAR, 1x1 Formulaic, 600 chars (Map 0).
+    const State::CharsetBuffer bank0_cs = State::makeDefaultCharsetBuffer(600);
+    State::MapBuffer map0(24U, uint16_t { 0U });
+    State::ColorMapBuffer color0(24U, uint8_t { 0x05U });
+    State::ScreenColorMapBuffer screen0(24U, uint8_t { 0x42U });
+    for (int row = 0; row < 2; ++row) {
+        for (int col = 0; col < 3; ++col) {
+            const size_t idx = static_cast<size_t>(row * 6 + col);
+            map0[idx] = static_cast<uint16_t>(300 + row * 3 + col);
+            color0[idx] = static_cast<uint8_t>((3 + row * 3 + col) & 0x0F);
+            screen0[idx] = static_cast<uint8_t>(0x60 + row * 3 + col);
+        }
+    }
+    QVERIFY(state.assignImportedBuffers(
+        bank0_cs,
+        State::makeDefaultTileColorsBuffer(600),
+        QSize(6, 4),
+        { map0 },
+        { color0 },
+        State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 },
+        { },
+        State::CHARACTER_MODE_BITMAP_MULTICOLOR,
+        State::makeDefaultTileScreenColorsBuffer(600),
+        { screen0 }));
+    state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR);
+    state.setPenColorDirect(State::PEN_MULTICOLOR1, 0x0BU);
+    state.setPenColorDirect(State::PEN_MULTICOLOR2, 0x07U);
+
+    // Bank 1: Text Multicolor, GLOBAL, 2x2 Arbitrary, 120 metatiles (Map 1).
+    const int bank1 = state.addCharsetBank(
+        QStringLiteral("TextLevel"),
+        -1,
+        nullptr,
+        -1,
+        -1,
+        State::CHARACTER_MODE_MULTICOLOR,
+        State::FOREGROUND_COLOR_GLOBAL,
+        State::TileProperties { QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 120 });
+    State::MapBuffer map1(24U, uint16_t { 12U });
+    for (int row = 0; row < 2; ++row) {
+        for (int col = 0; col < 3; ++col) {
+            map1[static_cast<size_t>(row * 6 + col)] = static_cast<uint16_t>(20 + row * 3 + col);
+        }
+    }
+    state.addImportedMap(QSize(6, 4), map1, { }, { }, QStringLiteral("Map1"), bank1);
+    state.clearUndoStack();
+
+    // 1. ClipboardCodec::fromStateSelection reads map-bank mode even while inspecting an incompatible bank!
+    state.setMapIndex(0);
+    state.setActiveBankIndex(bank1); // Inspect Text GLOBAL Bank 1 while copying from Bitmap PER_CHAR Map 0!
+    State::CopyRange copy_range { };
+    copy_range.type = State::CopyRange::MAP;
+    copy_range.offset = 0;
+    copy_range.blockSize = 3;
+    copy_range.skip = 3;
+    copy_range.count = 2;
+    const ClipboardPayload bmp_payload = ClipboardCodec::fromStateSelection(state, copy_range);
+    QCOMPARE(bmp_payload.mapCells.size(), size_t { 6U });
+    QCOMPARE(bmp_payload.mapCells[0], uint16_t { 300U });
+    QCOMPARE(bmp_payload.mapCells[5], uint16_t { 305U });
+    QCOMPARE(bmp_payload.mapColors.size(), size_t { 6U });
+    QCOMPARE(bmp_payload.mapScreenColors.size(), size_t { 6U });
+    QCOMPARE(bmp_payload.mapScreenColors[0], uint8_t { 0x60U });
+
+    // 2. Bitmap -> Text paste: clamps tile indices 300..305 to 119, ignores screenColors, keeps screenColorMap empty.
+    state.setMapIndex(1);
+    const State::MapBuffer map1_before = state.mapAt(1);
+    state.paste(0, bmp_payload);
+    for (int row = 0; row < 2; ++row) {
+        for (int col = 0; col < 3; ++col) {
+            QCOMPARE(state.getTileIndexFromMap(1, QPoint(col, row)), 119);
+        }
+    }
+    QCOMPARE(state.screenColorMapAt(1), nullptr);
+    state.undo();
+    QCOMPARE(state.mapAt(1), map1_before);
+    QCOMPARE(state.screenColorMapAt(1), nullptr);
+
+    // 3. Text -> Bitmap paste: fills target screenColorCells with Bank 0's default packed screen color (0xB7), undo restores 0x42.
+    state.setMapIndex(1);
+    state.setActiveBankIndex(0); // Inspect Bitmap PER_CHAR Bank 0 while copying from Text GLOBAL Map 1!
+    const ClipboardPayload text_payload = ClipboardCodec::fromStateSelection(state, copy_range);
+    QCOMPARE(text_payload.mapCells.size(), size_t { 6U });
+    QCOMPARE(text_payload.mapCells[0], uint16_t { 20U });
+    QVERIFY(text_payload.mapColors.empty());
+    QVERIFY(text_payload.mapScreenColors.empty());
+
+    state.setMapIndex(0);
+    const uint8_t expected_default_screen = State::packScreenColor(0x0B, 0x07); // 0xB7
+    state.paste(3, text_payload); // Paste into top-right 3x2 (x=3..5, y=0..1)
+    for (int row = 0; row < 2; ++row) {
+        for (int col = 3; col < 6; ++col) {
+            QCOMPARE(state.getTileIndexFromMap(0, QPoint(col, row)), 20 + row * 3 + (col - 3));
+            QCOMPARE(state.getScreenColorFromMap(0, QPoint(col, row)), static_cast<int>(expected_default_screen));
+        }
+    }
+    state.undo();
+    for (int row = 0; row < 2; ++row) {
+        for (int col = 3; col < 6; ++col) {
+            QCOMPARE(state.getTileIndexFromMap(0, QPoint(col, row)), 0);
+            QCOMPARE(state.getScreenColorFromMap(0, QPoint(col, row)), 0x42);
+        }
+    }
+
+    // 4. Text -> Bitmap Hi-Res paste: uses PEN_MULTICOLOR1 (ink) / PEN_MULTICOLOR2 (paper),
+    //    never hidden PEN_FOREGROUND / PEN_BACKGROUND.
+    const State::CharsetBuffer bank2_cs = State::makeDefaultCharsetBuffer(600);
+    const int bank2 = state.addCharsetBank(
+        QStringLiteral("HiResBmp"),
+        -1,
+        &bank2_cs,
+        -1,
+        -1,
+        State::CHARACTER_MODE_BITMAP_HIRES,
+        State::FOREGROUND_COLOR_PER_CHAR,
+        State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 });
+    const State::MapBuffer map2(24U, uint16_t { 0U });
+    const State::ColorMapBuffer color2(24U, uint8_t { 0x05U });
+    const State::ScreenColorMapBuffer screen2(24U, uint8_t { 0x93U });
+    state.addImportedMap(QSize(6, 4), map2, color2, screen2, QStringLiteral("Map2"), bank2);
+    state.setPenColorDirect(State::PEN_MULTICOLOR1, 0x01U); // Ink = White
+    state.setPenColorDirect(State::PEN_MULTICOLOR2, 0x06U); // Paper = Blue
+    state.setPenColorDirect(State::PEN_FOREGROUND, 0x0EU); // Hidden in Bitmap Hi-Res
+    state.setPenColorDirect(State::PEN_BACKGROUND, 0x00U); // Hidden in Bitmap Hi-Res
+    state.clearUndoStack();
+
+    state.setMapIndex(2);
+    const uint8_t expected_hires_screen = State::packScreenColor(0x01U, 0x06U); // 0x16, NOT 0xE0
+    state.paste(3, text_payload);
+    for (int row = 0; row < 2; ++row) {
+        for (int col = 3; col < 6; ++col) {
+            QCOMPARE(state.getTileIndexFromMap(2, QPoint(col, row)), 20 + row * 3 + (col - 3));
+            QCOMPARE(state.getScreenColorFromMap(2, QPoint(col, row)), static_cast<int>(expected_hires_screen));
+        }
+    }
+    state.undo();
+    for (int row = 0; row < 2; ++row) {
+        for (int col = 3; col < 6; ++col) {
+            QCOMPARE(state.getTileIndexFromMap(2, QPoint(col, row)), 0);
+            QCOMPARE(state.getScreenColorFromMap(2, QPoint(col, row)), 0x93);
+        }
+    }
+}
+
+void TestClipboardAndNetwork::testServerPreviewPerBankBitmapTextPauseResumeAndSameModeNoResync()
+{
+    QTcpServer server;
+    QVERIFY2(server.listen(QHostAddress::LocalHost, 0), qPrintable(server.errorString()));
+
+    // 3-bank project: Bank 0 (Bitmap MC, Map 0), Bank 1 (Text MC, Map 1), Bank 2 (Text MC, Map 2).
+    State state(QString(), QSize(4, 2));
+    state.setCharacterModeDirect(State::CHARACTER_MODE_BITMAP_MULTICOLOR);
+    state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR);
+    state.mapAdd();
+    const int bank1_text_mc = state.addCharsetBank(
+        QStringLiteral("TextMC1"),
+        -1,
+        nullptr,
+        1,
+        -1,
+        State::CHARACTER_MODE_MULTICOLOR,
+        State::FOREGROUND_COLOR_GLOBAL,
+        State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 });
+    QCOMPARE(bank1_text_mc, 1);
+    state.mapAdd();
+    const int bank2_text_mc = state.addCharsetBank(
+        QStringLiteral("TextMC2"),
+        -1,
+        nullptr,
+        2,
+        -1,
+        State::CHARACTER_MODE_MULTICOLOR,
+        State::FOREGROUND_COLOR_GLOBAL,
+        State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 });
+    QCOMPARE(bank2_text_mc, 2);
+
+    // Start on Map 0 (Bitmap Multicolor, Bank 0).
+    state.setMapIndex(0);
+    QCOMPARE(state.activeBankIndex(), 0);
+    QVERIFY(state.isBitmapMulticolorMode());
+
+    ServerPreview preview;
+    preview.setActiveState(&state);
+    QSignalSpy connected_spy(&preview, &ServerPreview::previewConnected);
+    preview.connectPreview(QStringLiteral("127.0.0.1"), server.serverPort());
+    QTRY_VERIFY(connected_spy.count() == 1 && server.hasPendingConnections());
+
+    QTcpSocket* const server_socket = server.nextPendingConnection();
+    QVERIFY(server_socket != nullptr);
+    MockContikiPreviewServer contiki(server_socket, /*auto_pong=*/true, &server);
+
+    // 1. Zero packets transmitted on Bitmap Map 0 even after tile/pen edits.
+    state.tilePaint(0, QPoint(0, 0), State::PEN_FOREGROUND);
+    state.setColorForPen(State::PEN_BACKGROUND, 6);
+    QCoreApplication::processEvents();
+    QCOMPARE(contiki.packets().size(), size_t { 0U });
+    QCOMPARE(preview.queuedBytes(), size_t { 0U });
+
+    // 2. Switching to Map 1 (Text MC) fires characterModeChanged -> automatic full sync!
+    state.setMapIndex(1);
+    QCOMPARE(state.activeBankIndex(), bank1_text_mc);
+    QTRY_VERIFY(
+        !preview.isAwaitingPong()
+        && preview.queuedBytes() == 0U
+        && contiki.HasPacket(static_cast<uint8_t>(TYPE_SET_CHARS), 0U)
+        && contiki.HasPacket(static_cast<uint8_t>(TYPE_POKE), 0xD011U)
+        && contiki.HasPacket(static_cast<uint8_t>(TYPE_POKE), 0xD016U));
+    QVERIFY2(contiki.parse_error().isEmpty(), qPrintable(contiki.parse_error()));
+
+    // 3. Switching Map 1 (Text MC) -> Map 2 (Text MC, same mode) must NOT emit
+    //    characterModeChanged or spam redundant $D011/$D016 mode-change pokes.
+    contiki.ClearRecordedPackets();
+    QSignalSpy mode_spy(&state, &State::characterModeChanged);
+    state.setMapIndex(2);
+    QCOMPARE(state.activeBankIndex(), bank2_text_mc);
+    QTRY_VERIFY(!preview.isAwaitingPong() && preview.queuedBytes() == 0U);
+    QCoreApplication::processEvents();
+    QCOMPARE(mode_spy.count(), 0);
+    QVERIFY(!contiki.HasPacket(static_cast<uint8_t>(TYPE_POKE), 0xD011U));
+    QVERIFY(!contiki.HasPacket(static_cast<uint8_t>(TYPE_POKE), 0xD016U));
+
+    // 4. Switching back to Map 0 (Bitmap MC) pauses wire traffic again.
+    contiki.ClearRecordedPackets();
+    state.setMapIndex(0);
+    QCOMPARE(state.activeBankIndex(), 0);
+    state.tilePaint(1, QPoint(2, 2), State::PEN_MULTICOLOR1);
+    QCoreApplication::processEvents();
+    QCOMPARE(contiki.packets().size(), size_t { 0U });
+    QCOMPARE(preview.queuedBytes(), size_t { 0U });
+
+    // 5. Switching back to Map 1 (Text MC) resumes full sync cleanly.
+    state.setMapIndex(1);
+    QTRY_VERIFY(
+        !preview.isAwaitingPong()
+        && preview.queuedBytes() == 0U
+        && contiki.HasPacket(static_cast<uint8_t>(TYPE_SET_CHARS), 0U)
+        && contiki.HasPacket(static_cast<uint8_t>(TYPE_POKE), 0xD011U)
+        && contiki.HasPacket(static_cast<uint8_t>(TYPE_POKE), 0xD016U));
+    QVERIFY2(contiki.parse_error().isEmpty(), qPrintable(contiki.parse_error()));
+
+    preview.disconnectPreview();
 }
 
 QTEST_GUILESS_MAIN(TestClipboardAndNetwork)

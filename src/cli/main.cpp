@@ -72,6 +72,22 @@ namespace {
 }
 
 // Returns the CLI/JSON identifier string for `mode`, or "unknown" if unrecognized.
+[[nodiscard]] const char* ForegroundColorModeName(State::ForegroundColorMode mode) noexcept
+{
+    switch (mode) {
+    case State::FOREGROUND_COLOR_GLOBAL:
+        return "global";
+    case State::FOREGROUND_COLOR_PER_TILE:
+        return "per_tile";
+    case State::FOREGROUND_COLOR_PER_CHAR:
+        return "per_char";
+    case State::FOREGROUND_COLOR_PER_CHAR_DEF:
+        return "per_char_def";
+    }
+    return "unknown";
+}
+
+// Returns the CLI/JSON identifier string for `mode`, or "unknown" if unrecognized.
 [[nodiscard]] const char* TileLayoutModeName(State::TileLayoutMode mode) noexcept
 {
     switch (mode) {
@@ -161,7 +177,7 @@ namespace {
             | State::EXPORT_FEATURE_CHAR_MATERIALS
             | State::EXPORT_FEATURE_TILE_TAGS
             | State::EXPORT_FEATURE_ENTITIES);
-        if (state.isBitmapMode() || !state.screenColorMaps().empty()) {
+        if (state.anyBankIsBitmapMode() || state.hasAnyScreenColorMap()) {
             mask = static_cast<uint16_t>(mask | State::EXPORT_FEATURE_SCREEN_COLORS);
         }
         if (state.hasFontKerning()) {
@@ -251,6 +267,12 @@ int RunInfoCommand(const State& state, const QString& project_path, bool json_ou
                 static_cast<int>(state.roomColorOverridesForMap(map_index).size()));
             map_object.insert(QStringLiteral("bank"), state.mapBankIndex(map_index));
             map_object.insert(
+                QStringLiteral("mode"),
+                QString::fromLatin1(CharacterModeName(state.characterModeForMap(map_index))));
+            map_object.insert(
+                QStringLiteral("colorMode"),
+                QString::fromLatin1(ForegroundColorModeName(state.foregroundColorModeForMap(map_index))));
+            map_object.insert(
                 QStringLiteral("roomBankOverrides"),
                 static_cast<int>(state.roomBankOverridesForMap(map_index).size()));
             map_object.insert(QStringLiteral("entities"), static_cast<int>(state.entityLayer(map_index).entities.size()));
@@ -260,10 +282,25 @@ int RunInfoCommand(const State& state, const QString& project_path, bool json_ou
         if (state.bankCount() > 1 || state.hasCustomBankNames()) {
             QJsonArray banks_array;
             for (int b = 0; b < state.bankCount(); ++b) {
+                const State::TileProperties bank_props = state.tilePropertiesForBank(b);
                 QJsonObject bank_object;
                 bank_object.insert(QStringLiteral("index"), b);
                 bank_object.insert(QStringLiteral("name"), state.bankName(b));
+                bank_object.insert(
+                    QStringLiteral("mode"),
+                    QString::fromLatin1(CharacterModeName(state.characterModeForBank(b))));
+                bank_object.insert(
+                    QStringLiteral("colorMode"),
+                    QString::fromLatin1(ForegroundColorModeName(state.foregroundColorModeForBank(b))));
+                bank_object.insert(QStringLiteral("chars"), state.activeCharCountForBank(b));
                 bank_object.insert(QStringLiteral("tiles"), state.maxTilesForBank(b));
+                bank_object.insert(QStringLiteral("tileWidth"), bank_props.size.width());
+                bank_object.insert(QStringLiteral("tileHeight"), bank_props.size.height());
+                bank_object.insert(
+                    QStringLiteral("tileLayoutMode"),
+                    QString::fromLatin1(TileLayoutModeName(bank_props.layoutMode)));
+                bank_object.insert(QStringLiteral("tileInterleaved"), bank_props.interleaved);
+                bank_object.insert(QStringLiteral("arbitraryLayout"), state.isArbitraryTileLayoutForBank(b));
                 banks_array.append(bank_object);
             }
             json_object.insert(QStringLiteral("banks"), banks_array);
@@ -286,8 +323,14 @@ int RunInfoCommand(const State& state, const QString& project_path, bool json_ou
     if (state.bankCount() > 1 || state.hasCustomBankNames()) {
         std::cout << "Banks:   " << state.bankCount() << "\n";
         for (int b = 0; b < state.bankCount(); ++b) {
+            const State::TileProperties bank_props = state.tilePropertiesForBank(b);
             std::cout << "  [" << b << "] " << state.bankName(b).toStdString()
-                      << " (tiles: " << state.maxTilesForBank(b) << ")\n";
+                      << " (" << CharacterModeName(state.characterModeForBank(b))
+                      << ", " << ForegroundColorModeName(state.foregroundColorModeForBank(b))
+                      << ", " << state.activeCharCountForBank(b) << " chars"
+                      << ", " << bank_props.size.width() << "x" << bank_props.size.height()
+                      << " " << TileLayoutModeName(bank_props.layoutMode)
+                      << ", tiles: " << state.maxTilesForBank(b) << ")\n";
         }
     }
     std::cout << "Maps:    " << state.getMapCount() << "\n";

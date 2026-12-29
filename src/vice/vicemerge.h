@@ -98,6 +98,9 @@ struct ViceMergePayload {
     // Optional $D800 4-bit colors parallel to mapCells; empty defaults to
     // State::TILE_COLORS_DEFAULT.
     State::ColorMapBuffer colorCells;
+    // Optional Bitmap Screen RAM colors parallel to mapCells; empty defaults to
+    // State::kDefaultScreenColor on Bitmap banks.
+    State::ScreenColorMapBuffer screenColorCells;
     // Source tile dimensions and layout validated by
     // CheckViceMergeCompatibility().
     State::TileProperties tileProperties { };

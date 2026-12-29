@@ -32,17 +32,19 @@ class State;
 // `QTEST_GUILESS_MAIN`.
 class DocumentImageRenderer {
 public:
-    // Renders charset glyphs as a `columns`-column character sheet
+    // Renders charset glyphs for `bankIndex` (active bank when `< 0`) as a
+    // `columns`-column character sheet
     // (`(columns * 8) x (ceil(resolvedChars / columns) * 8)` pixels). When
-    // `maxChars > 0`, renders `maxChars` slots instead of `state.activeCharCount()`.
-    // When `transparentBackground` is true, background pen (`00` / `0`) pixels
-    // emit `alpha == 0`.
+    // `maxChars > 0`, renders `maxChars` slots instead of
+    // `state.activeCharCountForBank(bankIndex)`. When `transparentBackground`
+    // is true, background pen (`00` / `0`) pixels emit `alpha == 0`.
     [[nodiscard]] static QImage renderCharset(
         const State& state,
         bool transparentBackground = false,
         int roomIndex = -1,
         int columns = 32,
-        int maxChars = -1);
+        int maxChars = -1,
+        int bankIndex = -1);
 
     // Renders all active tiles arranged in `max(1, 32 / tw)` columns. When
     // `transparentBackground` is true, background pen pixels emit `alpha == 0`.

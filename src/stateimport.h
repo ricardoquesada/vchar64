@@ -191,7 +191,7 @@ public:
         uint16_t colors_count; // 16-bit LE tile-colors block size in bytes.
         uint16_t address_tiles; // 16-bit LE PRG export address for `-tiles` (default 0x4800).
         uint8_t map_export_width; // 0 = Auto, 1 = 8-bit, 2 = 16-bit LE.
-        uint8_t reserved[7]; // v5: zeroed; v6: [0]=tile_table_cell_width (1|2), [1]=has_screen_colors (0|1), [2..3]=LE address_screen_colors, [4]=v6_flags (bit 0: trailing FourCC metadata chunks), [5..6]=0.
+        uint8_t reserved[7]; // v5: zeroed; v6: [0]=tile_table_cell_width (1|2), [1]=has_screen_colors (0|1), [2..3]=LE address_screen_colors, [4]=v6_flags (bit 0: trailing FourCC metadata chunks, bit 1: variable map sizes, bit 2: per-map MSCR screen colors), [5..6]=0.
     };
     static_assert(sizeof(VChar64V5ExtHeader) == 16, "Invalid VChar64V5ExtHeader size");
 #pragma pack(pop)
@@ -202,6 +202,10 @@ public:
     // Bitmask flag in `VChar64V5ExtHeader::reserved[4]` indicating a per-map
     // `(width, height)` size table precedes map buffers.
     static constexpr uint8_t kV6FlagVariableMapSizes = 0x02U;
+    // Bitmask flag in `VChar64V5ExtHeader::reserved[4]` indicating sparse
+    // per-map Bitmap Screen RAM color planes are stored in a trailing `"MSCR"`
+    // chunk rather than densely after the primary body.
+    static constexpr uint8_t kV6FlagPerMapScreenColors = 0x04U;
 
     // Default upper bound (1 MiB) for a single trailing v6 metadata chunk
     // payload.
@@ -209,9 +213,13 @@ public:
     // Upper bound (32 MiB) for a trailing v6 `"ENTY"` entity-layer chunk
     // payload, covering up to 255 maps of max entities and trigger zones.
     static constexpr uint32_t kMaxEntityMetadataChunkBytes = 32U * 1024U * 1024U;
-    // Upper bound (72 MiB) for a trailing v6 `"BNKS"` multi-bank charset/tileset
-    // chunk payload (up to 64 Character-mode banks with 1,024 32x32 Arbitrary tiles).
-    static constexpr uint32_t kMaxBanksMetadataChunkBytes = 72U * 1024U * 1024U;
+    // Upper bound (128 MiB) for a trailing v6 `"BNKS"` multi-bank
+    // charset/tileset chunk payload (up to 64 heterogeneous banks, including
+    // Bitmap tile tables).
+    static constexpr uint32_t kMaxBanksMetadataChunkBytes = 128U * 1024U * 1024U;
+    // Upper bound (64 MiB + 4 KiB) for a trailing v6 `"MSCR"` sparse per-map
+    // Bitmap Screen RAM color chunk payload.
+    static constexpr uint32_t kMaxMapScreenColorsMetadataChunkBytes = 64U * 1024U * 1024U + 4096U;
     // Maximum number of trailing v6 FourCC metadata chunks permitted in a
     // single `.vchar64proj` file to prevent untrusted chunk-flooding DoS.
     static constexpr size_t kMaxMetadataChunks = 256U;
@@ -275,8 +283,9 @@ public:
     // Bitmap modes, 8-bit/16-bit Arbitrary `State::tileTable()`, 8-bit/16-bit
     // LE map cells, optional v6 Screen RAM color planes, and optional trailing
     // v6 FourCC metadata chunks `"MNAM"`, `"KERN"`, `"CHCL"`, `"CHMT"`,
-    // `"TLTG"`, `"TLNM"`, `"MTNM"`, `"TRRN"`, `"ENTY"`, `"MCOL"`, `"ROOM"`,
-    // `"XOPT"`, `"ANIM"`, `"HWP0"`, and `"KMAP"`), and validates `num_maps`
+    // `"TLTG"`, `"TLNM"`, `"MTNM"`, `"TRRN"`, `"ENTY"`, `"MCOL"`, `"RCOL"`,
+    // `"ROOM"`, `"XOPT"`, `"ANIM"`, `"HWP0"`, `"KMAP"`, `"BNKS"` (v2),
+    // `"MBNK"`, `"RBNK"`, and `"MSCR"`), and validates `num_maps`
     // (1..255), `color_mode` (0..3), and aggregate `kMaxTotalMapCells` bounds
     // before allocating buffers.
     [[nodiscard]] static vchar64::Result<vchar64::ImportReport> loadVChar64(
@@ -301,6 +310,9 @@ public:
         }
         if (fourcc == std::string_view("BNKS", 4)) {
             return kMaxBanksMetadataChunkBytes;
+        }
+        if (fourcc == std::string_view("MSCR", 4)) {
+            return kMaxMapScreenColorsMetadataChunkBytes;
         }
         return kMaxMetadataChunkBytes;
     }

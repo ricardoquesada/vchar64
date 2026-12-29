@@ -49,6 +49,7 @@ limitations under the License.
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include <QList>
@@ -461,14 +462,17 @@ public:
     // Sparse per-room Charset/Tileset bank override map (roomIndex -> bankIndex).
     using RoomBankMap = std::map<int, int>;
 
-    // Self-contained Character-mode Charset + Tileset bank (`Bank 0..31`).
+    // Self-contained Charset + Tileset bank (`Bank 0..63`).
     //
-    // Video mode, foreground color mode, tile dimensions, and layout mode stay
-    // project-global while each bank owns its own 256/64-char glyph pool,
-    // per-char colors/materials, and tileset composition/metadata (with
-    // independent `tileCount` in Arbitrary layout mode).
+    // Each bank owns its own VIC-II video mode, foreground color mode, tile
+    // properties (geometry, interleave, layout mode, and arbitrary tileCount),
+    // glyph pool (64, 256, or 1..4,096 cells), per-char/per-tile colors and
+    // screen colors, materials, and tileset composition/metadata.
     struct CharsetBank {
         QString name;
+        CharacterMode characterMode = CHARACTER_MODE_HIRES;
+        ForegroundColorMode foregroundColorMode = FOREGROUND_COLOR_GLOBAL;
+        TileProperties tileProperties { QSize(1, 1), 1 };
         CharsetBuffer charset;
         TileColorsBuffer tileColors;
         TileScreenColorsBuffer tileScreenColors;
@@ -478,7 +482,6 @@ public:
         std::vector<uint8_t> tileTags;
         std::vector<QString> tileNames;
         std::vector<uint16_t> tileTable;
-        int tileCount = 256;
 
         [[nodiscard]] bool operator==(const CharsetBank&) const = default;
     };
@@ -589,21 +592,24 @@ public:
     };
 
     // Lossless snapshot of tileset composition, tile/char foreground colors,
-    // map cell references, and per-tile metadata for ReplaceTilesetCommand.
+    // screen colors, map cell references, room bank overrides, and per-tile
+    // metadata for ReplaceTilesetCommand.
     struct TilesetSnapshot {
         TileProperties tileProperties { };
         std::vector<uint16_t> tileTable;
         TileColorsBuffer tileColors;
+        TileScreenColorsBuffer tileScreenColors;
         CharColorsBuffer charColors;
+        CharScreenColorsBuffer charScreenColors;
         ForegroundColorMode foregroundColorMode = FOREGROUND_COLOR_GLOBAL;
         std::vector<MapBuffer> maps;
+        std::vector<RoomBankMap> roomBankOverrides;
         std::vector<uint8_t> tileTags;
         std::vector<QString> tileNames;
         vchar64::FontKerningTable fontKerning;
         std::vector<vchar64::TerrainSet> terrainSets;
         vchar64::AnimationSet animationSet;
         int tileIndex = 0;
-        std::vector<CharsetBank> banks;
     };
 
     // Atomic pre-/post-optimization snapshot used by OptimizeAssetsCommand.
@@ -845,6 +851,12 @@ public:
     // Returns the exported -tiles table byte count (1 byte/entry for <= 256
     // chars, 2 bytes/entry in Bitmap > 256 chars).
     [[nodiscard]] size_t exportTilesByteCount() const noexcept;
+    // Returns the charset byte count for binary/source export of `bankIndex`.
+    [[nodiscard]] size_t exportCharsetByteCountForBank(int bankIndex, const ExportProperties& properties) const noexcept;
+    // Returns the tile-colors byte count for binary/source export of `bankIndex`.
+    [[nodiscard]] size_t exportTileColorsByteCountForBank(int bankIndex) const noexcept;
+    // Returns the exported -tiles table byte count for `bankIndex`.
+    [[nodiscard]] size_t exportTilesByteCountForBank(int bankIndex) const noexcept;
     // Returns the exported -screen-colors byte count (0 in non-Bitmap modes,
     // else map/tile/char screen-color plane size).
     [[nodiscard]] size_t exportScreenColorsByteCount() const noexcept;
@@ -1116,18 +1128,18 @@ public:
     // Returns all per-map entity layers parallel to maps().
     [[nodiscard]] const std::vector<vchar64::MapEntityLayer>& entityLayers() const noexcept { return _mapEntityLayers; }
 
-    // --- Shared Charset/Tileset Banks (Character Modes: Room -> Map -> Bank 0) ---
+    // --- Shared Charset/Tileset Banks (All Modes: Room -> Map -> Bank 0) ---
 
-    // Returns true when the active VIC-II video mode supports multiple
-    // Charset/Tileset banks (Character modes only; false in Bitmap modes).
-    [[nodiscard]] bool supportsCharsetBanks() const noexcept { return !isBitmapMode(); }
+    // Returns true unconditionally: all 5 VIC-II modes support multiple
+    // self-contained Charset/Tileset banks.
+    [[nodiscard]] bool supportsCharsetBanks() const noexcept { return true; }
     // Returns the number of Charset/Tileset banks in the project (`1..kMaxCharsetBanks`).
     [[nodiscard]] int bankCount() const noexcept { return std::max(1, static_cast<int>(_banks.size())); }
     // Returns the zero-based index of the currently active editing bank.
     [[nodiscard]] int activeBankIndex() const noexcept { return _activeBankIndex; }
     // Switches the active editing bank without pushing an undo command or
-    // reassigning any map or room, synchronizing `_tileProperties.tileCount`
-    // and emitting bank/charset/tileset refresh signals.
+    // reassigning any map or room, swapping live per-bank mode/tile/buffer
+    // state in O(1) and emitting bank/mode/charset/tileset refresh signals.
     void setActiveBankIndex(int bankIndex);
     // Returns display name for `bankIndex` (custom name or `"Bank N"`).
     [[nodiscard]] QString bankName(int bankIndex) const;
@@ -1141,6 +1153,12 @@ public:
     [[nodiscard]] const std::vector<int>& mapBankIndices() const noexcept { return _mapBankIndices; }
     // Returns true when any map uses a non-zero default bank index.
     [[nodiscard]] bool hasNonDefaultMapBanks() const noexcept;
+    // Returns true when any bank differs in CharacterMode from Bank 0.
+    [[nodiscard]] bool hasHeterogeneousBankModes() const noexcept;
+    // Returns true when `bankIndex` can be assigned as a Room Grid room bank
+    // override on `mapIndex` (active map when -1), requiring identical
+    // `(characterMode, foregroundColorMode, tileProperties.size)`.
+    [[nodiscard]] bool isRoomBankCompatible(int mapIndex, int bankIndex) const noexcept;
     // Returns true when Room Grid room `roomIndex` on `mapIndex` has an
     // explicit bank override.
     [[nodiscard]] bool hasRoomBankOverride(int roomIndex, int mapIndex = -1) const noexcept;
@@ -1167,12 +1185,30 @@ public:
     // Counts how many map defaults and room overrides reference `bankIndex`.
     [[nodiscard]] int bankReferenceCount(int bankIndex) const noexcept;
 
-    // Bank-indexed O(1) const asset getters for multi-bank rendering, export,
-    // and optimization. Negative `bankIndex` resolves to `_activeBankIndex`;
-    // out-of-range positive `bankIndex` clamps safely to Bank 0.
+    // Bank- and map-indexed O(1) const mode, tile-geometry, and asset getters.
+    // Negative `bankIndex` resolves to `_activeBankIndex`; out-of-range positive
+    // `bankIndex` clamps safely to Bank 0. Negative `mapIndex` resolves to `_mapIndex`.
+    [[nodiscard]] CharacterMode characterModeForBank(int bankIndex) const noexcept;
+    [[nodiscard]] CharacterMode characterModeForMap(int mapIndex = -1) const noexcept;
+    [[nodiscard]] bool isBitmapModeForBank(int bankIndex) const noexcept;
+    [[nodiscard]] bool isBitmapModeForMap(int mapIndex = -1) const noexcept;
+    [[nodiscard]] bool anyBankIsBitmapMode() const noexcept;
+    [[nodiscard]] bool anyBankIsExtendedColorMode() const noexcept;
+    [[nodiscard]] ForegroundColorMode foregroundColorModeForBank(int bankIndex) const noexcept;
+    [[nodiscard]] ForegroundColorMode foregroundColorModeForMap(int mapIndex = -1) const noexcept;
+    [[nodiscard]] TileProperties tilePropertiesForBank(int bankIndex) const noexcept;
+    [[nodiscard]] TileProperties tilePropertiesForMap(int mapIndex = -1) const noexcept;
+    [[nodiscard]] bool isArbitraryTileLayoutForBank(int bankIndex) const noexcept;
+    [[nodiscard]] int activeCharCountForBank(int bankIndex) const noexcept;
+    [[nodiscard]] int maxCharsForBank(int bankIndex) const noexcept;
+    [[nodiscard]] int maxAllowedTilesForBank(int bankIndex) const noexcept;
+    [[nodiscard]] int maxTileWidthAcrossBanks() const noexcept;
+    [[nodiscard]] int effectiveCharIndexForBank(int bankIndex, int charIndex) const noexcept;
     [[nodiscard]] const CharsetBuffer& getCharsetBufferForBank(int bankIndex) const noexcept;
     [[nodiscard]] const TileColorsBuffer& getTileColorsForBank(int bankIndex) const noexcept;
+    [[nodiscard]] const TileScreenColorsBuffer& getTileScreenColorsForBank(int bankIndex) const noexcept;
     [[nodiscard]] const CharColorsBuffer& getCharColorsForBank(int bankIndex) const noexcept;
+    [[nodiscard]] const CharScreenColorsBuffer& getCharScreenColorsForBank(int bankIndex) const noexcept;
     [[nodiscard]] const std::vector<uint8_t>& getCharMaterialsForBank(int bankIndex) const noexcept;
     [[nodiscard]] const std::vector<uint8_t>& getTileTagsForBank(int bankIndex) const noexcept;
     [[nodiscard]] const std::vector<QString>& getTileNamesForBank(int bankIndex) const noexcept;
@@ -1181,12 +1217,13 @@ public:
     // Returns the largest `maxTilesForBank(b)` across all project charset banks.
     [[nodiscard]] int maxTilesAcrossBanks() const noexcept;
     // Returns the valid tile count for the charset bank assigned to `cellCoord`
-    // on `mapIndex` (`-1` for the active map), fast-pathing to `maxTiles()` when
-    // only one bank exists or the project uses a Formulaic tile layout.
+    // on `mapIndex` (`-1` for the active map).
     [[nodiscard]] int maxTilesForCell(const QPoint& cellCoord, int mapIndex = -1) const noexcept;
     [[nodiscard]] int getTileCharIndexForBank(int bankIndex, int tileIndex, int x, int y) const noexcept;
     [[nodiscard]] int getColorForTileInBank(int bankIndex, int tileIndex) const noexcept;
     [[nodiscard]] int getColorForCharInBank(int bankIndex, int charIndex) const noexcept;
+    [[nodiscard]] uint8_t getScreenColorForTileInBank(int bankIndex, int tileIndex) const noexcept;
+    [[nodiscard]] uint8_t getScreenColorForCharInBank(int bankIndex, int charIndex) const noexcept;
     [[nodiscard]] uint8_t getCharMaterialInBank(int bankIndex, int charIndex) const noexcept;
     [[nodiscard]] uint8_t getTileTagInBank(int bankIndex, int tileIndex) const noexcept;
     [[nodiscard]] QString getTileNameInBank(int bankIndex, int tileIndex) const;
@@ -1199,14 +1236,18 @@ public:
 
     // Pushes an undoable command creating a new Charset/Tileset bank (blank,
     // duplicated from `duplicateFromBank`, or seeded from `importedCharset`),
-    // optionally assigning it to `assignToMap` / `assignToRoom` atomically.
-    // Returns the new bank index, or -1 if banks are unsupported or at capacity.
+    // optionally assigning it to `assignToMap` / `assignToRoom` atomically and
+    // optionally overriding its initial `mode`, `fgMode`, and `tileProps`.
+    // Returns the new bank index, or -1 if at capacity.
     int addCharsetBank(
         const QString& name = QString(),
         int duplicateFromBank = -1,
         const CharsetBuffer* importedCharset = nullptr,
         int assignToMap = -1,
-        int assignToRoom = -1);
+        int assignToRoom = -1,
+        std::optional<CharacterMode> mode = std::nullopt,
+        std::optional<ForegroundColorMode> fgMode = std::nullopt,
+        std::optional<TileProperties> tileProps = std::nullopt);
     // Pushes an undoable command deleting `bankIndex` (no-op if `bankCount() <= 1`),
     // remapping all referencing maps, rooms, terrains, and animations to Bank 0.
     void deleteCharsetBank(int bankIndex);
@@ -1322,14 +1363,16 @@ public:
     // to default "Map N").
     void mapRename(int mapIndex, const QString& name);
     // Pushes an undoable AddMapCommand appending an imported map of `mapSize`
-    // (clamping tiles to maxTiles() - 1 and trimming `mapName` to
-    // kMaxMapNameLength) with optional color planes, then selecting it.
+    // (clamping tiles to the target bank's maxTiles - 1 and trimming `mapName`
+    // to kMaxMapNameLength) with optional color planes and optional bank binding
+    // (`bankIndex < 0` binds to `_activeBankIndex`), then selecting it.
     void addImportedMap(
         const QSize& mapSize,
         MapBuffer mapCells,
         ColorMapBuffer colorCells = { },
         ScreenColorMapBuffer screenColorCells = { },
-        const QString& mapName = QString());
+        const QString& mapName = QString(),
+        int bankIndex = -1);
 
     // Computes a 4-connected flood-fill region via iterative breadth-first
     // search (BFS).
@@ -1588,11 +1631,13 @@ public:
     // Directly sets _terrainSets without undo or signals (for importers and
     // tests).
     void setTerrainSetsDirect(const std::vector<vchar64::TerrainSet>& sets);
-    // Returns all project per-cell Screen RAM color planes (empty in Text/ECM
-    // modes; matches _maps.size() in Bitmap modes).
+    // Returns all project per-cell Screen RAM color planes parallel to _maps
+    // (empty buffer for non-Bitmap maps; W * H bytes for Bitmap maps).
     [[nodiscard]] const std::vector<ScreenColorMapBuffer>& screenColorMaps() const noexcept { return _screenColorMaps; }
+    // Returns true when at least one map has a non-empty Screen RAM color plane.
+    [[nodiscard]] bool hasAnyScreenColorMap() const noexcept;
     // Returns a pointer to the Screen RAM color plane at `mapIndex`, or nullptr
-    // when _screenColorMaps is empty.
+    // when `mapIndex` is out of range or that map's plane is empty.
     [[nodiscard]] const ScreenColorMapBuffer* screenColorMapAt(int mapIndex) const noexcept;
 
     void resetCharsetBuffer() noexcept;
@@ -2004,6 +2049,24 @@ protected:
     // Returns a const reference to the active color-map buffer, clamped within
     // _colorMaps.
     [[nodiscard]] const ColorMapBuffer& _currentColorMap() const noexcept;
+    // Returns a mutable pointer to `_screenColorMaps[mapIndex]`, or nullptr when
+    // `mapIndex` is out of range or that map's Screen RAM plane is empty.
+    [[nodiscard]] ScreenColorMapBuffer* _mutableScreenColorMap(int mapIndex) noexcept;
+    // Synchronizes `_screenColorMaps[mapIndex]` with `isBitmapModeForMap(mapIndex)`:
+    // allocates `W * H` bytes filled with `fillScreenColor` for Bitmap maps (when
+    // currently mismatched/empty) or clears to empty for non-Bitmap maps.
+    void _ensureMapScreenColorPlane(int mapIndex, uint8_t fillScreenColor = kDefaultScreenColor);
+    // Clamps map cells inside Room Grid `roomIndex` on `mapIndex` to
+    // `maxTilesForBank(bankIndex) - 1`. Sets `*outMapCellsClamped` when modified.
+    void _clampMapCellsForRoom(
+        int mapIndex,
+        int roomIndex,
+        int bankIndex,
+        bool* outMapCellsClamped = nullptr);
+    // Erases any Room Grid bank overrides on `affectedMap` (all maps when < 0)
+    // that fail `isRoomBankCompatible()` and clamps reverted room cells to the
+    // map's default bank limit. Returns true if at least one override was pruned.
+    bool _pruneIncompatibleRoomBankOverrides(int affectedMap = -1, bool* outMapCellsClamped = nullptr);
 
     void _setCharIndex(int charIndex);
     void _setTileIndex(int tileIndex);
@@ -2082,9 +2145,9 @@ protected:
         const std::vector<QString>* restoreTileNames = nullptr,
         const std::vector<vchar64::TerrainSet>* restoreTerrainSets = nullptr,
         const vchar64::AnimationSet* restoreAnimationSet = nullptr,
-        const std::vector<CharsetBank>* restoreBanks = nullptr);
-    // Atomically restores full document state after undoing a Bitmap/Text mode
-    // switch.
+        const std::vector<RoomBankMap>* restoreRoomBankOverrides = nullptr);
+    // Atomically restores active-bank state and affected map/screen-color/room
+    // buffers after undoing a character-mode switch.
     void _restoreCharacterModeSnapshot(
         CharacterMode mode,
         const CharsetBuffer& charsetBuf,
@@ -2103,7 +2166,8 @@ protected:
         const std::vector<uint8_t>* tileTags = nullptr,
         const std::vector<QString>* tileNames = nullptr,
         const std::vector<vchar64::TerrainSet>* terrainSets = nullptr,
-        const vchar64::AnimationSet* animationSet = nullptr);
+        const vchar64::AnimationSet* animationSet = nullptr,
+        const std::vector<RoomBankMap>* restoreRoomBankOverrides = nullptr);
     // Atomically applies an AssetOptimizationSnapshot and emits model/view
     // refresh signals.
     //
@@ -2168,14 +2232,41 @@ protected:
     // change notifications.
     void _reconcileActiveRoomAndNotifyMapSize(bool emitMapContent);
     // Clamps `_tileIndex`/`_charIndex`, increments `_tileTableRevision`, and
-    // emits the standard active-bank refresh signal burst.
-    void _clampSelectionAndEmitBankSwitchSignals(bool emitBankMetadata = false);
+    // emits the active-bank refresh signal burst (emitting
+    // `characterModeChanged()` strictly when `previousMode` differs from
+    // `_characterMode`).
+    void _clampSelectionAndEmitBankSwitchSignals(
+        bool emitBankMetadata = false,
+        std::optional<CharacterMode> previousMode = std::nullopt,
+        std::optional<ForegroundColorMode> previousFgMode = std::nullopt);
     void _insertCharsetBank(int insertIndex, const CharsetBank& bank, int selectBankIndex = -1);
     void _removeCharsetBank(int bankIndex, int nextActiveBankIndex = -1);
     void _renameCharsetBank(int bankIndex, const QString& name);
     void _moveCharsetBank(int fromIndex, int toIndex);
+    // Assigns `bankIndex` as `mapIndex`'s default bank, syncs sparse Screen RAM
+    // planes, prunes incompatible room overrides before clamping map cells, and
+    // syncs the active bank when editing `mapIndex`.
     void _setMapBankIndex(int mapIndex, int bankIndex);
+    // Atomically restores `mapIndex`'s default bank index together with optional
+    // pre-change map cells, sparse Screen RAM plane, and room bank overrides.
+    void _restoreMapBankState(
+        int mapIndex,
+        int bankIndex,
+        const MapBuffer* restoreMap = nullptr,
+        const ScreenColorMapBuffer* restoreScreenColorMap = nullptr,
+        const RoomBankMap* restoreRoomBankOverrides = nullptr);
+    // Sets or clears `roomIndex`'s bank override on `mapIndex` after checking
+    // `isRoomBankCompatible()`, then clamps room cells to the effective bank.
     void _setRoomBankOverride(int mapIndex, int roomIndex, int bankIndex);
+    // Atomically restores `roomIndex`'s bank override on `mapIndex` together
+    // with an optional pre-change map buffer snapshot for lossless undo.
+    void _restoreRoomBankOverride(
+        int mapIndex,
+        int roomIndex,
+        int bankIndex,
+        const MapBuffer* restoreMap = nullptr);
+    // Atomically restores all banks, assignments, optional bank-scoped metadata,
+    // map buffers, and sparse Screen RAM planes (used by bank deletion undo).
     void _restoreAllBanksState(
         const std::vector<CharsetBank>& banks,
         int activeBankIndex,
@@ -2184,7 +2275,8 @@ protected:
         const std::vector<vchar64::TerrainSet>* restoreTerrainSets = nullptr,
         const vchar64::AnimationSet* restoreAnimationSet = nullptr,
         const vchar64::FontKerningTable* restoreKerning = nullptr,
-        const std::vector<MapBuffer>* restoreMaps = nullptr);
+        const std::vector<MapBuffer>* restoreMaps = nullptr,
+        const std::vector<ScreenColorMapBuffer>* restoreScreenColorMaps = nullptr);
     void _setEntityTypes(const std::vector<vchar64::EntityType>& types);
     void _setMapEntityLayer(int mapIndex, const vchar64::MapEntityLayer& layer);
     void _setAnimationSet(const vchar64::AnimationSet& animSet);
@@ -2211,23 +2303,25 @@ protected:
 
     void _applyTilePoints(int tileIndex, const QList<QPoint>& points, int pen);
     [[nodiscard]] int _resolveLeadCharForTile(int tileIndex) const noexcept;
-    void _setCharacterMode(CharacterMode mode);
-    void _setForegroundColorMode(ForegroundColorMode mode);
+    // Switches the active bank's VIC-II display mode, reconciling sparse Screen
+    // RAM planes and pruning incompatible room bank overrides before clamping
+    // affected map cells (or restoring exact snapshots on undo).
+    void _setCharacterMode(
+        CharacterMode mode,
+        const std::vector<RoomBankMap>* restoreRoomBankOverrides = nullptr,
+        const std::vector<MapBuffer>* restoreMaps = nullptr);
+    // Switches the active bank's foreground color mode, pruning incompatible
+    // room bank overrides (or restoring exact snapshots on undo).
+    void _setForegroundColorMode(
+        ForegroundColorMode mode,
+        const std::vector<RoomBankMap>* restoreRoomBankOverrides = nullptr,
+        const std::vector<MapBuffer>* restoreMaps = nullptr);
     void _setColorForPen(int pen, int color, int tileIdx);
     void _setColorForPenForChar(int pen, int color, int charIndex);
     void _setCharMaterial(int charIndex, uint8_t material);
     void _setTileTag(int tileIndex, uint8_t tag);
     void _setTileName(int tileIndex, const QString& name);
-    void _precomputeInactiveBankTileTables(
-        const TileProperties& properties,
-        bool wasArbitrary,
-        std::vector<std::vector<uint16_t>>& outTables,
-        std::vector<int>& outCounts);
-    void _applyInactiveBankTileTables(
-        std::vector<std::vector<uint16_t>>& tables,
-        const std::vector<int>& counts);
     void _clampBankScopedTileMetadata(
-        bool geometryOrLayoutChanged,
         bool* outTerrainSetsChanged = nullptr,
         bool* outAnimationsChanged = nullptr);
     void _setTileProperties(const TileProperties& properties);
@@ -2345,8 +2439,9 @@ protected:
     std::vector<MapBuffer> _maps;
     // Parallel 4-bit C64 $D800 color planes (_colorMaps.size() == _maps.size()).
     std::vector<ColorMapBuffer> _colorMaps;
-    // Parallel Screen RAM color planes (empty in Text/ECM; matches _maps in
-    // Bitmap).
+    // Parallel sparse per-map Screen RAM color planes
+    // (`_screenColorMaps.size() == _maps.size()`; empty for non-Bitmap maps and
+    // `width * height` bytes for Bitmap maps).
     std::vector<ScreenColorMapBuffer> _screenColorMaps;
     // Parallel custom map names (empty string means default "Map N").
     std::vector<QString> _mapNames;
@@ -2364,9 +2459,11 @@ protected:
     std::vector<RoomBankMap> _roomBankOverrides { RoomBankMap { } };
     // Empty fallback returned by `roomBankOverridesForMap()` when out of range.
     const RoomBankMap _emptyRoomBankOverrides { };
-    // Shared Charset/Tileset banks (`1..kMaxCharsetBanks`). Live buffers for
-    // `_activeBankIndex` reside in `_charset`/`_tileTable`/etc. (swapped O(1)
-    // on bank switch), while inactive banks reside in `_banks[i]` (`i != _activeBankIndex`).
+    // Shared Charset/Tileset banks (`1..kMaxCharsetBanks`). Live per-bank
+    // metadata (`_characterMode`, `_foregroundColorMode`, `_tileProperties`)
+    // and buffers (`_charset`, `_tileTable`, colors, materials, tags, names)
+    // for `_activeBankIndex` reside on `State` and are swapped in O(1) on bank
+    // switch, while inactive banks reside in `_banks[i]` (`i != _activeBankIndex`).
     std::vector<CharsetBank> _banks { CharsetBank { } };
     // Zero-based index of the active editing bank in `_banks`.
     int _activeBankIndex = 0;
@@ -2385,12 +2482,16 @@ protected:
     int _mapIndex = 0;
     QSize _mapSize { 40, 25 };
 
+    // Active bank's live VIC-II display mode and foreground color mode (swapped
+    // in O(1) with `_banks[_activeBankIndex]` on bank switch).
     CharacterMode _characterMode = CHARACTER_MODE_HIRES;
     ForegroundColorMode _foregroundColorMode = FOREGROUND_COLOR_GLOBAL;
 
     int _selectedPen = PEN_FOREGROUND;
     std::array<uint8_t, PEN_MAX> _penColors { 1U, 5U, 7U, 11U, 6U };
 
+    // Active bank's live tile geometry, interleave, layout mode, and arbitrary
+    // tile count (swapped in O(1) with `_banks[_activeBankIndex]` on bank switch).
     TileProperties _tileProperties { QSize(1, 1), 1 };
 
     int _charIndex = 0;

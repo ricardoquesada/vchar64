@@ -45,7 +45,7 @@ constexpr uint64_t kFnv1aPrime64 = 1099511628211ULL;
 bool TileAtlasCache::canCacheAtlas(const State& state, bool for_color_layer, int bank_index) noexcept
 {
     const int resolved_bank = (bank_index >= 0) ? bank_index : state.activeBankIndex();
-    const State::TileProperties tile_properties = state.getTileProperties();
+    const State::TileProperties tile_properties = state.tilePropertiesForBank(resolved_bank);
     const int tile_width = std::clamp(tile_properties.size.width(), 1, State::MAX_TILE_WIDTH);
     const int tile_height = std::clamp(tile_properties.size.height(), 1, State::MAX_TILE_HEIGHT);
     const int max_tiles = std::clamp(state.maxTilesForBank(resolved_bank), 1, kMaxTiles);
@@ -87,18 +87,19 @@ void TileAtlasCache::markTilesDirtyForChars(int first_char, int char_count, cons
         return;
     }
 
-    const State::TileProperties tile_properties = state.getTileProperties();
-    const int active_tile_count = std::clamp(state.maxTilesForBank(_cachedContext.bankIndex), 1, kMaxTiles);
-    const int active_char_count = std::clamp(state.activeCharCount(), 1, State::kMaxBitmapChars);
+    const int cached_bank = _cachedContext.bankIndex;
+    const State::TileProperties tile_properties = state.tilePropertiesForBank(cached_bank);
+    const int active_tile_count = std::clamp(state.maxTilesForBank(cached_bank), 1, kMaxTiles);
+    const int active_char_count = std::clamp(state.activeCharCountForBank(cached_bank), 1, State::kMaxBitmapChars);
     if (_cachedTileTableRevision != state.tileTableRevision()
-        || _cachedContext.characterMode != state.characterMode()
+        || _cachedContext.characterMode != state.characterModeForBank(cached_bank)
         || _cachedContext.layoutMode != tile_properties.layoutMode
         || _cachedContext.tileCount != active_tile_count
         || _cachedContext.activeCharCount != active_char_count
         || _cachedContext.tileSize != tile_properties.size
         || _cachedContext.interleaved != std::clamp(tile_properties.interleaved, 1, State::kMaxBitmapChars)
         || _charToTiles.empty()) {
-        rebuildReverseIndex(state, _cachedContext.bankIndex);
+        rebuildReverseIndex(state, cached_bank);
     }
 
     std::bitset<State::kMaxBitmapChars> visited_chars { };
@@ -107,7 +108,7 @@ void TileAtlasCache::markTilesDirtyForChars(int first_char, int char_count, cons
         if (raw_char < 0 || raw_char >= active_char_count) {
             continue;
         }
-        const int effective_char = state.effectiveCharIndex(raw_char);
+        const int effective_char = state.effectiveCharIndexForBank(cached_bank, raw_char);
         if (effective_char < 0 || effective_char >= active_char_count) {
             continue;
         }
@@ -241,8 +242,8 @@ void TileAtlasCache::sync(const State& state, int room_index, int bank_index)
     // referenced physical glyph in ECM, Arbitrary layout, or overlapping Formulaic interleave
     // modes (`interleaved < max_tiles`). `markTilesDirtyForChars()` already resolves exact
     // tiles via `_charToTiles` and leaves `_tilesToExpandChars` clear.
-    const bool has_shared_chars = state.isExtendedColorMode()
-        || state.isArbitraryTileLayout()
+    const bool has_shared_chars = (current.characterMode == State::CHARACTER_MODE_EXTENDED_COLOR)
+        || state.isArbitraryTileLayoutForBank(resolved_bank)
         || ((current.layoutMode == State::TILE_LAYOUT_FORMULA)
             && (tile_width * tile_height > 1)
             && (current.interleaved > 1)
@@ -262,7 +263,7 @@ void TileAtlasCache::sync(const State& state, int room_index, int bank_index)
                 for (int sub_x = 0; sub_x < tile_width; ++sub_x) {
                     const int raw_char = state.getTileCharIndexForBank(resolved_bank, tile_index, sub_x, sub_y);
                     if (raw_char >= 0 && raw_char < active_chars) {
-                        const int effective_char = state.effectiveCharIndex(raw_char);
+                        const int effective_char = state.effectiveCharIndexForBank(resolved_bank, raw_char);
                         if (effective_char >= 0 && effective_char < active_chars) {
                             dirty_effective_chars.set(static_cast<size_t>(effective_char));
                         }
@@ -288,7 +289,7 @@ void TileAtlasCache::sync(const State& state, int room_index, int bank_index)
     // to initialized per-color layers BEFORE global_foreground_changed sets all _dirtyTiles bits.
     // Bitmap modes, non-PER_CHAR modes, and over-budget sheets never retain _colorLayers
     // because callers use the base atlas or direct single-tile scratch buffers.
-    if (state.isBitmapMode()
+    if (state.isBitmapModeForBank(resolved_bank)
         || current.fgMode != State::FOREGROUND_COLOR_PER_CHAR
         || !canCacheAtlas(state, true, resolved_bank)) {
         clearColorLayers();
@@ -366,7 +367,7 @@ const QImage& TileAtlasCache::atlasImageForColor(
         || hasContextChanged(state, effective_room, effective_bank)) {
         sync(state, effective_room, sync_bank_arg);
     }
-    if (state.isBitmapMode()) {
+    if (state.isBitmapModeForBank(_cachedContext.bankIndex)) {
         return _atlas;
     }
 
@@ -389,7 +390,7 @@ const QImage& TileAtlasCache::atlasImageForColor(
     }
 
     if (layer.dirty_tiles.any()) {
-        const State::TileProperties tile_properties = state.getTileProperties();
+        const State::TileProperties tile_properties = state.tilePropertiesForBank(_cachedContext.bankIndex);
         const int tile_width = std::clamp(tile_properties.size.width(), 1, State::MAX_TILE_WIDTH);
         const int tile_height = std::clamp(tile_properties.size.height(), 1, State::MAX_TILE_HEIGHT);
 
@@ -445,11 +446,11 @@ TileAtlasCache::AtlasContext TileAtlasCache::captureAtlasContext(
     int bank_index) noexcept
 {
     const int resolved_bank = (bank_index >= 0) ? bank_index : state.activeBankIndex();
-    const State::TileProperties tile_properties = state.getTileProperties();
+    const State::TileProperties tile_properties = state.tilePropertiesForBank(resolved_bank);
     const int tile_width = std::clamp(tile_properties.size.width(), 1, State::MAX_TILE_WIDTH);
     const int tile_height = std::clamp(tile_properties.size.height(), 1, State::MAX_TILE_HEIGHT);
     const int active_tile_count = std::clamp(state.maxTilesForBank(resolved_bank), 1, kMaxTiles);
-    const int active_char_count = std::clamp(state.activeCharCount(), 1, State::kMaxBitmapChars);
+    const int active_char_count = std::clamp(state.activeCharCountForBank(resolved_bank), 1, State::kMaxBitmapChars);
     const auto resolve_pen = [&](int pen) noexcept -> int {
         return (room_index >= 0)
             ? static_cast<int>(state.effectivePenColorForRoom(pen, room_index))
@@ -465,8 +466,8 @@ TileAtlasCache::AtlasContext TileAtlasCache::captureAtlasContext(
         tile_properties.layoutMode,
         active_tile_count,
         active_char_count,
-        state.characterMode(),
-        state.getForegroundColorMode(),
+        state.characterModeForBank(resolved_bank),
+        state.foregroundColorModeForBank(resolved_bank),
         resolve_pen(State::PEN_BACKGROUND),
         resolve_pen(State::PEN_MULTICOLOR1),
         resolve_pen(State::PEN_MULTICOLOR2),
@@ -514,13 +515,13 @@ bool TileAtlasCache::hasContextChanged(const State& state, int room_index, int b
 void TileAtlasCache::rebuildReverseIndex(const State& state, int bank_index)
 {
     const int resolved_bank = (bank_index >= 0) ? bank_index : state.activeBankIndex();
-    const int active_chars = std::clamp(state.activeCharCount(), 1, State::kMaxBitmapChars);
+    const int active_chars = std::clamp(state.activeCharCountForBank(resolved_bank), 1, State::kMaxBitmapChars);
     _charToTiles.resize(static_cast<size_t>(active_chars));
     for (std::vector<uint16_t>& bucket : _charToTiles) {
         bucket.clear();
     }
 
-    const State::TileProperties tile_properties = state.getTileProperties();
+    const State::TileProperties tile_properties = state.tilePropertiesForBank(resolved_bank);
     const int tile_width = std::clamp(tile_properties.size.width(), 1, State::MAX_TILE_WIDTH);
     const int tile_height = std::clamp(tile_properties.size.height(), 1, State::MAX_TILE_HEIGHT);
     const int max_tiles = std::clamp(state.maxTilesForBank(resolved_bank), 1, kMaxTiles);
@@ -542,7 +543,7 @@ void TileAtlasCache::rebuildReverseIndex(const State& state, int bank_index)
                 if (raw_char < 0 || raw_char >= active_chars) {
                     continue;
                 }
-                const int effective_char = state.effectiveCharIndex(raw_char);
+                const int effective_char = state.effectiveCharIndexForBank(resolved_bank, raw_char);
                 if (effective_char < 0 || effective_char >= active_chars) {
                     continue;
                 }

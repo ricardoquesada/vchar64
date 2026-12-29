@@ -394,7 +394,7 @@ void TestFontImporter::testOneBppHiResAndBitmapHiResQuantizationAndDedup()
         QCOMPARE(hires_state.getGlobalColorForPen(State::PEN_BACKGROUND), 6);
         QCOMPARE(hires_state.getGlobalColorForPen(State::PEN_FOREGROUND), 1);
         QCOMPARE(hires_state.charset().size(), static_cast<size_t>(2048U));
-        QVERIFY(hires_state.screenColorMaps().empty());
+        QVERIFY(!hires_state.hasAnyScreenColorMap());
         QVERIFY(hires_state.getLoadedFilename().isEmpty());
         QVERIFY(hires_state.getSavedFilename().isEmpty());
 
@@ -555,7 +555,7 @@ void TestFontImporter::testTwoBppMulticolorAndBitmapMulticolorRampAndThresholdEd
             QCOMPARE(multicolor_state.getGlobalColorForPen(State::PEN_MULTICOLOR2), 12);
             QCOMPARE(multicolor_state.getGlobalColorForPen(State::PEN_FOREGROUND), expected_foreground);
             QVERIFY(multicolor_state.shouldBeDisplayedInMulticolor2(0));
-            QVERIFY(multicolor_state.screenColorMaps().empty());
+            QVERIFY(!multicolor_state.hasAnyScreenColorMap());
         }
 
         // Bitmap Multicolor with fg = 2 -> preserves full 4-bit color (2) without | 0x08U.

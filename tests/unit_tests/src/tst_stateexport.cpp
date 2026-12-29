@@ -137,6 +137,7 @@ private slots:
     void testWave1RoomBanksCommentSanitization();
     void testWave2MultiBankCharMaterialsAndTileTagsExport();
     void testWave3RoomTableAtomicityLfAndMultiDotBankPaths();
+    void testPerBankHeterogeneousExportsRawAsmCAndBankModes();
 };
 
 void TestStateExport::initTestCase()
@@ -3210,6 +3211,239 @@ void TestStateExport::testWave3RoomTableAtomicityLfAndMultiDotBankPaths()
     QVERIFY(QString::fromUtf8(map01_c).contains(QStringLiteral("map01_room_banks")));
     VerifyC17SyntaxWithHostCompiler(FindC17Compiler(), temp_dir.filePath(QStringLiteral("level.v1.2-map01.c")));
     VerifyC17SyntaxWithHostCompiler(FindC17Compiler(), temp_dir.filePath(QStringLiteral("level.v1.2-map_banks.c")));
+}
+
+void TestStateExport::testPerBankHeterogeneousExportsRawAsmCAndBankModes()
+{
+    QTemporaryDir temp_dir;
+    QVERIFY(temp_dir.isValid());
+
+    // Build a 3-bank heterogeneous fixture:
+    // - Bank 0: Bitmap MC, PER_CHAR, 1x1 Formulaic, 600 chars + char materials
+    // - Bank 1: Text MC, PER_CHAR_DEF, 2x2 Arbitrary, 120 tiles, 256 chars + char materials
+    // - Bank 2: Bitmap Hi-Res, PER_TILE, 1x1 Formulaic, 300 chars + tileScreenColors + char materials
+    // Maps:
+    // - Map 0: 40x25 -> Bank 0 (Bitmap PER_CHAR)
+    // - Map 1: 16x10 -> Bank 1 (Text PER_CHAR_DEF)
+    // - Map 2: 10x8  -> Bank 2 (Bitmap PER_TILE)
+    State state;
+    {
+        State::CharsetBuffer bitmap0_chars = State::makeDefaultCharsetBuffer(600);
+        bitmap0_chars[599U * 8U] = 0xAAU;
+        State::TileColorsBuffer bitmap0_colors = State::makeDefaultTileColorsBuffer(State::kMaxBitmapTiles);
+        State::TileScreenColorsBuffer bitmap0_screen = State::makeDefaultTileScreenColorsBuffer(State::kMaxBitmapTiles);
+        std::vector<State::MapBuffer> maps { State::MapBuffer(40U * 25U, 0U) };
+        std::vector<State::ColorMapBuffer> color_maps { State::ColorMapBuffer(40U * 25U, 2U) };
+        std::vector<State::ScreenColorMapBuffer> screen_maps { State::ScreenColorMapBuffer(40U * 25U, 0x35U) };
+        screen_maps[0][0U] = 0xE2U;
+        QVERIFY(state.assignImportedBuffers(
+            bitmap0_chars,
+            bitmap0_colors,
+            QSize(40, 25),
+            std::move(maps),
+            std::move(color_maps),
+            State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 },
+            { },
+            State::CHARACTER_MODE_BITMAP_MULTICOLOR,
+            std::move(bitmap0_screen),
+            std::move(screen_maps)));
+    }
+    state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR);
+    state.setCharMaterial(599, 4U);
+
+    const int bank1 = state.addCharsetBank(
+        QStringLiteral("Gameplay"),
+        -1,
+        nullptr,
+        -1,
+        -1,
+        State::CHARACTER_MODE_MULTICOLOR,
+        State::FOREGROUND_COLOR_PER_CHAR_DEF,
+        State::TileProperties { QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 120 });
+    QCOMPARE(bank1, 1);
+    state.setActiveBankIndex(1);
+    state.setCharColorDirect(10, 0x0CU);
+    state.setCharMaterial(10, 2U);
+
+    State::CharsetBuffer bitmap2_chars = State::makeDefaultCharsetBuffer(300);
+    bitmap2_chars[299U * 8U] = 0x55U;
+    const int bank2 = state.addCharsetBank(
+        QStringLiteral("Cutscene"),
+        -1,
+        &bitmap2_chars,
+        -1,
+        -1,
+        State::CHARACTER_MODE_BITMAP_HIRES,
+        State::FOREGROUND_COLOR_PER_TILE,
+        State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 });
+    QCOMPARE(bank2, 2);
+    state.setActiveBankIndex(2);
+    state.setTileScreenColorDirect(299, 0x94U);
+    state.setCharMaterial(299, 1U);
+
+    state.mapAdd();
+    state.setMapIndex(1);
+    state.setActiveMapSize(QSize(16, 10));
+    state.setMapBankIndex(1, 1);
+    state.mapAdd();
+    state.setMapIndex(2);
+    state.setActiveMapSize(QSize(10, 8));
+    state.setMapBankIndex(2, 2);
+
+    // Add kerning table using Bank 1's 2x2 width (14px advance width).
+    vchar64::FontKerningTable kerning;
+    kerning.enabled = true;
+    kerning.glyphs.assign(32U, vchar64::GlyphSpacingMetric { 0, 8U, 0U });
+    kerning.glyphs[5U] = vchar64::GlyphSpacingMetric { 1, 14U, U'W' };
+    state.setFontKerningDirect(kerning);
+
+    // Keep Bank 1 (Text 2x2) active during all exports to catch any active-bank leaks.
+    state.setActiveBankIndex(1);
+    state.setMapIndex(1);
+
+    State::ExportProperties props = state.exportProperties();
+    props.features = static_cast<uint16_t>(
+        State::EXPORT_FEATURE_CHARSET
+        | State::EXPORT_FEATURE_MAP
+        | State::EXPORT_FEATURE_COLORS
+        | State::EXPORT_FEATURE_TILES
+        | State::EXPORT_FEATURE_SCREEN_COLORS
+        | State::EXPORT_FEATURE_CHAR_MATERIALS
+        | State::EXPORT_FEATURE_KERNING);
+    props.bundleSingleFile = false;
+    props.asmDialect = vchar64::AsmDialect::k64tass;
+
+    // 1. Byte-count estimators match per-bank lengths.
+    QCOMPARE(state.exportCharsetByteCountForBank(0, props), size_t { 600U * 8U });
+    QCOMPARE(state.exportCharsetByteCountForBank(1, props), size_t { 256U * 8U });
+    QCOMPARE(state.exportCharsetByteCountForBank(2, props), size_t { 300U * 8U });
+    QCOMPARE(state.exportTilesByteCountForBank(0), size_t { 600U * 2U });
+    QCOMPARE(state.exportTilesByteCountForBank(1), size_t { 120U * 4U });
+    QCOMPARE(state.exportTilesByteCountForBank(2), size_t { 300U * 2U });
+    QCOMPARE(state.exportTileColorsByteCountForBank(0), size_t { 600U });
+    QCOMPARE(state.exportTileColorsByteCountForBank(1), size_t { 120U });
+    QCOMPARE(state.exportTileColorsByteCountForBank(2), size_t { 300U });
+
+    // 2. Unbundled RAW export.
+    const QString raw_base = temp_dir.filePath(QStringLiteral("mixed.bin"));
+    QVERIFY(StateExport::exportProjectAssets(state, raw_base, props, State::EXPORT_FORMAT_RAW).isOk());
+
+    QCOMPARE(ReadWholeFile(temp_dir.filePath(QStringLiteral("mixed-charset_b0.bin"))).size(), 600 * 8);
+    QCOMPARE(ReadWholeFile(temp_dir.filePath(QStringLiteral("mixed-charset_b1.bin"))).size(), 256 * 8);
+    QCOMPARE(ReadWholeFile(temp_dir.filePath(QStringLiteral("mixed-charset_b2.bin"))).size(), 300 * 8);
+
+    QCOMPARE(ReadWholeFile(temp_dir.filePath(QStringLiteral("mixed-tiles_b0.bin"))).size(), 600 * 2);
+    QCOMPARE(ReadWholeFile(temp_dir.filePath(QStringLiteral("mixed-tiles_b1.bin"))).size(), 120 * 4);
+    QCOMPARE(ReadWholeFile(temp_dir.filePath(QStringLiteral("mixed-tiles_b2.bin"))).size(), 300 * 2);
+
+    QCOMPARE(ReadWholeFile(temp_dir.filePath(QStringLiteral("mixed-colors_b0.bin"))).size(), 600);
+    QCOMPARE(ReadWholeFile(temp_dir.filePath(QStringLiteral("mixed-colors_b1.bin"))).size(), 256);
+    QCOMPARE(ReadWholeFile(temp_dir.filePath(QStringLiteral("mixed-colors_b2.bin"))).size(), 300);
+
+    QCOMPARE(ReadWholeFile(temp_dir.filePath(QStringLiteral("mixed-materials_b0.bin"))).size(), 600);
+    QCOMPARE(ReadWholeFile(temp_dir.filePath(QStringLiteral("mixed-materials_b1.bin"))).size(), 256);
+    QCOMPARE(ReadWholeFile(temp_dir.filePath(QStringLiteral("mixed-materials_b2.bin"))).size(), 300);
+
+    // Screen colors: per-map for Bitmap PER_CHAR Map 0, per-bank for Bitmap PER_TILE Bank 2,
+    // and NONE for Text Map 1 or non-PER_CHAR Map 2.
+    const QByteArray map0_screen_raw = ReadWholeFile(temp_dir.filePath(QStringLiteral("mixed-screen-colors01.bin")));
+    QCOMPARE(map0_screen_raw.size(), 40 * 25);
+    QCOMPARE(static_cast<uint8_t>(map0_screen_raw[0]), uint8_t { 0xE2U });
+    const QByteArray bank2_screen_raw = ReadWholeFile(temp_dir.filePath(QStringLiteral("mixed-screen-colors_b2.bin")));
+    QCOMPARE(bank2_screen_raw.size(), 300);
+    QCOMPARE(static_cast<uint8_t>(bank2_screen_raw[299]), uint8_t { 0x94U });
+    QVERIFY(!QFileInfo::exists(temp_dir.filePath(QStringLiteral("mixed-screen-colors02.bin"))));
+    QVERIFY(!QFileInfo::exists(temp_dir.filePath(QStringLiteral("mixed-screen-colors03.bin"))));
+    QVERIFY(!QFileInfo::exists(temp_dir.filePath(QStringLiteral("mixed-screen-colors_b0.bin"))));
+    QVERIFY(!QFileInfo::exists(temp_dir.filePath(QStringLiteral("mixed-screen-colors_b1.bin"))));
+
+    // Kerning raw byte count matches State::exportKerningByteCount() and preserves 2x2 dimensions
+    // regardless of whether Bank 1 (2x2) or Bank 0 (1x1) is active during export.
+    const QByteArray kern_raw = ReadWholeFile(temp_dir.filePath(QStringLiteral("mixed-kerning.bin")));
+    QCOMPARE(static_cast<size_t>(kern_raw.size()), state.exportKerningByteCount());
+    QVERIFY(kern_raw.size() >= 8);
+    QCOMPARE(static_cast<uint8_t>(kern_raw[6]), uint8_t { 2U });
+    QCOMPARE(static_cast<uint8_t>(kern_raw[7]), uint8_t { 2U });
+    {
+        state.setActiveBankIndex(0);
+        QCOMPARE(state.tileProperties().size, QSize(1, 1));
+        QCOMPARE(static_cast<size_t>(kern_raw.size()), state.exportKerningByteCount());
+        State::ExportProperties kern_only = props;
+        kern_only.features = State::EXPORT_FEATURE_KERNING;
+        const QString kern_b0_base = temp_dir.filePath(QStringLiteral("mixed_b0.bin"));
+        QVERIFY(StateExport::exportProjectAssets(state, kern_b0_base, kern_only, State::EXPORT_FORMAT_RAW).isOk());
+        const QByteArray kern_raw_from_b0 = ReadWholeFile(temp_dir.filePath(QStringLiteral("mixed_b0-kerning.bin")));
+        QCOMPARE(kern_raw_from_b0, kern_raw);
+        state.setActiveBankIndex(1);
+    }
+
+    // 3. Unbundled ASM & C exports emit `bank_modes` alongside `map_banks`.
+    const QString asm_base = temp_dir.filePath(QStringLiteral("mixed.asm"));
+    QVERIFY(StateExport::exportProjectAssets(state, asm_base, props, State::EXPORT_FORMAT_ASM).isOk());
+    const QString asm_bank_modes = QString::fromUtf8(
+        ReadWholeFile(temp_dir.filePath(QStringLiteral("mixed-map_bank_modes.asm"))));
+    QVERIFY(asm_bank_modes.contains(QStringLiteral("bank_modes")));
+    QVERIFY(asm_bank_modes.contains(QStringLiteral("$04,$01,$03")));
+    QVERIFY(QFileInfo::exists(temp_dir.filePath(QStringLiteral("mixed-map_banks.asm"))));
+
+    const QString c_base = temp_dir.filePath(QStringLiteral("mixed.c"));
+    QVERIFY(StateExport::exportProjectAssets(state, c_base, props, State::EXPORT_FORMAT_C).isOk());
+    const QString c_bank_modes_path = temp_dir.filePath(QStringLiteral("mixed-map_bank_modes.c"));
+    const QString c_bank_modes = QString::fromUtf8(ReadWholeFile(c_bank_modes_path));
+    QVERIFY(c_bank_modes.contains(QStringLiteral("bank_modes")));
+    QVERIFY(c_bank_modes.contains(QStringLiteral("0x04, 0x01, 0x03")));
+
+    const QString c17_compiler = FindC17Compiler();
+    VerifyC17SyntaxWithHostCompiler(c17_compiler, c_bank_modes_path);
+    VerifyC17SyntaxWithHostCompiler(c17_compiler, temp_dir.filePath(QStringLiteral("mixed-map_banks.c")));
+    VerifyC17SyntaxWithHostCompiler(c17_compiler, temp_dir.filePath(QStringLiteral("mixed-screen-colors01.c")));
+    VerifyC17SyntaxWithHostCompiler(c17_compiler, temp_dir.filePath(QStringLiteral("mixed-screen-colors_b2.c")));
+
+    // 4. Single-file bundled C & ASM exports contain `bank_modes` and compile cleanly under strict C17.
+    State::ExportProperties bundled_props = props;
+    bundled_props.bundleSingleFile = true;
+    const QString bundled_c = temp_dir.filePath(QStringLiteral("mixed_bundle.c"));
+    QVERIFY(StateExport::exportProjectAssets(state, bundled_c, bundled_props, State::EXPORT_FORMAT_C).isOk());
+    const QString bundled_c_text = QString::fromUtf8(ReadWholeFile(bundled_c));
+    QVERIFY(bundled_c_text.contains(QStringLiteral("bank_modes")));
+    QVERIFY(bundled_c_text.contains(QStringLiteral("screen_colors01")));
+    QVERIFY(bundled_c_text.contains(QStringLiteral("screen_colors_b2")));
+    VerifyC17SyntaxWithHostCompiler(c17_compiler, bundled_c);
+
+    // 5. Homogeneous multi-bank project MUST omit `bank_modes`.
+    {
+        State homogeneous;
+        homogeneous.setCharacterMode(State::CHARACTER_MODE_MULTICOLOR);
+        homogeneous.addCharsetBank(
+            QStringLiteral("Bank1"),
+            -1,
+            nullptr,
+            -1,
+            -1,
+            State::CHARACTER_MODE_MULTICOLOR,
+            State::FOREGROUND_COLOR_GLOBAL,
+            State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 });
+        State::ExportProperties homo_props = homogeneous.exportProperties();
+        homo_props.features = State::EXPORT_FEATURE_MAP;
+        homo_props.bundleSingleFile = false;
+        const QString homo_asm = temp_dir.filePath(QStringLiteral("homo.asm"));
+        QVERIFY(StateExport::exportProjectAssets(homogeneous, homo_asm, homo_props, State::EXPORT_FORMAT_ASM).isOk());
+        QVERIFY(!QFileInfo::exists(temp_dir.filePath(QStringLiteral("homo-map_bank_modes.asm"))));
+    }
+
+    // 6. Single-bank Bitmap project preserves legacy single-bank screen-color filenames verbatim.
+    {
+        State single_bitmap;
+        single_bitmap.setCharacterMode(State::CHARACTER_MODE_BITMAP_MULTICOLOR);
+        single_bitmap.setForegroundColorMode(State::FOREGROUND_COLOR_PER_CHAR);
+        single_bitmap.setMapSize(QSize(4, 3));
+        State::ExportProperties solo_props = single_bitmap.exportProperties();
+        solo_props.features = State::EXPORT_FEATURE_SCREEN_COLORS;
+        const QString solo_raw = temp_dir.filePath(QStringLiteral("solo.bin"));
+        QVERIFY(StateExport::exportProjectAssets(single_bitmap, solo_raw, solo_props, State::EXPORT_FORMAT_RAW).isOk());
+        QCOMPARE(ReadWholeFile(temp_dir.filePath(QStringLiteral("solo-screen-colors.bin"))).size(), 12);
+        QVERIFY(!QFileInfo::exists(temp_dir.filePath(QStringLiteral("solo-screen-colors_b0.bin"))));
+    }
 }
 
 QTEST_GUILESS_MAIN(TestStateExport)

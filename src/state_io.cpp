@@ -385,13 +385,38 @@ vchar64::Result<void> State::export_()
 
 size_t State::exportTilesByteCount() const noexcept
 {
-    const size_t element_size = (activeCharCount() > 256) ? 2U : 1U;
-    if (isArbitraryTileLayout()) {
-        return _tileTable.size() * element_size;
+    return exportTilesByteCountForBank(_activeBankIndex);
+}
+
+size_t State::exportCharsetByteCountForBank(int bank_index, const ExportProperties& properties) const noexcept
+{
+    const CharacterMode mode = characterModeForBank(bank_index);
+    if (mode != CHARACTER_MODE_EXTENDED_COLOR
+        || (properties.features & EXPORT_FEATURE_ECM_FULL_CHARSET) != 0U) {
+        return getCharsetBufferForBank(bank_index).size();
     }
-    const size_t tile_width = static_cast<size_t>(std::max(1, _tileProperties.size.width()));
-    const size_t tile_height = static_cast<size_t>(std::max(1, _tileProperties.size.height()));
-    const size_t num_tiles = static_cast<size_t>(std::max(1, maxTiles()));
+    return static_cast<size_t>(ECM_CHAR_BUFFER_SIZE);
+}
+
+size_t State::exportTileColorsByteCountForBank(int bank_index) const noexcept
+{
+    const int bank_tiles = maxTilesForBank(bank_index);
+    if (isArbitraryTileLayoutForBank(bank_index)) {
+        return static_cast<size_t>(bank_tiles);
+    }
+    return static_cast<size_t>(std::max(kLegacyTileColorsCount, bank_tiles));
+}
+
+size_t State::exportTilesByteCountForBank(int bank_index) const noexcept
+{
+    const size_t element_size = (activeCharCountForBank(bank_index) > 256) ? 2U : 1U;
+    if (isArbitraryTileLayoutForBank(bank_index)) {
+        return getTileTableForBank(bank_index).size() * element_size;
+    }
+    const TileProperties properties = tilePropertiesForBank(bank_index);
+    const size_t tile_width = static_cast<size_t>(std::max(1, properties.size.width()));
+    const size_t tile_height = static_cast<size_t>(std::max(1, properties.size.height()));
+    const size_t num_tiles = static_cast<size_t>(std::max(1, maxTilesForBank(bank_index)));
     return num_tiles * tile_width * tile_height * element_size;
 }
 
@@ -400,8 +425,8 @@ size_t State::exportScreenColorsByteCount() const noexcept
     if (!isBitmapMode()) {
         return 0U;
     }
-    if (_foregroundColorMode == FOREGROUND_COLOR_PER_CHAR && !_screenColorMaps.empty()) {
-        const ScreenColorMapBuffer* active_screen_map = screenColorMapAt(_mapIndex);
+    if (_foregroundColorMode == FOREGROUND_COLOR_PER_CHAR && hasAnyScreenColorMap()) {
+        const ScreenColorMapBuffer* const active_screen_map = screenColorMapAt(_mapIndex);
         return (active_screen_map != nullptr) ? active_screen_map->size() : 0U;
     }
     if (_foregroundColorMode == FOREGROUND_COLOR_PER_CHAR_DEF) {
@@ -418,14 +443,19 @@ size_t State::exportKerningByteCount() const
     vchar64::FontKerningTable normalized = _fontKerning;
     const int glyph_count = static_cast<int>(
         std::min<size_t>(normalized.glyphs.size(), static_cast<size_t>(kMaxBitmapTiles)));
-    normalized.normalize(glyph_count, _tileProperties.size.width() * 8);
+    const int max_tile_width = maxTileWidthAcrossBanks();
+    int max_tile_height = 1;
+    for (int bank_index = 0; bank_index < bankCount(); ++bank_index) {
+        max_tile_height = std::max(max_tile_height, tilePropertiesForBank(bank_index).size.height());
+    }
+    normalized.normalize(glyph_count, max_tile_width * 8);
     if (!normalized.enabled || normalized.glyphs.empty()) {
         return 0U;
     }
     return vchar64::serializeKerningBinary(
         normalized,
-        _tileProperties.size.width(),
-        _tileProperties.size.height())
+        max_tile_width,
+        max_tile_height)
         .size();
 }
 

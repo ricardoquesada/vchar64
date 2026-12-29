@@ -970,9 +970,9 @@ ClipboardPayload ClipboardCodec::fromStateSelection(
 
     // Copy per-cell `$D800` and Screen RAM colors only from `FOREGROUND_COLOR_PER_CHAR` maps
     // so pasting from `GLOBAL` or `PER_TILE` documents leaves destination cell colors intact.
-    const bool include_map_colors = (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR);
+    const bool include_map_colors = (state.foregroundColorModeForMap() == State::FOREGROUND_COLOR_PER_CHAR);
     const State::ColorMapBuffer& color_map_buffer = state.colorMap();
-    const State::ScreenColorMapBuffer* const screen_map_buffer = include_map_colors
+    const State::ScreenColorMapBuffer* const screen_map_buffer = (include_map_colors && state.isBitmapModeForMap())
         ? state.screenColorMapAt(state.getMapIndex())
         : nullptr;
 

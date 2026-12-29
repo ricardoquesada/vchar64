@@ -84,6 +84,16 @@ private:
     QUndoStack* stack_ = nullptr;
 };
 
+// Returns true when `selection` creates a new self-contained bank (optionally
+// paired with a new map tab), which permits heterogeneous VIC-II modes (e.g.,
+// adding a Bitmap picture bank + map tab into a Text project).
+[[nodiscard]] bool IsCrossModeNewBankMerge(const vchar64::ViceMergeSelection& selection) noexcept
+{
+    return selection.importCharset
+        && (selection.charsetMode == vchar64::ViceCharsetMergeMode::kAddNewBank)
+        && (!selection.importMap || selection.mapMode == vchar64::ViceMapMergeMode::kAddNewMapTab);
+}
+
 // Validates all selection constraints, mode compatibility, buffer dimensions,
 // and map/bank capacity limits before opening a QUndoStack macro. Returns ok()
 // when the merge can proceed safely, or an error describing the first violation.
@@ -104,21 +114,23 @@ private:
             QStringLiteral("No assets selected to import from VICE snapshot."));
     }
 
-    if (selection.importCharset && !compatibility.canMergeCharset) {
+    const bool cross_mode_new_bank = IsCrossModeNewBankMerge(selection);
+
+    if (selection.importCharset && !compatibility.canMergeCharset && !cross_mode_new_bank) {
         const QString reason = compatibility.incompatibilityReason.isEmpty()
             ? QStringLiteral("Charset cannot be merged into the current project mode.")
             : compatibility.incompatibilityReason;
         return vchar64::Result<void>::err(vchar64::ErrorCode::UnsupportedFormat, reason);
     }
 
-    if (selection.importTileset && !compatibility.canMergeTileset) {
+    if (selection.importTileset && !compatibility.canMergeTileset && !cross_mode_new_bank) {
         const QString reason = compatibility.incompatibilityReason.isEmpty()
             ? QStringLiteral("Tileset cannot be merged into the current project mode.")
             : compatibility.incompatibilityReason;
         return vchar64::Result<void>::err(vchar64::ErrorCode::UnsupportedFormat, reason);
     }
 
-    if (selection.importMaterials && !compatibility.canMergeMaterials) {
+    if (selection.importMaterials && !compatibility.canMergeMaterials && !cross_mode_new_bank) {
         const QString reason = compatibility.incompatibilityReason.isEmpty()
             ? QStringLiteral("Character materials cannot be merged into the current project mode.")
             : compatibility.incompatibilityReason;
@@ -126,7 +138,8 @@ private:
     }
 
     const bool map_compatible = compatibility.canMergeMap
-        || (selection.importTileset && compatibility.canMergeTileset && compatibility.canMergeMapIfTilesetImported);
+        || (selection.importTileset && compatibility.canMergeTileset && compatibility.canMergeMapIfTilesetImported)
+        || cross_mode_new_bank;
     if (selection.importMap && !map_compatible) {
         const QString reason = compatibility.incompatibilityReason.isEmpty()
             ? QStringLiteral("Map cannot be merged into the current project mode or tile layout.")
@@ -134,31 +147,60 @@ private:
         return vchar64::Result<void>::err(vchar64::ErrorCode::UnsupportedFormat, reason);
     }
 
-    if (selection.importVicColors && !compatibility.canMergeVicColors) {
-        const QString reason = compatibility.incompatibilityReason.isEmpty()
-            ? QStringLiteral("VIC-II colors cannot be merged into the current project mode.")
-            : compatibility.incompatibilityReason;
+    // Cross-mode new-bank merges evaluate VIC-II color eligibility against
+    // `payload.characterMode` (the created bank's mode) rather than Bank 0's
+    // active mode, allowing Text MC imports into Bitmap Hi-Res projects while
+    // rejecting Bitmap Hi-Res VIC registers.
+    const State::CharacterMode effective_mode = cross_mode_new_bank
+        ? payload.characterMode
+        : target.characterMode();
+    if (selection.importVicColors && effective_mode == State::CHARACTER_MODE_BITMAP_HIRES) {
+        const QString reason = (!cross_mode_new_bank && !compatibility.incompatibilityReason.isEmpty())
+            ? compatibility.incompatibilityReason
+            : QStringLiteral("Bitmap Hi-Res mode does not use VIC-II background registers ($D021-$D024).");
         return vchar64::Result<void>::err(vchar64::ErrorCode::UnsupportedFormat, reason);
     }
+    const bool effective_is_bitmap = State::isBitmapMode(effective_mode);
+    const size_t max_charset_bytes = static_cast<size_t>(State::maxChars(effective_mode)) * 8U;
 
-    if (selection.importCharset && payload.charset.size() != target.charset().size()) {
-        return vchar64::Result<void>::err(
-            vchar64::ErrorCode::InvalidDimensions,
-            QStringLiteral("VICE charset buffer size (%1 bytes) does not match target project charset size (%2 bytes).")
-                .arg(payload.charset.size())
-                .arg(target.charset().size()));
+    if (selection.importCharset) {
+        if (cross_mode_new_bank && effective_is_bitmap) {
+            if (payload.charset.empty()
+                || (payload.charset.size() % 8U) != 0U
+                || payload.charset.size() > max_charset_bytes) {
+                return vchar64::Result<void>::err(
+                    vchar64::ErrorCode::InvalidDimensions,
+                    QStringLiteral("VICE Bitmap charset buffer size (%1 bytes) is out of valid bounds (8..%2 bytes).")
+                        .arg(payload.charset.size())
+                        .arg(max_charset_bytes));
+            }
+        } else {
+            const size_t expected_charset_bytes = cross_mode_new_bank
+                ? static_cast<size_t>(State::CHAR_BUFFER_SIZE)
+                : target.charset().size();
+            if (payload.charset.size() != expected_charset_bytes) {
+                return vchar64::Result<void>::err(
+                    vchar64::ErrorCode::InvalidDimensions,
+                    QStringLiteral("VICE charset buffer size (%1 bytes) does not match target project charset size (%2 bytes).")
+                        .arg(payload.charset.size())
+                        .arg(expected_charset_bytes));
+            }
+        }
     }
 
     if (selection.importCharset) {
+        const size_t expected_extra_bytes = cross_mode_new_bank
+            ? payload.charset.size()
+            : target.charset().size();
         for (size_t i = 0U; i < payload.extraCharsetBanks.size(); ++i) {
             const vchar64::ViceExtraCharsetBank& extra = payload.extraCharsetBanks[i];
-            if (extra.charset.size() != target.charset().size()) {
+            if (extra.charset.size() != expected_extra_bytes) {
                 return vchar64::Result<void>::err(
                     vchar64::ErrorCode::InvalidDimensions,
-                    QStringLiteral("Extra VICE charset #%1 buffer size (%2 bytes) does not match target project charset size (%3 bytes).")
+                    QStringLiteral("Extra VICE charset #%1 buffer size (%2 bytes) does not match expected charset size (%3 bytes).")
                         .arg(i + 1U)
                         .arg(extra.charset.size())
-                        .arg(target.charset().size()));
+                        .arg(expected_extra_bytes));
             }
         }
         const vchar64::Result<void> bank_capacity = vchar64::CheckViceMergeBankCapacity(target, payload, selection);
@@ -169,7 +211,7 @@ private:
 
     if (selection.importTileset) {
         const State::TileProperties& tile_properties = payload.tileProperties;
-        if (!State::isValidTileProperties(tile_properties, target.characterMode())) {
+        if (!State::isValidTileProperties(tile_properties, effective_mode)) {
             return vchar64::Result<void>::err(
                 vchar64::ErrorCode::InvalidDimensions,
                 QStringLiteral("VICE tileset properties (%1x%2, layout=%3, interleaved=%4, count=%5) are out of valid bounds.")
@@ -192,7 +234,9 @@ private:
                         .arg(tile_properties.size.width())
                         .arg(tile_properties.size.height()));
             }
-            const int char_limit = target.activeCharCount();
+            const int char_limit = cross_mode_new_bank
+                ? std::max(1, static_cast<int>(payload.charset.size() / 8U))
+                : target.activeCharCount();
             for (const uint16_t entry : payload.tileTable) {
                 if (static_cast<int>(entry) >= char_limit) {
                     return vchar64::Result<void>::err(
@@ -228,6 +272,15 @@ private:
                     .arg(map_width)
                     .arg(map_height));
         }
+        if (!payload.screenColorCells.empty()
+            && payload.screenColorCells.size() != static_cast<size_t>(expected_cell_count)) {
+            return vchar64::Result<void>::err(
+                vchar64::ErrorCode::InvalidDimensions,
+                QStringLiteral("VICE screen-color buffer size (%1) does not match %2x%3 dimensions.")
+                    .arg(payload.screenColorCells.size())
+                    .arg(map_width)
+                    .arg(map_height));
+        }
 
         const vchar64::Result<void> map_capacity = vchar64::CheckViceMergeMapCapacity(
             target,
@@ -248,6 +301,7 @@ void ApplyMapMerge(
     State& target,
     const vchar64::ViceMergePayload& payload,
     const vchar64::ViceMergeSelection& selection,
+    int primary_bank_index,
     vchar64::ImportReport& report)
 {
     const int map_width = payload.mapSize.width();
@@ -256,7 +310,10 @@ void ApplyMapMerge(
         * static_cast<size_t>(map_height);
 
     if (selection.mapMode == vchar64::ViceMapMergeMode::kAddNewMapTab) {
-        const uint16_t max_tile = static_cast<uint16_t>(std::max(0, target.maxTiles() - 1));
+        const int target_bank = (primary_bank_index >= 0 && primary_bank_index < target.bankCount())
+            ? primary_bank_index
+            : target.activeBankIndex();
+        const uint16_t max_tile = static_cast<uint16_t>(std::max(0, target.maxTilesForBank(target_bank) - 1));
         State::MapBuffer clamped_cells(expected_cells, 0U);
         for (size_t cell_index = 0U; cell_index < expected_cells; ++cell_index) {
             clamped_cells[cell_index] = std::min<uint16_t>(payload.mapCells[cell_index], max_tile);
@@ -271,17 +328,27 @@ void ApplyMapMerge(
             }
         }
 
+        State::ScreenColorMapBuffer staged_screen_colors;
+        if (target.isBitmapModeForBank(target_bank) && !payload.screenColorCells.empty()) {
+            staged_screen_colors.assign(expected_cells, State::kDefaultScreenColor);
+            const size_t copy_count = std::min(expected_cells, payload.screenColorCells.size());
+            std::copy_n(payload.screenColorCells.data(), copy_count, staged_screen_colors.data());
+        }
+
         target.addImportedMap(
             payload.mapSize,
             std::move(clamped_cells),
             std::move(staged_colors),
-            State::ScreenColorMapBuffer { },
-            selection.newMapName);
+            std::move(staged_screen_colors),
+            selection.newMapName,
+            target_bank);
     } else {
         if (target.getMapSize() != payload.mapSize) {
             target.setActiveMapSize(payload.mapSize);
         }
 
+        const bool apply_screen_colors = target.isBitmapModeForMap(target.getMapIndex())
+            && !payload.screenColorCells.empty();
         std::vector<State::MapCellEdit> cell_edits;
         cell_edits.reserve(expected_cells);
         for (int row = 0; row < map_height; ++row) {
@@ -297,6 +364,10 @@ void ApplyMapMerge(
                 if (cell_index < payload.colorCells.size()) {
                     edit.applyColor = true;
                     edit.color = static_cast<uint8_t>(payload.colorCells[cell_index] & 0x0FU);
+                }
+                if (apply_screen_colors && cell_index < payload.screenColorCells.size()) {
+                    edit.applyScreenColor = true;
+                    edit.screenColor = payload.screenColorCells[cell_index];
                 }
                 cell_edits.push_back(edit);
             }
@@ -385,9 +456,9 @@ void ApplyMapMerge(
 [[nodiscard]] bool WillVicColorMergeMutate(
     const State& target,
     const vchar64::ViceMergePayload& payload,
-    const vchar64::ViceMergeCompatibility& compatibility)
+    bool vic_colors_bg_only)
 {
-    if (compatibility.vicColorsBgOnly) {
+    if (vic_colors_bg_only) {
         return target.getColorForPen(State::PEN_BACKGROUND)
             != static_cast<int>(payload.vicBgColors[0] & 0x0FU);
     }
@@ -402,13 +473,13 @@ void ApplyMapMerge(
 }
 
 // Applies VIC-II background/multicolor register colors ($D021..$D024), limited
-// strictly to $D021 when merging into a Bitmap Multicolor project.
+// strictly to $D021 when the effective merge mode is Bitmap Multicolor.
 void ApplyVicColorMerge(
     State& target,
     const vchar64::ViceMergePayload& payload,
-    const vchar64::ViceMergeCompatibility& compatibility)
+    bool vic_colors_bg_only)
 {
-    if (compatibility.vicColorsBgOnly) {
+    if (vic_colors_bg_only) {
         target.setColorForPen(
             State::PEN_BACKGROUND,
             static_cast<int>(payload.vicBgColors[0] & 0x0FU));
@@ -657,14 +728,25 @@ Result<ImportReport> ApplyViceMergeToState(
     const bool charset_mutates = adds_primary_bank || adds_extra_banks || replace_primary_charset;
     const bool tileset_mutates = selection.importTileset
         && (adds_primary_bank || WillTilesetMergeMutate(target, payload));
+    const size_t materials_char_limit = adds_primary_bank
+        ? std::max<size_t>(1U, payload.charset.size() / 8U)
+        : static_cast<size_t>(target.activeCharCount());
     const std::vector<uint8_t> normalized_materials = selection.importMaterials
-        ? NormalizeCharMaterials(payload.charMaterials, static_cast<size_t>(target.activeCharCount()))
+        ? NormalizeCharMaterials(payload.charMaterials, materials_char_limit)
         : std::vector<uint8_t> { };
     const bool materials_mutates = selection.importMaterials
         && (adds_primary_bank ? !normalized_materials.empty() : (normalized_materials != target.charMaterials()));
+    // Derive `$D021`-only masking from `effective_mode` so merging a Bitmap MC
+    // snapshot into a Text MC project never overwrites `$D022-$D024`.
+    const bool cross_mode_new_bank = IsCrossModeNewBankMerge(selection);
+    const State::CharacterMode effective_mode = cross_mode_new_bank
+        ? payload.characterMode
+        : target.characterMode();
+    const bool vic_colors_bg_only = (effective_mode == State::CHARACTER_MODE_BITMAP_MULTICOLOR);
+
     const bool map_mutates = selection.importMap;
     const bool vic_colors_mutates = selection.importVicColors
-        && (map_mutates || WillVicColorMergeMutate(target, payload, compatibility));
+        && (map_mutates || WillVicColorMergeMutate(target, payload, vic_colors_bg_only));
 
     const bool will_mutate = charset_mutates
         || tileset_mutates
@@ -682,10 +764,21 @@ Result<ImportReport> ApplyViceMergeToState(
     // 1. Primary charset: either add a new bank (becoming active) or replace
     //    the active bank's glyph bytes while preserving metadata and maps.
     if (adds_primary_bank) {
+        const std::optional<State::CharacterMode> bank_mode = payload.characterMode;
+        const std::optional<State::ForegroundColorMode> bank_fg_mode = payload.foregroundColorMode;
+        const std::optional<State::TileProperties> bank_tile_props
+            = State::isValidTileProperties(payload.tileProperties, payload.characterMode)
+            ? std::optional<State::TileProperties>(payload.tileProperties)
+            : std::nullopt;
         primary_bank_index = target.addCharsetBank(
             payload.primaryCharsetBankName,
             /*duplicateFromBank=*/-1,
-            &payload.charset);
+            &payload.charset,
+            /*assignToMap=*/-1,
+            /*assignToRoom=*/-1,
+            bank_mode,
+            bank_fg_mode,
+            bank_tile_props);
         report.bytesRead += static_cast<qint64>(payload.charset.size());
     } else if (replace_primary_charset) {
         target.replaceCharset(payload.charset);
@@ -728,8 +821,8 @@ Result<ImportReport> ApplyViceMergeToState(
     //    instead of mutating a previous map's MapColorOverride). When replacing the active
     //    map alongside a new/merged primary bank, bind the active map (and clear stale
     //    room bank overrides) BEFORE painting cells so `mapPaintCells()` clamps against
-    //    `primary_bank_index` rather than the previous bank. New map tabs always bind to
-    //    `primary_bank_index` when banks are supported.
+    //    `primary_bank_index` rather than the previous bank. New map tabs bind to
+    //    `primary_bank_index` atomically inside `addImportedMap()`.
     if (selection.importMap) {
         const bool bind_replace_to_primary = target.supportsCharsetBanks()
             && primary_bank_index >= 0
@@ -741,28 +834,28 @@ Result<ImportReport> ApplyViceMergeToState(
             }
             target.setMapBankIndex(target.getMapIndex(), primary_bank_index);
         }
-        ApplyMapMerge(target, payload, selection, report);
-        if (selection.mapMode == ViceMapMergeMode::kAddNewMapTab
-            && target.supportsCharsetBanks()
-            && primary_bank_index >= 0) {
-            target.setMapBankIndex(target.getMapIndex(), primary_bank_index);
-        }
+        ApplyMapMerge(target, payload, selection, primary_bank_index, report);
     }
 
     // 5. VIC-II background/multicolor registers ($D021..$D024, or $D021 only in Bitmap Multicolor).
     if (selection.importVicColors) {
-        ApplyVicColorMerge(target, payload, compatibility);
+        ApplyVicColorMerge(target, payload, vic_colors_bg_only);
     }
 
     // 6. Additional opt-in charsets appended as clean charset-only banks.
-    //    Runs after tileset updates so extra banks inherit the final global
-    //    tile geometry, then restores active bank focus to `primary_bank_index`.
+    //    Runs after tileset updates so extra banks inherit the final primary
+    //    bank geometry/mode, then restores active bank focus to `primary_bank_index`.
     if (adds_extra_banks) {
         for (const ViceExtraCharsetBank& extra_bank : payload.extraCharsetBanks) {
             static_cast<void>(target.addCharsetBank(
                 extra_bank.name,
                 /*duplicateFromBank=*/-1,
-                &extra_bank.charset));
+                &extra_bank.charset,
+                /*assignToMap=*/-1,
+                /*assignToRoom=*/-1,
+                payload.characterMode,
+                payload.foregroundColorMode,
+                target.tilePropertiesForBank(primary_bank_index)));
             report.bytesRead += static_cast<qint64>(extra_bank.charset.size());
         }
         if (primary_bank_index >= 0 && primary_bank_index < target.bankCount()) {

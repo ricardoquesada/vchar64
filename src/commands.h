@@ -477,7 +477,7 @@ private:
     std::vector<QString> _oldTileNames;
     std::vector<vchar64::TerrainSet> _oldTerrainSets;
     vchar64::AnimationSet _oldAnimationSet;
-    std::vector<State::CharsetBank> _oldBanks;
+    std::vector<State::RoomBankMap> _oldRoomBankOverrides;
     int _bankIndex = 0;
     bool _captured = false;
 };
@@ -533,9 +533,7 @@ private:
     vchar64::AnimationSet _oldAnimationSet;
     int _oldCharIndex = 0;
     int _oldTileIndex = 0;
-    std::vector<State::CharsetBank> _oldBanks;
-    int _oldActiveBankIndex = 0;
-    std::vector<int> _oldMapBankIndices;
+    int _bankIndex = 0;
     std::vector<State::RoomBankMap> _oldRoomBankOverrides;
     bool _captured = false;
 };
@@ -580,8 +578,11 @@ public:
 
 private:
     State* _state;
+    int _bankIndex = 0;
     State::ForegroundColorMode _mode;
     State::ForegroundColorMode _oldMode = State::FOREGROUND_COLOR_GLOBAL;
+    std::vector<State::RoomBankMap> _oldRoomBankOverrides;
+    std::vector<State::MapBuffer> _oldMaps;
     bool _captured = false;
 };
 
@@ -1502,6 +1503,9 @@ private:
     int _previousActiveBank = 0;
     int _previousMapBank = 0;
     int _previousRoomBank = -1;
+    State::MapBuffer _previousMapBuffer;
+    State::ScreenColorMapBuffer _previousScreenColorMap;
+    State::RoomBankMap _previousRoomBankOverrides;
     bool _captured = false;
 };
 
@@ -1521,6 +1525,7 @@ private:
     std::vector<int> _beforeMapBanks;
     std::vector<State::RoomBankMap> _beforeRoomBanks;
     std::vector<State::MapBuffer> _beforeMaps;
+    std::vector<State::ScreenColorMapBuffer> _beforeScreenColorMaps;
     vchar64::FontKerningTable _beforeFontKerning;
     std::vector<vchar64::TerrainSet> _beforeTerrainSets;
     vchar64::AnimationSet _beforeAnimationSet;
@@ -1580,6 +1585,9 @@ private:
     int _mapIndex = 0;
     int _before = 0;
     int _after = 0;
+    State::MapBuffer _oldMapBuffer;
+    State::ScreenColorMapBuffer _oldScreenColorMap;
+    State::RoomBankMap _oldRoomBankOverrides;
     bool _captured = false;
 };
 
@@ -1601,6 +1609,7 @@ private:
     int _roomIndex = 0;
     int _before = -1;
     int _after = -1;
+    State::MapBuffer _oldMapBuffer;
     bool _captured = false;
 };
 

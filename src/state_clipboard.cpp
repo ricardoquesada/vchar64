@@ -352,11 +352,17 @@ void State::_pasteMap(
 
     MapBuffer& active_map = _currentMap();
     ColorMapBuffer& active_color_map = _currentColorMap();
-    ScreenColorMapBuffer* const active_screen_map = (!_screenColorMaps.empty())
-        ? &_screenColorMaps[static_cast<size_t>(std::clamp(_mapIndex, 0, static_cast<int>(_screenColorMaps.size()) - 1))]
-        : nullptr;
-    const bool per_cell_banks = (bankCount() > 1) && isArbitraryTileLayout();
-    const uint16_t default_max_valid_tile = static_cast<uint16_t>(std::max(1, maxTiles()) - 1);
+    ScreenColorMapBuffer* const active_screen_map = _mutableScreenColorMap(_mapIndex);
+    const int map_bank = mapBankIndex(_mapIndex);
+    const bool per_cell_banks = hasRoomBankOverrides(_mapIndex);
+    const uint16_t default_max_valid_tile = static_cast<uint16_t>(
+        std::max(1, maxTilesForBank(map_bank)) - 1);
+    // Both Bitmap Hi-Res and Bitmap Multicolor map Screen RAM high/low nibbles
+    // (`VmxHi` / `VmxLo`) to `PEN_MULTICOLOR1` and `PEN_MULTICOLOR2`, so fill
+    // Text-to-Bitmap pastes with those pens when the clipboard lacks screen colors.
+    const uint8_t default_screen_color = packScreenColor(
+        getGlobalColorForPen(PEN_MULTICOLOR1),
+        getGlobalColorForPen(PEN_MULTICOLOR2));
     for (int row = 0; row < rows_to_copy; ++row) {
         const uint64_t src_row_offset = static_cast<uint64_t>(copy_range.offset)
             + static_cast<uint64_t>(row) * static_cast<uint64_t>(src_stride);
@@ -386,11 +392,18 @@ void State::_pasteMap(
                     color_buffer[static_cast<size_t>(src_row_offset) + static_cast<size_t>(col)] & 0x0FU);
             }
         }
-        if (active_screen_map != nullptr && screen_color_buffer != nullptr) {
-            std::copy_n(
-                screen_color_buffer + static_cast<size_t>(src_row_offset),
-                static_cast<size_t>(valid_cols),
-                active_screen_map->data() + dst_row_offset);
+        if (active_screen_map != nullptr) {
+            if (screen_color_buffer != nullptr) {
+                std::copy_n(
+                    screen_color_buffer + static_cast<size_t>(src_row_offset),
+                    static_cast<size_t>(valid_cols),
+                    active_screen_map->data() + dst_row_offset);
+            } else {
+                std::fill_n(
+                    active_screen_map->data() + dst_row_offset,
+                    static_cast<size_t>(valid_cols),
+                    default_screen_color);
+            }
         }
     }
 

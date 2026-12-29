@@ -702,6 +702,9 @@ private slots:
     void testWave1MultiBankTerrainAndFontKerningRoundTrip();
     void testWave3V6BankChunksAdversarialRejection();
     void testPonytailAuditV6AnimClampingAndLargeBnksBudget();
+    void testPerBankV6BnksV2AndMscrRoundTripBothOrderings();
+    void testPerBankV6PreBnksKernTrrnAnimBounds();
+    void testPerBankBnksV2MscrAndRbnkAdversarialRejection();
 };
 
 void StateImportTest::initTestCase()
@@ -3505,7 +3508,7 @@ void StateImportTest::testCtm9LocalCorpusIfConfigured()
                 ++bitmap_count;
             } else {
                 QVERIFY(!state.isBitmapMode());
-                QVERIFY(state.screenColorMaps().empty());
+                QVERIFY(!state.hasAnyScreenColorMap());
                 ++text_count;
             }
         }
@@ -3721,7 +3724,7 @@ void StateImportTest::testCtm4AndCtm5IntoReusedBitmapStateClearsScreenColorMapsA
         State state;
         init_bitmap_state(state);
         QVERIFY(state.isBitmapMode());
-        QVERIFY(!state.screenColorMaps().empty());
+        QVERIFY(state.hasAnyScreenColorMap());
 
         QByteArray ctm5 = BuildSyntheticCtm5(
             /*flags=*/0x04U,
@@ -3743,7 +3746,7 @@ void StateImportTest::testCtm4AndCtm5IntoReusedBitmapStateClearsScreenColorMapsA
         QVERIFY2(load_result.isOk(), qPrintable(load_result.isOk() ? QString() : load_result.error().detail));
         QCOMPARE(state.characterMode(), State::CHARACTER_MODE_MULTICOLOR);
         QVERIFY(!state.isBitmapMode());
-        QVERIFY(state.screenColorMaps().empty());
+        QVERIFY(!state.hasAnyScreenColorMap());
         QCOMPARE(state.activeCharCount(), 256);
         QCOMPARE(state.tileColors().size(), static_cast<size_t>(State::TILE_COLORS_BUFFER_SIZE));
 
@@ -3763,7 +3766,7 @@ void StateImportTest::testCtm4AndCtm5IntoReusedBitmapStateClearsScreenColorMapsA
         State state;
         init_bitmap_state(state);
         QVERIFY(state.isBitmapMode());
-        QVERIFY(!state.screenColorMaps().empty());
+        QVERIFY(state.hasAnyScreenColorMap());
 
         QByteArray ctm4 = BuildSyntheticCtm4(
             /*expanded=*/1U,
@@ -3786,7 +3789,7 @@ void StateImportTest::testCtm4AndCtm5IntoReusedBitmapStateClearsScreenColorMapsA
         QVERIFY2(load_result.isOk(), qPrintable(load_result.isOk() ? QString() : load_result.error().detail));
         QCOMPARE(state.characterMode(), State::CHARACTER_MODE_HIRES);
         QVERIFY(!state.isBitmapMode());
-        QVERIFY(state.screenColorMaps().empty());
+        QVERIFY(!state.hasAnyScreenColorMap());
         QCOMPARE(state.activeCharCount(), 256);
 
         const QString saved_path = temp_dir.filePath(QStringLiteral("ctm4_reused_bitmap.vchar64proj"));
@@ -5713,7 +5716,7 @@ void StateImportTest::testCtm678AdversarialRejectionAndStateIsolation()
         QVERIFY2(open_result.isOk(), qPrintable(open_result.errorMessage()));
         QCOMPARE(state.characterMode(), State::CHARACTER_MODE_EXTENDED_COLOR);
         QVERIFY(!state.isBitmapMode());
-        QVERIFY(state.screenColorMaps().empty());
+        QVERIFY(!state.hasAnyScreenColorMap());
         QVERIFY(!state.roomGrid().enabled);
         QCOMPARE(state.getUndoStack()->count(), 0);
     }
@@ -6416,13 +6419,17 @@ void StateImportTest::testWave3V6BankChunksAdversarialRejection()
         QVERIFY(!res.isOk());
     };
 
-    // 1. BNKS adversarial cases: truncated header, bad version, bank_count == 0,
-    //    bank_count > kMaxCharsetBanks, truncated bank payload, and trailing garbage byte.
-    load_expect_error(replace_chunk("BNKS", QByteArray(1, '\x01')));
+    // 1. BNKS v2 adversarial cases: truncated header, retired v1, bad version (0 & 3),
+    //    truncated v2 header, bank_count == 0, bank_count > kMaxCharsetBanks,
+    //    truncated bank payload, illegal flags, and trailing garbage byte.
+    load_expect_error(replace_chunk("BNKS", QByteArray(1, '\x02')));
+    load_expect_error(replace_chunk("BNKS", QByteArray::fromRawData("\x00\x01\x00\x00", 4)));
+    load_expect_error(replace_chunk("BNKS", QByteArray::fromRawData("\x01\x01\x00\x00", 4)));
+    load_expect_error(replace_chunk("BNKS", QByteArray::fromRawData("\x03\x01\x00\x00", 4)));
     load_expect_error(replace_chunk("BNKS", QByteArray::fromRawData("\x02\x01", 2)));
-    load_expect_error(replace_chunk("BNKS", QByteArray::fromRawData("\x01\x00", 2)));
+    load_expect_error(replace_chunk("BNKS", QByteArray::fromRawData("\x02\x00", 2)));
     {
-        QByteArray overflow(2, '\x01');
+        QByteArray overflow(2, '\x02');
         overflow[1] = static_cast<char>(State::kMaxCharsetBanks + 1);
         load_expect_error(replace_chunk("BNKS", overflow));
     }
@@ -6553,6 +6560,761 @@ void StateImportTest::testPonytailAuditV6AnimClampingAndLargeBnksBudget()
         const vchar64::Result<vchar64::ImportReport> result = StateImport::loadVChar64(loaded_state, buffer);
         QVERIFY2(result.isOk(), qPrintable(result.isOk() ? QString() : result.error().detail));
         QVERIFY(loaded_state.animationSet().tileAnimations.empty());
+    }
+}
+
+void StateImportTest::testPerBankV6BnksV2AndMscrRoundTripBothOrderings()
+{
+    QTemporaryDir temp_dir;
+    QVERIFY(temp_dir.isValid());
+
+    const auto find_chunk_payload = [](const QByteArray& raw, const char tag[4]) -> std::pair<bool, QByteArray> {
+        const qsizetype pos = raw.indexOf(QByteArray::fromRawData(tag, 4));
+        if (pos < 48 || pos + 8 > raw.size()) {
+            return { false, QByteArray() };
+        }
+        const quint32 len = qFromLittleEndian<quint32>(reinterpret_cast<const uchar*>(raw.constData() + pos + 4));
+        if (pos + 8 + static_cast<qsizetype>(len) > raw.size()) {
+            return { false, QByteArray() };
+        }
+        return { true, raw.mid(pos + 8, static_cast<qsizetype>(len)) };
+    };
+
+    // Ordering A: Bank 0 Bitmap MC 1x1 (600 chars, PER_CHAR) + Bank 1 Text MC 2x2 Arbitrary
+    // (120 metatiles, PER_CHAR_DEF) + Bank 2 Text Hi-Res 1x1 Formulaic (GLOBAL) + Bank 3 compatible
+    // with Bank 1 (Text MC 2x2 Formulaic, PER_CHAR_DEF) used via RBNK.
+    {
+        State state;
+        state.setCharacterMode(State::CHARACTER_MODE_BITMAP_MULTICOLOR);
+        state.setForegroundColorMode(State::FOREGROUND_COLOR_PER_CHAR);
+        state.setMapSize(QSize(40, 25));
+        {
+            State::CharsetBuffer bitmap_chars = State::makeDefaultCharsetBuffer(600);
+            for (int c = 0; c < 600; ++c) {
+                bitmap_chars[static_cast<size_t>(c) * 8U] = static_cast<uint8_t>((c * 13 + 7) & 0xFF);
+            }
+            State::TileColorsBuffer bitmap_tile_colors = State::makeDefaultTileColorsBuffer(State::kMaxBitmapTiles);
+            State::TileScreenColorsBuffer bitmap_tile_screen = State::makeDefaultTileScreenColorsBuffer(State::kMaxBitmapTiles);
+            bitmap_tile_screen[17U] = 0x5AU;
+            std::vector<State::MapBuffer> maps { State::MapBuffer(40U * 25U, 0U) };
+            maps[0][0U] = 550U;
+            maps[0][999U] = 17U;
+            std::vector<State::ColorMapBuffer> color_maps { State::ColorMapBuffer(40U * 25U, 3U) };
+            std::vector<State::ScreenColorMapBuffer> screen_maps { State::ScreenColorMapBuffer(40U * 25U, 0x24U) };
+            screen_maps[0][0U] = 0xE7U;
+            screen_maps[0][999U] = 0x91U;
+            QVERIFY(state.assignImportedBuffers(
+                bitmap_chars,
+                bitmap_tile_colors,
+                QSize(40, 25),
+                std::move(maps),
+                std::move(color_maps),
+                State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 },
+                { },
+                State::CHARACTER_MODE_BITMAP_MULTICOLOR,
+                std::move(bitmap_tile_screen),
+                std::move(screen_maps)));
+        }
+        state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR);
+        state.renameCharsetBank(0, QStringLiteral("Title Screen"));
+        state.setCharColorDirect(500, 0x0BU);
+        state.setCharScreenColorDirect(500, 0x6CU);
+        state.setCharMaterial(500, 5U);
+        state.setTileTag(550, 0x33U);
+        state.setTileName(550, QStringLiteral("LogoTile"));
+
+        const int bank1 = state.addCharsetBank(
+            QStringLiteral("Gameplay"),
+            -1,
+            nullptr,
+            -1,
+            -1,
+            State::CHARACTER_MODE_MULTICOLOR,
+            State::FOREGROUND_COLOR_PER_CHAR_DEF,
+            State::TileProperties { QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 120 });
+        QCOMPARE(bank1, 1);
+        state.setActiveBankIndex(1);
+        {
+            State::CharsetBuffer text_chars = State::makeDefaultCharsetBuffer(256);
+            text_chars[42U * 8U] = 0xA5U;
+            state.setCharsetBytes(text_chars.data(), text_chars.size());
+        }
+        state.setTileCharIndex(119, 0, 0, 42);
+        state.setTileCharIndex(119, 1, 1, 43);
+        state.setCharColorDirect(42, 0x0DU);
+        state.setCharMaterial(42, 3U);
+        state.setTileTag(119, 0x77U);
+        state.setTileName(119, QStringLiteral("BrickWall"));
+
+        const int bank2 = state.addCharsetBank(
+            QStringLiteral("HUD"),
+            -1,
+            nullptr,
+            -1,
+            -1,
+            State::CHARACTER_MODE_HIRES,
+            State::FOREGROUND_COLOR_GLOBAL,
+            State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 });
+        QCOMPARE(bank2, 2);
+
+        const int bank3 = state.addCharsetBank(
+            QStringLiteral("GameplayAlt"),
+            -1,
+            nullptr,
+            -1,
+            -1,
+            State::CHARACTER_MODE_MULTICOLOR,
+            State::FOREGROUND_COLOR_PER_CHAR_DEF,
+            State::TileProperties { QSize(2, 2), 1, State::TILE_LAYOUT_FORMULA, 0 });
+        QCOMPARE(bank3, 3);
+
+        state.mapAdd();
+        state.setMapIndex(1);
+        state.setActiveMapSize(QSize(16, 10));
+        state.setMapBankIndex(1, 1);
+        state.setTileIndex(119);
+        state.mapPaint(QPoint(1, 1), 119, false);
+
+        state.mapAdd();
+        state.setMapIndex(2);
+        state.setActiveMapSize(QSize(40, 25));
+        state.setMapBankIndex(2, 2);
+
+        State::RoomGridConfig grid;
+        grid.enabled = true;
+        grid.roomSize = QSize(8, 5);
+        state.setRoomGridDirect(grid);
+        state.setRoomBankOverride(1, 1, 3);
+        QCOMPARE(state.effectiveBankForRoom(1, 1), 3);
+
+        // Critical Landmine #23 check: save while Bank 1 (Text 2x2!) is active!
+        state.setActiveBankIndex(1);
+        QCOMPARE(state.activeBankIndex(), 1);
+        QCOMPARE(state.characterMode(), State::CHARACTER_MODE_MULTICOLOR);
+
+        const QString path_a = temp_dir.filePath(QStringLiteral("ordering_a.vchar64proj"));
+        const vchar64::Result<qint64> save_res = StateExport::saveVChar64(state, path_a);
+        QVERIFY2(save_res.isOk(), qPrintable(save_res.isOk() ? QString() : save_res.error().detail));
+
+        QFile saved_file(path_a);
+        QVERIFY(saved_file.open(QIODevice::ReadOnly));
+        const QByteArray raw_a = saved_file.readAll();
+        saved_file.close();
+        QCOMPARE(static_cast<qint64>(raw_a.size()), save_res.value());
+
+        // Inspect primary header & ext_header: must anchor strictly to Bank 0 (Bitmap MC 1x1).
+        StateImport::VChar64Header hdr { };
+        StateImport::VChar64V5ExtHeader ext { };
+        std::memcpy(&hdr, raw_a.constData(), sizeof(hdr));
+        std::memcpy(&ext, raw_a.constData() + sizeof(hdr), sizeof(ext));
+        QCOMPARE(hdr.version, uint8_t { 6U });
+        QCOMPARE(hdr.vic_res, static_cast<uint8_t>(State::CHARACTER_MODE_BITMAP_MULTICOLOR));
+        QCOMPARE(hdr.color_mode, static_cast<uint8_t>(State::FOREGROUND_COLOR_PER_CHAR));
+        QCOMPARE(hdr.tile_width, uint8_t { 1U });
+        QCOMPARE(hdr.tile_height, uint8_t { 1U });
+        QCOMPARE(qFromLittleEndian<quint16>(hdr.num_chars), quint16 { 600U });
+        QCOMPARE(ext.reserved[1], uint8_t { 1U });
+        QVERIFY((ext.reserved[4] & StateImport::kV6FlagPerMapScreenColors) != 0U);
+
+        const auto [has_bnks, bnks_payload] = find_chunk_payload(raw_a, "BNKS");
+        QVERIFY(has_bnks);
+        QCOMPARE(static_cast<uint8_t>(bnks_payload[0]), uint8_t { 2U });
+        QCOMPARE(static_cast<uint8_t>(bnks_payload[1]), uint8_t { 4U });
+
+        const auto [has_mscr, mscr_payload] = find_chunk_payload(raw_a, "MSCR");
+        QVERIFY(has_mscr);
+        QCOMPARE(static_cast<uint8_t>(mscr_payload[0]), uint8_t { 1U });
+        QCOMPARE(qFromLittleEndian<quint16>(reinterpret_cast<const uchar*>(mscr_payload.constData() + 1)), quint16 { 1U });
+        QCOMPARE(qFromLittleEndian<quint16>(reinterpret_cast<const uchar*>(mscr_payload.constData() + 3)), quint16 { 0U });
+
+        State reloaded;
+        const vchar64::Result<vchar64::ImportReport> load_res = StateImport::loadVChar64(reloaded, path_a);
+        QVERIFY2(load_res.isOk(), qPrintable(load_res.isOk() ? QString() : load_res.error().detail));
+        QVERIFY(load_res.value().warnings.isEmpty());
+        QCOMPARE(reloaded.bankCount(), 4);
+        QCOMPARE(reloaded.bankName(0), QStringLiteral("Title Screen"));
+        QCOMPARE(reloaded.bankName(1), QStringLiteral("Gameplay"));
+        QCOMPARE(reloaded.bankName(2), QStringLiteral("HUD"));
+        QCOMPARE(reloaded.bankName(3), QStringLiteral("GameplayAlt"));
+
+        QCOMPARE(reloaded.characterModeForBank(0), State::CHARACTER_MODE_BITMAP_MULTICOLOR);
+        QCOMPARE(reloaded.foregroundColorModeForBank(0), State::FOREGROUND_COLOR_PER_CHAR);
+        QCOMPARE(reloaded.activeCharCountForBank(0), 600);
+        QCOMPARE(reloaded.tilePropertiesForBank(0).size, QSize(1, 1));
+        QCOMPARE(reloaded.getScreenColorForTileInBank(0, 17), uint8_t { 0x5AU });
+        QCOMPARE(reloaded.getColorForCharInBank(0, 500), uint8_t { 0x0BU });
+        QCOMPARE(reloaded.getScreenColorForCharInBank(0, 500), uint8_t { 0x6CU });
+        QCOMPARE(reloaded.getCharMaterialInBank(0, 500), uint8_t { 5U });
+        QCOMPARE(reloaded.getTileTagInBank(0, 550), uint8_t { 0x33U });
+        QCOMPARE(reloaded.getTileNameInBank(0, 550), QStringLiteral("LogoTile"));
+
+        QCOMPARE(reloaded.characterModeForBank(1), State::CHARACTER_MODE_MULTICOLOR);
+        QCOMPARE(reloaded.foregroundColorModeForBank(1), State::FOREGROUND_COLOR_PER_CHAR_DEF);
+        QCOMPARE(reloaded.activeCharCountForBank(1), 256);
+        QCOMPARE(reloaded.tilePropertiesForBank(1).size, QSize(2, 2));
+        QCOMPARE(reloaded.tilePropertiesForBank(1).layoutMode, State::TILE_LAYOUT_ARBITRARY);
+        QCOMPARE(reloaded.maxTilesForBank(1), 120);
+        QCOMPARE(reloaded.getCharsetBufferForBank(1)[42U * 8U], uint8_t { 0xA5U });
+        QCOMPARE(reloaded.getTileCharIndexForBank(1, 119, 0, 0), 42);
+        QCOMPARE(reloaded.getTileCharIndexForBank(1, 119, 1, 1), 43);
+        QCOMPARE(reloaded.getColorForCharInBank(1, 42), uint8_t { 0x0DU });
+        QCOMPARE(reloaded.getCharMaterialInBank(1, 42), uint8_t { 3U });
+        QCOMPARE(reloaded.getTileTagInBank(1, 119), uint8_t { 0x77U });
+        QCOMPARE(reloaded.getTileNameInBank(1, 119), QStringLiteral("BrickWall"));
+
+        QCOMPARE(reloaded.characterModeForBank(2), State::CHARACTER_MODE_HIRES);
+        QCOMPARE(reloaded.foregroundColorModeForBank(2), State::FOREGROUND_COLOR_GLOBAL);
+        QCOMPARE(reloaded.characterModeForBank(3), State::CHARACTER_MODE_MULTICOLOR);
+        QCOMPARE(reloaded.tilePropertiesForBank(3).layoutMode, State::TILE_LAYOUT_FORMULA);
+
+        QCOMPARE(reloaded.mapBankIndex(0), 0);
+        QCOMPARE(reloaded.mapBankIndex(1), 1);
+        QCOMPARE(reloaded.mapBankIndex(2), 2);
+        QCOMPARE(reloaded.effectiveBankForRoom(1, 1), 3);
+        QCOMPARE(reloaded.mapAt(0)[0U], uint16_t { 550U });
+        QCOMPARE(reloaded.mapAt(1)[1U * 16U + 1U], uint16_t { 119U });
+
+        QVERIFY(reloaded.screenColorMapAt(0) != nullptr);
+        QCOMPARE(reloaded.screenColorMapAt(0)->size(), size_t { 40U * 25U });
+        QCOMPARE((*reloaded.screenColorMapAt(0))[0U], uint8_t { 0xE7U });
+        QCOMPARE((*reloaded.screenColorMapAt(0))[999U], uint8_t { 0x91U });
+        QCOMPARE(reloaded.screenColorMapAt(1), nullptr);
+        QCOMPARE(reloaded.screenColorMapAt(2), nullptr);
+    }
+
+    // Ordering B: Bank 0 Text MC 4x4 Arbitrary + Bank 1 Bitmap MC 1x1 (500 chars) +
+    // Bank 2 Bitmap Hi-Res 1x1 (300 chars). Save while Bank 1 (Bitmap) is active!
+    {
+        State state;
+        state.setCharacterMode(State::CHARACTER_MODE_MULTICOLOR);
+        state.setForegroundColorMode(State::FOREGROUND_COLOR_PER_TILE);
+        state.setTileProperties(State::TileProperties { QSize(4, 4), 1, State::TILE_LAYOUT_ARBITRARY, 20 });
+        state.setMapSize(QSize(10, 6));
+
+        State::CharsetBuffer bank1_chars = State::makeDefaultCharsetBuffer(500);
+        bank1_chars[499U * 8U] = 0x5CU;
+        const int bank1 = state.addCharsetBank(
+            QStringLiteral("TitleMC"),
+            -1,
+            &bank1_chars,
+            -1,
+            -1,
+            State::CHARACTER_MODE_BITMAP_MULTICOLOR,
+            State::FOREGROUND_COLOR_PER_CHAR,
+            State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 });
+        QCOMPARE(bank1, 1);
+        state.setActiveBankIndex(1);
+        state.setCharColorDirect(499, 0x0EU);
+        state.setCharScreenColorDirect(499, 0x72U);
+
+        State::CharsetBuffer bank2_chars = State::makeDefaultCharsetBuffer(300);
+        bank2_chars[299U * 8U] = 0x3DU;
+        const int bank2 = state.addCharsetBank(
+            QStringLiteral("EndingHR"),
+            -1,
+            &bank2_chars,
+            -1,
+            -1,
+            State::CHARACTER_MODE_BITMAP_HIRES,
+            State::FOREGROUND_COLOR_PER_CHAR,
+            State::TileProperties { QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 4 });
+        QCOMPARE(bank2, 2);
+        state.setActiveBankIndex(2);
+        state.setTileCharIndex(3, 0, 0, 299);
+        state.setTileCharIndex(3, 1, 1, 260);
+
+        state.mapAdd();
+        state.setMapBankIndex(1, 1);
+        state.setMapIndex(1);
+        state.screenColorMapPaint(QPoint(3, 2), 0xABU);
+
+        state.mapAdd();
+        state.setMapBankIndex(2, 2);
+        state.setMapIndex(2);
+        state.screenColorMapPaint(QPoint(4, 1), 0xCDU);
+
+        // Save while Bank 1 (Bitmap 1x1) is active; header must still describe Bank 0 (Text 4x4)!
+        state.setActiveBankIndex(1);
+        const QString path_b = temp_dir.filePath(QStringLiteral("ordering_b.vchar64proj"));
+        QVERIFY(StateExport::saveVChar64(state, path_b).isOk());
+
+        QFile saved_file(path_b);
+        QVERIFY(saved_file.open(QIODevice::ReadOnly));
+        const QByteArray raw_b = saved_file.readAll();
+        saved_file.close();
+        StateImport::VChar64Header hdr { };
+        StateImport::VChar64V5ExtHeader ext { };
+        std::memcpy(&hdr, raw_b.constData(), sizeof(hdr));
+        std::memcpy(&ext, raw_b.constData() + sizeof(hdr), sizeof(ext));
+        QCOMPARE(hdr.vic_res, static_cast<uint8_t>(State::CHARACTER_MODE_MULTICOLOR));
+        QCOMPARE(hdr.tile_width, uint8_t { 4U });
+        QCOMPARE(hdr.tile_height, uint8_t { 4U });
+        QCOMPARE(ext.reserved[1], uint8_t { 0U });
+        QVERIFY((ext.reserved[4] & StateImport::kV6FlagPerMapScreenColors) != 0U);
+
+        const auto [has_mscr, mscr_payload] = find_chunk_payload(raw_b, "MSCR");
+        QVERIFY(has_mscr);
+        QCOMPARE(qFromLittleEndian<quint16>(reinterpret_cast<const uchar*>(mscr_payload.constData() + 1)), quint16 { 2U });
+
+        State reloaded;
+        const vchar64::Result<vchar64::ImportReport> load_res = StateImport::loadVChar64(reloaded, path_b);
+        QVERIFY2(load_res.isOk(), qPrintable(load_res.isOk() ? QString() : load_res.error().detail));
+        QVERIFY(load_res.value().warnings.isEmpty());
+        QCOMPARE(reloaded.bankCount(), 3);
+        QCOMPARE(reloaded.characterModeForBank(0), State::CHARACTER_MODE_MULTICOLOR);
+        QCOMPARE(reloaded.tilePropertiesForBank(0).size, QSize(4, 4));
+        QCOMPARE(reloaded.characterModeForBank(1), State::CHARACTER_MODE_BITMAP_MULTICOLOR);
+        QCOMPARE(reloaded.activeCharCountForBank(1), 500);
+        QCOMPARE(reloaded.getCharsetBufferForBank(1)[499U * 8U], uint8_t { 0x5CU });
+        QCOMPARE(reloaded.getColorForCharInBank(1, 499), uint8_t { 0x0EU });
+        QCOMPARE(reloaded.getScreenColorForCharInBank(1, 499), uint8_t { 0x72U });
+        QCOMPARE(reloaded.characterModeForBank(2), State::CHARACTER_MODE_BITMAP_HIRES);
+        QCOMPARE(reloaded.activeCharCountForBank(2), 300);
+        QCOMPARE(reloaded.tilePropertiesForBank(2).layoutMode, State::TILE_LAYOUT_ARBITRARY);
+        QCOMPARE(reloaded.tilePropertiesForBank(2).size, QSize(2, 2));
+        QCOMPARE(reloaded.maxTilesForBank(2), 4);
+        QCOMPARE(reloaded.getCharsetBufferForBank(2)[299U * 8U], uint8_t { 0x3DU });
+        QCOMPARE(reloaded.getTileCharIndexForBank(2, 3, 0, 0), 299);
+        QCOMPARE(reloaded.getTileCharIndexForBank(2, 3, 1, 1), 260);
+
+        QCOMPARE(reloaded.screenColorMapAt(0), nullptr);
+        QVERIFY(reloaded.screenColorMapAt(1) != nullptr);
+        QCOMPARE((*reloaded.screenColorMapAt(1))[2U * 10U + 3U], uint8_t { 0xABU });
+        QVERIFY(reloaded.screenColorMapAt(2) != nullptr);
+        QCOMPARE((*reloaded.screenColorMapAt(2))[1U * 10U + 4U], uint8_t { 0xCDU });
+    }
+
+    // Bitmap bank present, 0 maps referencing it: kV6FlagPerMapScreenColors set, MSCR omitted.
+    {
+        State state;
+        state.setCharacterMode(State::CHARACTER_MODE_HIRES);
+        state.addCharsetBank(
+            QStringLiteral("UnusedBitmap"),
+            -1,
+            nullptr,
+            -1,
+            -1,
+            State::CHARACTER_MODE_BITMAP_MULTICOLOR,
+            State::FOREGROUND_COLOR_PER_CHAR,
+            State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 });
+        QCOMPARE(state.mapBankIndex(0), 0);
+        QCOMPARE(state.screenColorMapAt(0), nullptr);
+
+        const QString path_unused = temp_dir.filePath(QStringLiteral("unused_bitmap_bank.vchar64proj"));
+        QVERIFY(StateExport::saveVChar64(state, path_unused).isOk());
+        QFile f(path_unused);
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        const QByteArray raw = f.readAll();
+        f.close();
+        StateImport::VChar64V5ExtHeader ext { };
+        std::memcpy(&ext, raw.constData() + sizeof(StateImport::VChar64Header), sizeof(ext));
+        QVERIFY((ext.reserved[4] & StateImport::kV6FlagPerMapScreenColors) != 0U);
+        QVERIFY(!find_chunk_payload(raw, "MSCR").first);
+
+        State reloaded;
+        const vchar64::Result<vchar64::ImportReport> load_res = StateImport::loadVChar64(reloaded, path_unused);
+        QVERIFY2(load_res.isOk(), qPrintable(load_res.isOk() ? QString() : load_res.error().detail));
+        QVERIFY(load_res.value().warnings.isEmpty());
+        QCOMPARE(reloaded.bankCount(), 2);
+        QCOMPARE(reloaded.characterModeForBank(1), State::CHARACTER_MODE_BITMAP_MULTICOLOR);
+        QCOMPARE(reloaded.screenColorMapAt(0), nullptr);
+    }
+
+    // Single-bank Bitmap v6 (including custom Bank 0 name): kV6FlagPerMapScreenColors == 0, no MSCR.
+    {
+        State state;
+        state.setCharacterMode(State::CHARACTER_MODE_BITMAP_MULTICOLOR);
+        state.renameCharsetBank(0, QStringLiteral("SoloBitmap"));
+        const QString path_solo = temp_dir.filePath(QStringLiteral("solo_bitmap.vchar64proj"));
+        QVERIFY(StateExport::saveVChar64(state, path_solo).isOk());
+        QFile f(path_solo);
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        const QByteArray raw = f.readAll();
+        f.close();
+        StateImport::VChar64V5ExtHeader ext { };
+        std::memcpy(&ext, raw.constData() + sizeof(StateImport::VChar64Header), sizeof(ext));
+        QCOMPARE(static_cast<uint8_t>(ext.reserved[4] & StateImport::kV6FlagPerMapScreenColors), uint8_t { 0U });
+        QVERIFY(!find_chunk_payload(raw, "MSCR").first);
+
+        State reloaded;
+        const vchar64::Result<vchar64::ImportReport> load_res = StateImport::loadVChar64(reloaded, path_solo);
+        QVERIFY2(load_res.isOk(), qPrintable(load_res.isOk() ? QString() : load_res.error().detail));
+        QCOMPARE(reloaded.bankCount(), 1);
+        QCOMPARE(reloaded.bankName(0), QStringLiteral("SoloBitmap"));
+        QVERIFY(reloaded.screenColorMapAt(0) != nullptr);
+    }
+}
+
+void StateImportTest::testPerBankV6PreBnksKernTrrnAnimBounds()
+{
+    QTemporaryDir temp_dir;
+    QVERIFY(temp_dir.isValid());
+
+    // Bank 0: 1x1 Text Hi-Res (64 tiles, 8px wide)
+    // Bank 1: 1x1 Bitmap MC (1,500 chars/tiles)
+    // Bank 2: 2x2 Text MC (16px wide, 120 Arbitrary tiles)
+    State state;
+    state.setCharacterMode(State::CHARACTER_MODE_HIRES);
+    state.setTileProperties(State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 64 });
+    state.setMapSize(QSize(8, 4));
+
+    State::CharsetBuffer bank1_chars = State::makeDefaultCharsetBuffer(1500);
+    bank1_chars[900U * 8U] = 0xAAU;
+    const int bank1 = state.addCharsetBank(
+        QStringLiteral("BigBitmap"),
+        -1,
+        &bank1_chars,
+        -1,
+        -1,
+        State::CHARACTER_MODE_BITMAP_MULTICOLOR,
+        State::FOREGROUND_COLOR_PER_CHAR,
+        State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 });
+    QCOMPARE(bank1, 1);
+    QCOMPARE(state.maxTilesForBank(1), 1500);
+
+    const int bank2 = state.addCharsetBank(
+        QStringLiteral("WideFont"),
+        -1,
+        nullptr,
+        -1,
+        -1,
+        State::CHARACTER_MODE_MULTICOLOR,
+        State::FOREGROUND_COLOR_GLOBAL,
+        State::TileProperties { QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 120 });
+    QCOMPARE(bank2, 2);
+
+    // Map 1 references Bank 1 and stores tile 1,499 (> Bank 0's 64 tiles).
+    state.mapAdd();
+    state.setMapBankIndex(1, 1);
+    state.setMapIndex(1);
+    state.setTileIndex(1499);
+    state.mapPaint(QPoint(2, 1), 1499, false);
+
+    // KERN: glyph 1,400 with advanceWidth = 14 (exceeds Bank 0's 64 tiles AND 8px width).
+    vchar64::FontKerningTable kerning;
+    kerning.enabled = true;
+    kerning.glyphs.assign(1401U, vchar64::GlyphSpacingMetric { 0, 8U, 0U });
+    kerning.glyphs[1400U] = vchar64::GlyphSpacingMetric { 1, 14U, U'W' };
+    state.setFontKerningDirect(kerning);
+
+    // TRRN on Bank 1 referencing emptyTile = 1,200 and mask tile = 1,450 (> 1,024).
+    vchar64::TerrainSet terrain;
+    terrain.name = QStringLiteral("BitmapTerrain");
+    terrain.bankIndex = 1;
+    terrain.emptyTile = 1200U;
+    terrain.terrains.push_back(vchar64::TerrainEntry { QStringLiteral("Rock"), QColor(120, 120, 120) });
+    terrain.tileMasks[1450U] = vchar64::TerrainTileMask { 1U, { 1U, 0U, 1U, 0U } };
+    state.setTerrainSetsDirect({ terrain });
+
+    // ANIM on Bank 1: TileAnimation (1,300 -> 1,301) and CharCycleAnimation (char 900).
+    vchar64::AnimationSet anims;
+    vchar64::TileAnimation tile_anim;
+    tile_anim.name = QStringLiteral("Waterfall");
+    tile_anim.bankIndex = 1;
+    tile_anim.sourceTile = 1300U;
+    tile_anim.frames.push_back(vchar64::TileAnimationFrame { 1300U, 4U });
+    tile_anim.frames.push_back(vchar64::TileAnimationFrame { 1301U, 4U });
+    anims.tileAnimations.push_back(tile_anim);
+
+    vchar64::CharCycleAnimation char_cycle;
+    char_cycle.name = QStringLiteral("Sparkle");
+    char_cycle.bankIndex = 1;
+    char_cycle.charIndex = 900U;
+    char_cycle.direction = vchar64::CycleDirection::kRight;
+    char_cycle.intervalFrames = 6U;
+    anims.charCycles.push_back(char_cycle);
+    state.setAnimationSetDirect(anims);
+
+    const QString path = temp_dir.filePath(QStringLiteral("pre_bnks_bounds.vchar64proj"));
+    QVERIFY(StateExport::saveVChar64(state, path).isOk());
+
+    State reloaded;
+    const vchar64::Result<vchar64::ImportReport> load_res = StateImport::loadVChar64(reloaded, path);
+    QVERIFY2(load_res.isOk(), qPrintable(load_res.isOk() ? QString() : load_res.error().detail));
+    QVERIFY(load_res.value().warnings.isEmpty());
+
+    QCOMPARE(reloaded.mapAt(1)[1U * 8U + 2U], uint16_t { 1499U });
+    QVERIFY(reloaded.hasFontKerning());
+    QCOMPARE(reloaded.fontKerning().glyphs.size(), size_t { 1500U });
+    QCOMPARE(reloaded.fontKerning().glyphs[1400U].advanceWidth, uint16_t { 14U });
+    QCOMPARE(reloaded.terrainSets().size(), size_t { 1U });
+    QCOMPARE(reloaded.terrainSets()[0].emptyTile, uint16_t { 1200U });
+    QVERIFY(reloaded.terrainSets()[0].tileMasks.contains(1450U));
+    QCOMPARE(reloaded.animationSet().tileAnimations.size(), size_t { 1U });
+    QCOMPARE(reloaded.animationSet().tileAnimations[0].sourceTile, uint16_t { 1300U });
+    QCOMPARE(reloaded.animationSet().tileAnimations[0].frames.size(), size_t { 2U });
+    QCOMPARE(reloaded.animationSet().tileAnimations[0].frames[1].tileIndex, uint16_t { 1301U });
+    QCOMPARE(reloaded.animationSet().charCycles.size(), size_t { 1U });
+    QCOMPARE(reloaded.animationSet().charCycles[0].charIndex, uint16_t { 900U });
+}
+
+void StateImportTest::testPerBankBnksV2MscrAndRbnkAdversarialRejection()
+{
+    QTemporaryDir temp_dir;
+    QVERIFY(temp_dir.isValid());
+
+    // Build a valid 2-bank mixed project: Bank 0 Text Hi-Res 1x1 + Bank 1 Bitmap MC 1x1,
+    // Map 0 -> Bank 0 (Text), Map 1 -> Bank 1 (Bitmap, emits MSCR).
+    State baseline;
+    baseline.setCharacterMode(State::CHARACTER_MODE_HIRES);
+    baseline.setForegroundColorMode(State::FOREGROUND_COLOR_GLOBAL);
+    baseline.setMapSize(QSize(4, 3));
+    baseline.addCharsetBank(
+        QStringLiteral("Bmp"),
+        -1,
+        nullptr,
+        -1,
+        -1,
+        State::CHARACTER_MODE_BITMAP_MULTICOLOR,
+        State::FOREGROUND_COLOR_PER_CHAR,
+        State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 });
+    baseline.mapAdd();
+    baseline.setMapBankIndex(1, 1);
+    baseline.setMapIndex(1);
+    baseline.screenColorMapPaint(QPoint(0, 0), 0x7AU);
+
+    const QString base_path = temp_dir.filePath(QStringLiteral("adv_mixed.vchar64proj"));
+    QVERIFY(StateExport::saveVChar64(baseline, base_path).isOk());
+    QFile file(base_path);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    const QByteArray valid_bytes = file.readAll();
+    file.close();
+
+    const auto replace_chunk = [&valid_bytes](const char tag[4], const QByteArray& new_payload) -> QByteArray {
+        QByteArray out = valid_bytes;
+        const qsizetype pos = out.indexOf(QByteArray::fromRawData(tag, 4));
+        if (pos < 48 || pos + 8 > out.size()) {
+            return QByteArray();
+        }
+        const quint32 orig_len = qFromLittleEndian<quint32>(
+            reinterpret_cast<const uchar*>(out.constData() + pos + 4));
+        QByteArray header(8, '\0');
+        std::memcpy(header.data(), tag, 4);
+        qToLittleEndian<quint32>(
+            static_cast<quint32>(new_payload.size()),
+            reinterpret_cast<uchar*>(header.data() + 4));
+        out.replace(pos, 8 + static_cast<qsizetype>(orig_len), header + new_payload);
+        return out;
+    };
+
+    const auto append_chunk = [](QByteArray raw, const char tag[4], const QByteArray& payload) -> QByteArray {
+        QByteArray header(8, '\0');
+        std::memcpy(header.data(), tag, 4);
+        qToLittleEndian<quint32>(
+            static_cast<quint32>(payload.size()),
+            reinterpret_cast<uchar*>(header.data() + 4));
+        raw.append(header);
+        raw.append(payload);
+        return raw;
+    };
+
+    // Transactional rollback verifier: target State must remain untouched on every load error.
+    const auto load_expect_error_transactional = [](QByteArray data) {
+        QVERIFY(!data.isEmpty());
+        State target;
+        target.setMapSize(QSize(5, 5));
+        target.setPenColorDirect(State::PEN_BACKGROUND, 9U);
+        QBuffer buffer(&data);
+        const vchar64::Result<vchar64::ImportReport> res = StateImport::loadVChar64(target, buffer);
+        QVERIFY(!res.isOk());
+        QCOMPARE(target.getMapSize(), QSize(5, 5));
+        QCOMPARE(target.basePenColor(State::PEN_BACKGROUND), uint8_t { 9U });
+    };
+
+    // Helper to synthesize a single-extra-bank BNKS v2 payload for targeted corruption.
+    const auto make_bnks_v2 = [](
+                                  uint8_t mode,
+                                  uint8_t fg_mode,
+                                  uint8_t tw,
+                                  uint8_t th,
+                                  uint8_t interleaved,
+                                  uint8_t layout,
+                                  uint16_t char_count,
+                                  uint16_t tile_count,
+                                  uint16_t colors_count,
+                                  uint8_t flags,
+                                  bool include_tile_screen_colors) -> QByteArray {
+        QByteArray p;
+        const auto u16 = [&p](uint16_t v) {
+            std::array<char, 2> b { };
+            qToLittleEndian<quint16>(v, reinterpret_cast<uchar*>(b.data()));
+            p.append(b.data(), 2);
+        };
+        p.append('\x02'); // version 2
+        p.append('\x02'); // 2 banks
+        u16(0U); // Bank 0 name len
+        u16(0U); // Bank 1 name len
+        p.append(static_cast<char>(mode));
+        p.append(static_cast<char>(fg_mode));
+        p.append(static_cast<char>(tw));
+        p.append(static_cast<char>(th));
+        p.append(static_cast<char>(interleaved));
+        p.append(static_cast<char>(layout));
+        u16(char_count);
+        p.append(static_cast<qsizetype>(char_count) * 8, '\x00');
+        u16(tile_count);
+        u16(colors_count);
+        p.append(static_cast<qsizetype>(colors_count), '\x01');
+        if (include_tile_screen_colors) {
+            p.append(static_cast<qsizetype>(colors_count), '\x10');
+        }
+        if (layout == static_cast<uint8_t>(State::TILE_LAYOUT_ARBITRARY)) {
+            const uint8_t cell_w = (char_count > 256U) ? 2U : 1U;
+            p.append(static_cast<char>(cell_w));
+            p.append(static_cast<qsizetype>(tile_count) * tw * th * cell_w, '\x00');
+        }
+        p.append(static_cast<char>(flags));
+        return p;
+    };
+
+    // 1. BNKS v2 field validation failures.
+    // Retired version = 1, invalid version = 0, future version = 3.
+    load_expect_error_transactional(replace_chunk("BNKS", QByteArray::fromRawData("\x01\x01\x00\x00", 4)));
+    load_expect_error_transactional(replace_chunk("BNKS", QByteArray::fromRawData("\x00\x01\x00\x00", 4)));
+    load_expect_error_transactional(replace_chunk("BNKS", QByteArray::fromRawData("\x03\x01\x00\x00", 4)));
+    // character_mode = 5 (out of range).
+    load_expect_error_transactional(replace_chunk("BNKS", make_bnks_v2(5U, 0U, 1U, 1U, 1U, 0U, 256U, 256U, 256U, 0U, false)));
+    // foreground_color_mode = 4 (out of range).
+    load_expect_error_transactional(replace_chunk("BNKS", make_bnks_v2(0U, 4U, 1U, 1U, 1U, 0U, 256U, 256U, 256U, 0U, false)));
+    // tile_width = 0 and tile_width = 33.
+    load_expect_error_transactional(replace_chunk("BNKS", make_bnks_v2(0U, 0U, 0U, 1U, 1U, 0U, 256U, 256U, 256U, 0U, false)));
+    load_expect_error_transactional(replace_chunk("BNKS", make_bnks_v2(0U, 0U, 33U, 1U, 1U, 0U, 256U, 256U, 256U, 0U, false)));
+    // char_interleaved = 0.
+    load_expect_error_transactional(replace_chunk("BNKS", make_bnks_v2(0U, 0U, 1U, 1U, 0U, 0U, 256U, 256U, 256U, 0U, false)));
+    // TILE_LAYOUT_FORMULA_SHEET (2) on a Bitmap bank.
+    load_expect_error_transactional(replace_chunk("BNKS", make_bnks_v2(4U, 0U, 1U, 1U, 1U, 2U, 256U, 256U, 256U, 0U, true)));
+    // char_count > 256 on a Text bank.
+    load_expect_error_transactional(replace_chunk("BNKS", make_bnks_v2(0U, 0U, 1U, 1U, 1U, 0U, 257U, 256U, 256U, 0U, false)));
+    // tile_count > 1024 on Text Arbitrary.
+    load_expect_error_transactional(replace_chunk("BNKS", make_bnks_v2(0U, 0U, 1U, 1U, 1U, 1U, 256U, 1025U, 1025U, 0U, false)));
+    // flags unknown bits 0x20 and 0x80.
+    load_expect_error_transactional(replace_chunk("BNKS", make_bnks_v2(0U, 0U, 1U, 1U, 1U, 0U, 256U, 256U, 256U, 0x20U, false)));
+    load_expect_error_transactional(replace_chunk("BNKS", make_bnks_v2(0U, 0U, 1U, 1U, 1U, 0U, 256U, 256U, 256U, 0x80U, false)));
+    // flags & 0x10 (has_char_screen_colors) on a Text bank.
+    {
+        QByteArray bad_text_screen_flag = make_bnks_v2(0U, 0U, 1U, 1U, 1U, 0U, 256U, 256U, 256U, 0x10U, false);
+        std::array<char, 2> count_b { };
+        qToLittleEndian<quint16>(256U, reinterpret_cast<uchar*>(count_b.data()));
+        bad_text_screen_flag.append(count_b.data(), 2);
+        bad_text_screen_flag.append(256, '\x10');
+        load_expect_error_transactional(replace_chunk("BNKS", bad_text_screen_flag));
+    }
+    // Truncated tile_screen_colors on a Bitmap bank.
+    load_expect_error_transactional(replace_chunk("BNKS", make_bnks_v2(4U, 0U, 1U, 1U, 1U, 0U, 256U, 256U, 256U, 0U, false)));
+    // Bitmap Arbitrary bank with char_count = 300 (> 256) but tile_table_cell_width == 1 -> reject.
+    {
+        QByteArray bad_cell_w;
+        const auto u16 = [&bad_cell_w](uint16_t v) {
+            std::array<char, 2> b { };
+            qToLittleEndian<quint16>(v, reinterpret_cast<uchar*>(b.data()));
+            bad_cell_w.append(b.data(), 2);
+        };
+        bad_cell_w.append('\x02'); // version 2
+        bad_cell_w.append('\x02'); // 2 banks
+        u16(0U);
+        u16(0U);
+        bad_cell_w.append(static_cast<char>(State::CHARACTER_MODE_BITMAP_MULTICOLOR));
+        bad_cell_w.append(static_cast<char>(State::FOREGROUND_COLOR_PER_CHAR));
+        bad_cell_w.append('\x02'); // tile_width
+        bad_cell_w.append('\x02'); // tile_height
+        bad_cell_w.append('\x01'); // interleaved
+        bad_cell_w.append(static_cast<char>(State::TILE_LAYOUT_ARBITRARY));
+        u16(300U); // char_count > 256
+        bad_cell_w.append(300 * 8, '\x00');
+        u16(2U); // tile_count
+        u16(2U); // colors_count
+        bad_cell_w.append(2, '\x01'); // tile_colors
+        bad_cell_w.append(2, '\x10'); // tile_screen_colors
+        bad_cell_w.append('\x01'); // ILLEGAL tile_table_cell_width == 1 for char_count > 256
+        bad_cell_w.append(2 * 4, '\x00');
+        bad_cell_w.append('\x00'); // flags
+        load_expect_error_transactional(replace_chunk("BNKS", bad_cell_w));
+    }
+    // Trailing garbage byte on valid Bitmap bank.
+    {
+        QByteArray valid_bmp_bnks = make_bnks_v2(4U, 2U, 1U, 1U, 1U, 0U, 256U, 256U, 256U, 0U, true);
+        valid_bmp_bnks.append('\xEE');
+        load_expect_error_transactional(replace_chunk("BNKS", valid_bmp_bnks));
+    }
+
+    // 2. MSCR adversarial failures (transactional rollback).
+    // Bad version = 2.
+    load_expect_error_transactional(replace_chunk("MSCR", QByteArray::fromRawData("\x02\x00\x00", 3)));
+    // Truncated header (2 bytes).
+    load_expect_error_transactional(replace_chunk("MSCR", QByteArray::fromRawData("\x01\x00", 2)));
+    // map_index >= num_maps (map_index = 2 when num_maps == 2).
+    {
+        QByteArray bad_idx(3 + 2 + 12, '\x00');
+        bad_idx[0] = '\x01';
+        qToLittleEndian<quint16>(1U, reinterpret_cast<uchar*>(bad_idx.data() + 1));
+        qToLittleEndian<quint16>(2U, reinterpret_cast<uchar*>(bad_idx.data() + 3));
+        load_expect_error_transactional(replace_chunk("MSCR", bad_idx));
+    }
+    // Duplicate map_index ([1, 1]).
+    {
+        QByteArray dup_idx(3 + 2 * (2 + 12), '\x00');
+        dup_idx[0] = '\x01';
+        qToLittleEndian<quint16>(2U, reinterpret_cast<uchar*>(dup_idx.data() + 1));
+        qToLittleEndian<quint16>(1U, reinterpret_cast<uchar*>(dup_idx.data() + 3));
+        qToLittleEndian<quint16>(1U, reinterpret_cast<uchar*>(dup_idx.data() + 3 + 14));
+        load_expect_error_transactional(replace_chunk("MSCR", dup_idx));
+    }
+    // Non-increasing map_index ([1, 0]).
+    {
+        QByteArray unsorted_idx(3 + 2 * (2 + 12), '\x00');
+        unsorted_idx[0] = '\x01';
+        qToLittleEndian<quint16>(2U, reinterpret_cast<uchar*>(unsorted_idx.data() + 1));
+        qToLittleEndian<quint16>(1U, reinterpret_cast<uchar*>(unsorted_idx.data() + 3));
+        qToLittleEndian<quint16>(0U, reinterpret_cast<uchar*>(unsorted_idx.data() + 3 + 14));
+        load_expect_error_transactional(replace_chunk("MSCR", unsorted_idx));
+    }
+    // Wrong payload length (1 byte short & 1 byte long).
+    {
+        QByteArray short_mscr(3 + 2 + 11, '\x00');
+        short_mscr[0] = '\x01';
+        qToLittleEndian<quint16>(1U, reinterpret_cast<uchar*>(short_mscr.data() + 1));
+        qToLittleEndian<quint16>(1U, reinterpret_cast<uchar*>(short_mscr.data() + 3));
+        load_expect_error_transactional(replace_chunk("MSCR", short_mscr));
+
+        QByteArray long_mscr(3 + 2 + 13, '\x00');
+        long_mscr[0] = '\x01';
+        qToLittleEndian<quint16>(1U, reinterpret_cast<uchar*>(long_mscr.data() + 1));
+        qToLittleEndian<quint16>(1U, reinterpret_cast<uchar*>(long_mscr.data() + 3));
+        load_expect_error_transactional(replace_chunk("MSCR", long_mscr));
+    }
+
+    // 3. MSCR missing-map recovery: empty MSCR (entry_count = 0) omits Bitmap Map 1 ->
+    //    loads cleanly with warning and default-filled screenColorMapAt(1).
+    {
+        QByteArray empty_mscr = replace_chunk("MSCR", QByteArray::fromRawData("\x01\x00\x00", 3));
+        QBuffer buffer(&empty_mscr);
+        State recovered;
+        const vchar64::Result<vchar64::ImportReport> res = StateImport::loadVChar64(recovered, buffer);
+        QVERIFY2(res.isOk(), qPrintable(res.isOk() ? QString() : res.error().detail));
+        QVERIFY(!res.value().warnings.isEmpty());
+        QCOMPARE(recovered.screenColorMapAt(0), nullptr);
+        QVERIFY(recovered.screenColorMapAt(1) != nullptr);
+        QCOMPARE(recovered.screenColorMapAt(1)->size(), size_t { 12U });
+        QCOMPARE((*recovered.screenColorMapAt(1))[0U], State::kDefaultScreenColor);
+    }
+
+    // 4. RBNK incompatible override recovery: inject RBNK assigning Bitmap Bank 1 to
+    //    room 0 of Text Map 0 -> loads cleanly with warning and discards override.
+    {
+        QByteArray rbnk_payload(10, '\x00');
+        rbnk_payload[0] = '\x01';
+        qToLittleEndian<quint32>(1U, reinterpret_cast<uchar*>(rbnk_payload.data() + 1));
+        qToLittleEndian<quint16>(0U, reinterpret_cast<uchar*>(rbnk_payload.data() + 5)); // map 0 (Text)
+        qToLittleEndian<quint16>(0U, reinterpret_cast<uchar*>(rbnk_payload.data() + 7)); // room 0
+        rbnk_payload[9] = '\x01'; // bank 1 (Bitmap)
+        QByteArray with_bad_rbnk = append_chunk(valid_bytes, "RBNK", rbnk_payload);
+
+        QBuffer buffer(&with_bad_rbnk);
+        State recovered;
+        const vchar64::Result<vchar64::ImportReport> res = StateImport::loadVChar64(recovered, buffer);
+        QVERIFY2(res.isOk(), qPrintable(res.isOk() ? QString() : res.error().detail));
+        QVERIFY(!res.value().warnings.isEmpty());
+        QVERIFY(recovered.roomBankOverridesForMap(0).empty());
     }
 }
 

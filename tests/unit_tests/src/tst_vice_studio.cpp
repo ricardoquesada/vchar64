@@ -310,6 +310,7 @@ private slots:
     void testWave3VicClusterPassBScanSessionClearAndCapacity();
     void testPonytailAuditWave5ViceRegressions();
     void testPonytailAudit1x1PerTileColorsAndVic2ScModule();
+    void testViceMergeCrossModeAddNewBankAndNewMapTab();
 };
 
 void TestViceStudio::initTestCase()
@@ -7681,6 +7682,213 @@ void TestViceStudio::testPonytailAudit1x1PerTileColorsAndVic2ScModule()
         const vchar64::Result<std::shared_ptr<const vchar64::vice::ViceSnapshot>> truncated_snapshot
             = vchar64::vice::ViceSnapshot::loadFromDevice(truncated_buffer);
         QVERIFY(!truncated_snapshot.isOk());
+    }
+}
+
+void TestViceStudio::testViceMergeCrossModeAddNewBankAndNewMapTab()
+{
+    // 1. Build a Text Hi-Res target project (Bank 0, Map 0) and a Bitmap Multicolor VICE payload.
+    State target(QString(), QSize(10, 6));
+    target.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
+    target.setForegroundColorModeDirect(State::FOREGROUND_COLOR_GLOBAL);
+    target.clearUndoStack();
+
+    vchar64::ViceMergePayload bitmap_payload;
+    bitmap_payload.isBitmapSource = true;
+    bitmap_payload.characterMode = State::CHARACTER_MODE_BITMAP_MULTICOLOR;
+    bitmap_payload.foregroundColorMode = State::FOREGROUND_COLOR_PER_CHAR;
+    bitmap_payload.primaryCharsetBankName = QStringLiteral("Title Bitmap");
+    bitmap_payload.tileProperties = State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 };
+    bitmap_payload.charset = State::makeDefaultCharsetBuffer(800);
+    bitmap_payload.charset[799U * 8U] = 0xAAU;
+    bitmap_payload.mapSize = QSize(40, 25);
+    bitmap_payload.mapCells.resize(1000U);
+    bitmap_payload.colorCells.resize(1000U);
+    bitmap_payload.screenColorCells.resize(1000U);
+    for (size_t i = 0U; i < 1000U; ++i) {
+        bitmap_payload.mapCells[i] = static_cast<uint16_t>(i % 800U);
+        bitmap_payload.colorCells[i] = static_cast<uint8_t>((i + 1U) & 0x0FU);
+        bitmap_payload.screenColorCells[i] = static_cast<uint8_t>((0x30U + (i & 0x0FU)) & 0xFFU);
+    }
+
+    // In-place compatibility contract stays false for Bitmap <-> Text (preserving existing dialog behavior).
+    const vchar64::ViceMergeCompatibility compat = vchar64::CheckViceMergeCompatibility(target, bitmap_payload);
+    QVERIFY(!compat.canMergeCharset);
+    QVERIFY(!compat.canMergeMap);
+
+    // 2. Negative validation: cross-mode kAddNewBank paired with kReplaceActiveMap must be rejected with zero undo commands.
+    {
+        vchar64::ViceMergeSelection bad_selection;
+        bad_selection.importCharset = true;
+        bad_selection.charsetMode = vchar64::ViceCharsetMergeMode::kAddNewBank;
+        bad_selection.importMap = true;
+        bad_selection.mapMode = vchar64::ViceMapMergeMode::kReplaceActiveMap;
+        const vchar64::Result<vchar64::ImportReport> rejected
+            = vchar64::ApplyViceMergeToState(target, bitmap_payload, bad_selection);
+        QVERIFY(!rejected.isOk());
+        QCOMPARE(target.getUndoStack()->count(), 0);
+        QCOMPARE(target.bankCount(), 1);
+        QCOMPARE(target.getMapCount(), 1);
+    }
+
+    // 3. Cross-mode merge via kAddNewBank + kAddNewMapTab succeeds atomically with exact screenColorCells and single-undo revert!
+    {
+        vchar64::ViceMergeSelection selection;
+        selection.importCharset = true;
+        selection.charsetMode = vchar64::ViceCharsetMergeMode::kAddNewBank;
+        selection.importMap = true;
+        selection.mapMode = vchar64::ViceMapMergeMode::kAddNewMapTab;
+        selection.newMapName = QStringLiteral("Title Screen");
+
+        const vchar64::Result<vchar64::ImportReport> merged
+            = vchar64::ApplyViceMergeToState(target, bitmap_payload, selection);
+        QVERIFY2(merged.isOk(), qPrintable(merged.isOk() ? QString() : merged.error().detail));
+        QCOMPARE(target.bankCount(), 2);
+        QCOMPARE(target.getMapCount(), 2);
+        QCOMPARE(target.getMapIndex(), 1);
+        QCOMPARE(target.mapBankIndex(0), 0);
+        QCOMPARE(target.mapBankIndex(1), 1);
+        QCOMPARE(target.characterModeForBank(0), State::CHARACTER_MODE_HIRES);
+        QCOMPARE(target.characterModeForBank(1), State::CHARACTER_MODE_BITMAP_MULTICOLOR);
+        QCOMPARE(target.foregroundColorModeForBank(1), State::FOREGROUND_COLOR_PER_CHAR);
+        QCOMPARE(target.activeCharCountForBank(1), 800);
+        QCOMPARE(target.getCharsetBufferForBank(1)[799U * 8U], uint8_t { 0xAAU });
+        QCOMPARE(target.screenColorMapAt(0), nullptr);
+        QVERIFY(target.screenColorMapAt(1) != nullptr);
+        QCOMPARE(*target.screenColorMapAt(1), bitmap_payload.screenColorCells);
+        QCOMPARE(target.mapAt(1)[799U], uint16_t { 799U });
+        QCOMPARE(target.getUndoStack()->count(), 1);
+
+        // Single undo reverts the entire cross-mode merge cleanly.
+        target.undo();
+        QCOMPARE(target.bankCount(), 1);
+        QCOMPARE(target.getMapCount(), 1);
+        QCOMPARE(target.characterModeForBank(0), State::CHARACTER_MODE_HIRES);
+        QCOMPARE(target.screenColorMapAt(0), nullptr);
+    }
+
+    // 3b. Cross-mode merge with importVicColors = true:
+    //     (a) Bitmap MC merged into Text MC updates only $D021 and preserves $D022/$D023/$D024.
+    {
+        State text_mc_target(QString(), QSize(10, 6));
+        text_mc_target.setCharacterModeDirect(State::CHARACTER_MODE_MULTICOLOR);
+        text_mc_target.setForegroundColorModeDirect(State::FOREGROUND_COLOR_GLOBAL);
+        text_mc_target.setPenColorDirect(State::PEN_BACKGROUND, 0x00U);
+        text_mc_target.setPenColorDirect(State::PEN_MULTICOLOR1, 0x03U);
+        text_mc_target.setPenColorDirect(State::PEN_MULTICOLOR2, 0x05U);
+        text_mc_target.setPenColorDirect(State::PEN_BACKGROUND3, 0x07U);
+        text_mc_target.clearUndoStack();
+
+        vchar64::ViceMergePayload bmp_mc_with_vic = bitmap_payload;
+        bmp_mc_with_vic.vicBgColors = { 0x02U, 0x09U, 0x0AU, 0x0CU };
+
+        vchar64::ViceMergeSelection selection;
+        selection.importCharset = true;
+        selection.charsetMode = vchar64::ViceCharsetMergeMode::kAddNewBank;
+        selection.importMap = true;
+        selection.mapMode = vchar64::ViceMapMergeMode::kAddNewMapTab;
+        selection.importVicColors = true;
+        selection.newMapName = QStringLiteral("Title Bitmap MC");
+
+        const vchar64::Result<vchar64::ImportReport> merged
+            = vchar64::ApplyViceMergeToState(text_mc_target, bmp_mc_with_vic, selection);
+        QVERIFY2(merged.isOk(), qPrintable(merged.isOk() ? QString() : merged.error().detail));
+        QCOMPARE(text_mc_target.getGlobalColorForPen(State::PEN_BACKGROUND), 0x02);
+        QCOMPARE(text_mc_target.getGlobalColorForPen(State::PEN_MULTICOLOR1), 0x03);
+        QCOMPARE(text_mc_target.getGlobalColorForPen(State::PEN_MULTICOLOR2), 0x05);
+        QCOMPARE(text_mc_target.getGlobalColorForPen(State::PEN_BACKGROUND3), 0x07);
+        text_mc_target.undo();
+        QCOMPARE(text_mc_target.bankCount(), 1);
+        QCOMPARE(text_mc_target.getGlobalColorForPen(State::PEN_BACKGROUND), 0x00);
+
+        // Bitmap Hi-Res snapshot merged with importVicColors = true into Text MC must be rejected.
+        vchar64::ViceMergePayload bmp_hires_with_vic = bmp_mc_with_vic;
+        bmp_hires_with_vic.characterMode = State::CHARACTER_MODE_BITMAP_HIRES;
+        const vchar64::Result<vchar64::ImportReport> rejected
+            = vchar64::ApplyViceMergeToState(text_mc_target, bmp_hires_with_vic, selection);
+        QVERIFY(!rejected.isOk());
+        QCOMPARE(text_mc_target.bankCount(), 1);
+    }
+
+    // 3c. Cross-mode merge with importVicColors = true:
+    //     (b) Text MC snapshot merged into Bitmap Hi-Res project succeeds and applies $D021-$D024.
+    {
+        State bmp_hires_target(QString(), QSize(40, 25));
+        bmp_hires_target.setCharacterModeDirect(State::CHARACTER_MODE_BITMAP_HIRES);
+        bmp_hires_target.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR);
+        bmp_hires_target.setPenColorDirect(State::PEN_BACKGROUND, 0x00U);
+        bmp_hires_target.setPenColorDirect(State::PEN_MULTICOLOR1, 0x01U);
+        bmp_hires_target.setPenColorDirect(State::PEN_MULTICOLOR2, 0x06U);
+        bmp_hires_target.setPenColorDirect(State::PEN_BACKGROUND3, 0x02U);
+        bmp_hires_target.clearUndoStack();
+
+        vchar64::ViceMergePayload text_mc_payload;
+        text_mc_payload.isBitmapSource = false;
+        text_mc_payload.characterMode = State::CHARACTER_MODE_MULTICOLOR;
+        text_mc_payload.foregroundColorMode = State::FOREGROUND_COLOR_GLOBAL;
+        text_mc_payload.primaryCharsetBankName = QStringLiteral("Level Text MC");
+        text_mc_payload.tileProperties = State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 };
+        text_mc_payload.charset = State::makeDefaultCharsetBuffer(256);
+        text_mc_payload.mapSize = QSize(10, 6);
+        text_mc_payload.mapCells.assign(60U, uint16_t { 5U });
+        text_mc_payload.colorCells.assign(60U, uint8_t { 0x0EU });
+        text_mc_payload.vicBgColors = { 0x04U, 0x08U, 0x0DU, 0x0EU };
+
+        vchar64::ViceMergeSelection selection;
+        selection.importCharset = true;
+        selection.charsetMode = vchar64::ViceCharsetMergeMode::kAddNewBank;
+        selection.importMap = true;
+        selection.mapMode = vchar64::ViceMapMergeMode::kAddNewMapTab;
+        selection.importVicColors = true;
+        selection.newMapName = QStringLiteral("Level 1");
+
+        const vchar64::Result<vchar64::ImportReport> merged
+            = vchar64::ApplyViceMergeToState(bmp_hires_target, text_mc_payload, selection);
+        QVERIFY2(merged.isOk(), qPrintable(merged.isOk() ? QString() : merged.error().detail));
+        QCOMPARE(bmp_hires_target.bankCount(), 2);
+        QCOMPARE(bmp_hires_target.getMapCount(), 2);
+        QCOMPARE(bmp_hires_target.characterModeForBank(1), State::CHARACTER_MODE_MULTICOLOR);
+        QCOMPARE(bmp_hires_target.getGlobalColorForPen(State::PEN_BACKGROUND), 0x04);
+        QCOMPARE(bmp_hires_target.getGlobalColorForPen(State::PEN_MULTICOLOR1), 0x08);
+        QCOMPARE(bmp_hires_target.getGlobalColorForPen(State::PEN_MULTICOLOR2), 0x0D);
+        QCOMPARE(bmp_hires_target.getGlobalColorForPen(State::PEN_BACKGROUND3), 0x0E);
+
+        bmp_hires_target.undo();
+        QCOMPARE(bmp_hires_target.bankCount(), 1);
+        QCOMPARE(bmp_hires_target.getMapCount(), 1);
+        QCOMPARE(bmp_hires_target.getGlobalColorForPen(State::PEN_BACKGROUND), 0x00);
+        QCOMPARE(bmp_hires_target.getGlobalColorForPen(State::PEN_MULTICOLOR1), 0x01);
+        QCOMPARE(bmp_hires_target.getGlobalColorForPen(State::PEN_MULTICOLOR2), 0x06);
+        QCOMPARE(bmp_hires_target.getGlobalColorForPen(State::PEN_BACKGROUND3), 0x02);
+    }
+
+    // 4. ViceRipSession multi-bank finalize populates per-bank characterMode, foregroundColorMode, and tileProperties.
+    {
+        const vchar64::Result<std::shared_ptr<const vchar64::vice::ViceSnapshot>> seuck_snap
+            = MakeSyntheticSeuckSnapshot();
+        QVERIFY2(seuck_snap.isOk(), qPrintable(seuck_snap.isOk() ? QString() : seuck_snap.error().detail));
+
+        vchar64::vice::ViceRipSession session;
+        session.setSnapshot(seuck_snap.value());
+        vchar64::vice::ViceRipConfig config = vchar64::vice::ViceRipSession::makeDefaultConfig(*seuck_snap.value());
+        config.charsetOrBitmapAddress = 0xF800U;
+        config.tileSize = QSize(2, 2);
+        config.tileCount = 32;
+        session.setConfig(config);
+        session.setExtraCharsetAddresses({ 0x3000U });
+        QVERIFY(session.syncDirtyStages() != 0U);
+
+        vchar64::ViceMergeSelection full_sel;
+        full_sel.importCharset = true;
+        full_sel.importTileset = true;
+        full_sel.importMap = true;
+        const vchar64::Result<std::unique_ptr<State>> finalized = session.buildFinalizedNewProjectState(full_sel);
+        QVERIFY2(finalized.isOk(), qPrintable(finalized.isOk() ? QString() : finalized.error().detail));
+        const State& ripped = *finalized.value();
+        QCOMPARE(ripped.bankCount(), 2);
+        QCOMPARE(ripped.characterModeForBank(1), ripped.characterModeForBank(0));
+        QCOMPARE(ripped.foregroundColorModeForBank(1), ripped.foregroundColorModeForBank(0));
+        QCOMPARE(ripped.tilePropertiesForBank(1), ripped.tilePropertiesForBank(0));
     }
 }
 

@@ -497,8 +497,8 @@ void CutCommand::redo()
             _copyRange.blockSize,
             _copyRange.count);
         if (!_captured) {
-            _applyColor = (_state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR);
-            _applyScreenColor = _applyColor && !_state->screenColorMaps().empty();
+            _applyColor = (_state->foregroundColorModeForMap(_mapIndex) == State::FOREGROUND_COLOR_PER_CHAR);
+            _applyScreenColor = _applyColor && (_state->screenColorMapAt(_mapIndex) != nullptr);
             if (!affected.isEmpty()) {
                 _beforeMap = _state->captureMapPatch(affected);
             }
@@ -1199,7 +1199,7 @@ void SetTilePropertiesCommand::undo()
             &_oldTileNames,
             &_oldTerrainSets,
             &_oldAnimationSet,
-            _oldBanks.empty() ? nullptr : &_oldBanks);
+            _oldRoomBankOverrides.empty() ? nullptr : &_oldRoomBankOverrides);
     }
 }
 
@@ -1215,9 +1215,7 @@ void SetTilePropertiesCommand::redo()
         _oldTileNames = _state->tileNames();
         _oldTerrainSets = _state->terrainSets();
         _oldAnimationSet = _state->animationSet();
-        if (_state->bankCount() > 1) {
-            _oldBanks = _state->captureAllCharsetBanks();
-        }
+        _oldRoomBankOverrides = _state->roomBankOverrides();
         _captured = true;
     } else {
         EnsureActiveBank(_state, _bankIndex);
@@ -1284,6 +1282,7 @@ void SetCharacterModeCommand::undo()
     if (!_captured) {
         return;
     }
+    EnsureActiveBank(_state, _bankIndex);
     if (_hasBitmapSnapshot) {
         _state->_restoreCharacterModeSnapshot(
             _old,
@@ -1303,37 +1302,22 @@ void SetCharacterModeCommand::undo()
             &_oldTileTags,
             &_oldTileNames,
             &_oldTerrainSets,
-            &_oldAnimationSet);
-        if (_oldBanks.size() > 1U) {
-            _state->_restoreAllBanksState(
-                _oldBanks,
-                _oldActiveBankIndex,
-                _oldMapBankIndices,
-                _oldRoomBankOverrides,
-                &_oldTerrainSets,
-                &_oldAnimationSet,
-                &_oldFontKerning);
-        }
+            &_oldAnimationSet,
+            &_oldRoomBankOverrides);
         return;
     }
-    _state->_setCharacterMode(_old);
+    _state->_setCharacterMode(_old, &_oldRoomBankOverrides, &_oldMaps);
 }
 
 void SetCharacterModeCommand::redo()
 {
     if (!_captured) {
+        _bankIndex = _state->activeBankIndex();
         _old = _state->characterMode();
         _hasBitmapSnapshot = State::isBitmapMode(_old) || State::isBitmapMode(_new);
+        _oldMaps = _state->maps();
+        _oldRoomBankOverrides = _state->roomBankOverrides();
         if (_hasBitmapSnapshot) {
-            if (_state->bankCount() > 1) {
-                _oldBanks = _state->captureAllCharsetBanks();
-                _oldActiveBankIndex = _state->activeBankIndex();
-                _oldMapBankIndices = _state->mapBankIndices();
-                _oldRoomBankOverrides.clear();
-                for (int i = 0; i < _state->getMapCount(); ++i) {
-                    _oldRoomBankOverrides.push_back(_state->roomBankOverridesForMap(i));
-                }
-            }
             _oldCharset = _state->charset();
             _oldTileColors = _state->tileColors();
             _oldTileScreenColors = _state->tileScreenColors();
@@ -1345,7 +1329,6 @@ void SetCharacterModeCommand::redo()
             _oldScreenColorMaps = _state->screenColorMaps();
             _oldTileTable = _state->tileTable();
             _oldTileProperties = _state->tileProperties();
-            _oldMaps = _state->maps();
             _oldFontKerning = _state->fontKerning();
             _oldTerrainSets = _state->terrainSets();
             _oldAnimationSet = _state->animationSet();
@@ -1353,6 +1336,8 @@ void SetCharacterModeCommand::redo()
             _oldTileIndex = _state->getTileIndex();
         }
         _captured = true;
+    } else {
+        EnsureActiveBank(_state, _bankIndex);
     }
     _state->_setCharacterMode(_new);
 }
@@ -1384,9 +1369,7 @@ void SetColorCommand::undo()
         if (_targetsGlobalPen && _state->getMapIndex() != _mapIndex) {
             _state->_setMapIndex(_mapIndex);
         }
-        if (!_targetsGlobalPen) {
-            EnsureActiveBank(_state, _bankIndex);
-        }
+        EnsureActiveBank(_state, _bankIndex);
         if (_isCharTarget) {
             _state->_setColorForPenForChar(_pen, _old, _tileIdx);
         } else {
@@ -1413,9 +1396,7 @@ void SetColorCommand::redo()
         if (_targetsGlobalPen && _state->getMapIndex() != _mapIndex) {
             _state->_setMapIndex(_mapIndex);
         }
-        if (!_targetsGlobalPen) {
-            EnsureActiveBank(_state, _bankIndex);
-        }
+        EnsureActiveBank(_state, _bankIndex);
         // Pin negative default indices on first execution so later undo/redo
         // targets the original tile/char even after the user changes selection.
         if (_tileIdx < 0) {
@@ -1444,9 +1425,10 @@ void SetColorCommand::redo()
             _old = _state->getColorForPen(_pen, _tileIdx);
         }
         _captured = true;
-    } else if (_targetsGlobalPen && _state->getMapIndex() != _mapIndex) {
-        _state->_setMapIndex(_mapIndex);
-    } else if (!_targetsGlobalPen) {
+    } else {
+        if (_targetsGlobalPen && _state->getMapIndex() != _mapIndex) {
+            _state->_setMapIndex(_mapIndex);
+        }
         EnsureActiveBank(_state, _bankIndex);
     }
     if (_isCharTarget) {
@@ -1470,15 +1452,21 @@ SetForegroundColorMode::SetForegroundColorMode(
 void SetForegroundColorMode::undo()
 {
     if (_captured) {
-        _state->_setForegroundColorMode(_oldMode);
+        EnsureActiveBank(_state, _bankIndex);
+        _state->_setForegroundColorMode(_oldMode, &_oldRoomBankOverrides, &_oldMaps);
     }
 }
 
 void SetForegroundColorMode::redo()
 {
     if (!_captured) {
+        _bankIndex = _state->activeBankIndex();
         _oldMode = _state->getForegroundColorMode();
+        _oldRoomBankOverrides = _state->roomBankOverrides();
+        _oldMaps = _state->maps();
         _captured = true;
+    } else {
+        EnsureActiveBank(_state, _bankIndex);
     }
     _state->_setForegroundColorMode(_mode);
 }
@@ -1566,9 +1554,9 @@ void FillMapCommand::redo()
             return;
         }
         _targetTile = active_map[start_linear];
-        _applyColor = (_state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR);
+        _applyColor = (_state->foregroundColorModeForMap(_mapIndex) == State::FOREGROUND_COLOR_PER_CHAR);
         _fgColor = static_cast<uint8_t>(_state->getGlobalColorForPen(State::PEN_FOREGROUND));
-        _applyScreenColor = _applyColor && !_state->screenColorMaps().empty();
+        _applyScreenColor = _applyColor && (_state->screenColorMapAt(_mapIndex) != nullptr);
         _screenColor = ActiveGlobalScreenColor(*_state);
         _before = _state->captureMapPatch(_plan.bounds);
         _captured = true;
@@ -1622,9 +1610,9 @@ void PaintMapCommand::redo()
     // Capture `_applyColor`, `_fgColor`, and pre-stroke cell state on initial redo()
     // so undoing, changing the foreground pen, and redoing stamps the original color.
     if (!_captured && !_points.isEmpty() && _state->isValidMapCoord(_points.first())) {
-        _applyColor = (_state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR);
+        _applyColor = (_state->foregroundColorModeForMap(_mapIndex) == State::FOREGROUND_COLOR_PER_CHAR);
         _fgColor = static_cast<uint8_t>(_state->getGlobalColorForPen(State::PEN_FOREGROUND));
-        _hasScreenColors = !_state->screenColorMaps().empty();
+        _hasScreenColors = (_state->screenColorMapAt(_mapIndex) != nullptr);
         _applyScreenColor = _applyColor && _hasScreenColors;
         _screenColor = ActiveGlobalScreenColor(*_state);
         const State::SparseMapCell before_cell = _state->captureSparseMapCell(_points.first());
@@ -1773,9 +1761,9 @@ void FillMapRectCommand::redo()
     }
 
     if (!_captured) {
-        _applyColor = (_state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR);
+        _applyColor = (_state->foregroundColorModeForMap(_mapIndex) == State::FOREGROUND_COLOR_PER_CHAR);
         _fgColor = static_cast<uint8_t>(_state->getGlobalColorForPen(State::PEN_FOREGROUND));
-        _applyScreenColor = _applyColor && !_state->screenColorMaps().empty();
+        _applyScreenColor = _applyColor && (_state->screenColorMapAt(_mapIndex) != nullptr);
         _screenColor = ActiveGlobalScreenColor(*_state);
         _before = _state->captureMapPatch(clipped);
         _captured = true;
@@ -1818,9 +1806,9 @@ void FillMapRectIncrementalCommand::redo()
     }
 
     if (!_captured) {
-        _applyColor = (_state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR);
+        _applyColor = (_state->foregroundColorModeForMap(_mapIndex) == State::FOREGROUND_COLOR_PER_CHAR);
         _fgColor = static_cast<uint8_t>(_state->getGlobalColorForPen(State::PEN_FOREGROUND));
-        _applyScreenColor = _applyColor && !_state->screenColorMaps().empty();
+        _applyScreenColor = _applyColor && (_state->screenColorMapAt(_mapIndex) != nullptr);
         _screenColor = ActiveGlobalScreenColor(*_state);
         _before = _state->captureMapPatch(clipped);
         _captured = true;
@@ -1941,14 +1929,19 @@ void ModifyMapRowColCommand::redo()
             }
             if (map_slot < _state->screenColorMaps().size()) {
                 const State::ScreenColorMapBuffer& screen_color_buffer = _state->screenColorMaps()[map_slot];
-                State::ScreenColorMapBuffer screen_slice(static_cast<size_t>(width), State::kDefaultScreenColor);
-                if (row_offset + static_cast<size_t>(width) <= screen_color_buffer.size()) {
-                    std::copy_n(
-                        screen_color_buffer.data() + row_offset,
-                        static_cast<size_t>(width),
-                        screen_slice.data());
+                if (screen_color_buffer.empty()) {
+                    // Push an empty placeholder so uniform-map `slice_index == map_index` stays aligned on undo().
+                    _deletedScreenColorMaps.emplace_back();
+                } else {
+                    State::ScreenColorMapBuffer screen_slice(static_cast<size_t>(width), State::kDefaultScreenColor);
+                    if (row_offset + static_cast<size_t>(width) <= screen_color_buffer.size()) {
+                        std::copy_n(
+                            screen_color_buffer.data() + row_offset,
+                            static_cast<size_t>(width),
+                            screen_slice.data());
+                    }
+                    _deletedScreenColorMaps.push_back(std::move(screen_slice));
                 }
-                _deletedScreenColorMaps.push_back(std::move(screen_slice));
             }
         };
 
@@ -1978,15 +1971,20 @@ void ModifyMapRowColCommand::redo()
             }
             if (map_slot < _state->screenColorMaps().size()) {
                 const State::ScreenColorMapBuffer& screen_color_buffer = _state->screenColorMaps()[map_slot];
-                State::ScreenColorMapBuffer screen_slice(static_cast<size_t>(height), State::kDefaultScreenColor);
-                for (int row = 0; row < height; ++row) {
-                    const size_t cell_index = static_cast<size_t>(row) * static_cast<size_t>(width)
-                        + static_cast<size_t>(_resolvedIndex);
-                    if (cell_index < screen_color_buffer.size()) {
-                        screen_slice[static_cast<size_t>(row)] = screen_color_buffer[cell_index];
+                if (screen_color_buffer.empty()) {
+                    // Push an empty placeholder so uniform-map `slice_index == map_index` stays aligned on undo().
+                    _deletedScreenColorMaps.emplace_back();
+                } else {
+                    State::ScreenColorMapBuffer screen_slice(static_cast<size_t>(height), State::kDefaultScreenColor);
+                    for (int row = 0; row < height; ++row) {
+                        const size_t cell_index = static_cast<size_t>(row) * static_cast<size_t>(width)
+                            + static_cast<size_t>(_resolvedIndex);
+                        if (cell_index < screen_color_buffer.size()) {
+                            screen_slice[static_cast<size_t>(row)] = screen_color_buffer[cell_index];
+                        }
                     }
+                    _deletedScreenColorMaps.push_back(std::move(screen_slice));
                 }
-                _deletedScreenColorMaps.push_back(std::move(screen_slice));
             }
         };
 
@@ -2116,7 +2114,7 @@ void ClearMapCommand::redo()
     if (!_captured) {
         _mapSize = _state->getMapSize();
         _oldMap = _state->getMapBuffer();
-        _applyColor = (_state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR);
+        _applyColor = (_state->foregroundColorModeForMap(_mapIndex) == State::FOREGROUND_COLOR_PER_CHAR);
         _fgColor = static_cast<uint8_t>(_state->getGlobalColorForPen(State::PEN_FOREGROUND));
         if (_applyColor) {
             _oldColorMap = _state->getColorMapBuffer();
@@ -2199,7 +2197,7 @@ void AddMapCommand::redo()
                 * static_cast<size_t>(_initialMapSize.height());
             _initialMap.assign(cell_count, 0U);
             _initialColorMap.assign(cell_count, State::TILE_COLORS_DEFAULT);
-            if (!_state->screenColorMaps().empty()) {
+            if (_state->isBitmapModeForBank(_initialMapBankIndex)) {
                 _initialScreenColorMap.assign(cell_count, State::kDefaultScreenColor);
             }
         } else {
@@ -2342,14 +2340,7 @@ void OptimizeAssetsCommand::redo()
     // Lazily snapshot `_before` on first execution, then replay immutable `_after`
     // deterministically on initial push and every subsequent `redo()`.
     if (!_captured) {
-        const State::TileProperties current_props = _state->tileProperties();
-        const bool multi_bank_layout_change = !_after.optimizeAllBanks
-            && _state->supportsCharsetBanks()
-            && _state->bankCount() > 1
-            && (_after.tileProperties.layoutMode != current_props.layoutMode
-                || _after.tileProperties.size != current_props.size
-                || _after.tileProperties.interleaved != current_props.interleaved);
-        const bool capture_all_banks = _after.optimizeAllBanks || multi_bank_layout_change;
+        const bool capture_all_banks = _after.optimizeAllBanks;
         _before.optimizeAllBanks = capture_all_banks;
         _before.targetBankIndex = _after.targetBankIndex;
         _before.activeBankIndex = _state->activeBankIndex();
@@ -2754,7 +2745,7 @@ PaintMapCellsCommand::PaintMapCellsCommand(
     , _mapIndex(state->getMapIndex())
     , _edits(std::move(edits))
     , _mergeable(mergeable)
-    , _restoreScreenColors(state->isBitmapMode())
+    , _restoreScreenColors(state->isBitmapModeForMap(state->getMapIndex()))
 {
     setText(text.isEmpty() ? QObject::tr("Paint Map Cells") : text);
 }
@@ -3390,11 +3381,22 @@ void AddCharsetBankCommand::undo()
     if (!_captured) {
         return;
     }
+    // Restore the assigned map/room BEFORE removing the inserted bank so
+    // `_removeCharsetBank` never remaps `_assignToMap` to Bank 0.
     if (_assignToMap >= 0 && _assignToMap < _state->getMapCount()) {
         if (_assignToRoom >= 0) {
-            _state->_setRoomBankOverride(_assignToMap, _assignToRoom, _previousRoomBank);
+            _state->_restoreRoomBankOverride(
+                _assignToMap,
+                _assignToRoom,
+                _previousRoomBank,
+                &_previousMapBuffer);
         } else {
-            _state->_setMapBankIndex(_assignToMap, _previousMapBank);
+            _state->_restoreMapBankState(
+                _assignToMap,
+                _previousMapBank,
+                &_previousMapBuffer,
+                &_previousScreenColorMap,
+                &_previousRoomBankOverrides);
         }
     }
     _state->_removeCharsetBank(_insertIndex, _previousActiveBank);
@@ -3407,6 +3409,14 @@ void AddCharsetBankCommand::redo()
         _previousActiveBank = _state->activeBankIndex();
         if (_assignToMap >= 0 && _assignToMap < _state->getMapCount()) {
             _previousMapBank = _state->mapBankIndex(_assignToMap);
+            _previousMapBuffer = _state->mapAt(_assignToMap);
+            if (const State::ScreenColorMapBuffer* const screen_map = _state->screenColorMapAt(_assignToMap);
+                screen_map != nullptr) {
+                _previousScreenColorMap = *screen_map;
+            } else {
+                _previousScreenColorMap.clear();
+            }
+            _previousRoomBankOverrides = _state->roomBankOverridesForMap(_assignToMap);
             if (_assignToRoom >= 0) {
                 _previousRoomBank = _state->roomBankOverride(_assignToRoom, _assignToMap);
             }
@@ -3447,7 +3457,8 @@ void DeleteCharsetBankCommand::undo()
         &_beforeTerrainSets,
         &_beforeAnimationSet,
         &_beforeFontKerning,
-        &_beforeMaps);
+        &_beforeMaps,
+        &_beforeScreenColorMaps);
 }
 
 void DeleteCharsetBankCommand::redo()
@@ -3461,6 +3472,7 @@ void DeleteCharsetBankCommand::redo()
             _beforeRoomBanks.push_back(_state->roomBankOverridesForMap(i));
         }
         _beforeMaps = _state->maps();
+        _beforeScreenColorMaps = _state->screenColorMaps();
         _beforeFontKerning = _state->fontKerning();
         _beforeTerrainSets = _state->terrainSets();
         _beforeAnimationSet = _state->animationSet();
@@ -3537,7 +3549,12 @@ SetMapBankCommand::SetMapBankCommand(
 void SetMapBankCommand::undo()
 {
     if (_captured) {
-        _state->_setMapBankIndex(_mapIndex, _before);
+        _state->_restoreMapBankState(
+            _mapIndex,
+            _before,
+            &_oldMapBuffer,
+            &_oldScreenColorMap,
+            &_oldRoomBankOverrides);
     }
 }
 
@@ -3545,6 +3562,14 @@ void SetMapBankCommand::redo()
 {
     if (!_captured) {
         _before = _state->mapBankIndex(_mapIndex);
+        _oldMapBuffer = _state->mapAt(_mapIndex);
+        if (const State::ScreenColorMapBuffer* const screen_map = _state->screenColorMapAt(_mapIndex);
+            screen_map != nullptr) {
+            _oldScreenColorMap = *screen_map;
+        } else {
+            _oldScreenColorMap.clear();
+        }
+        _oldRoomBankOverrides = _state->roomBankOverridesForMap(_mapIndex);
         _captured = true;
     }
     _state->_setMapBankIndex(_mapIndex, _after);
@@ -3570,7 +3595,7 @@ SetRoomBankOverrideCommand::SetRoomBankOverrideCommand(
 void SetRoomBankOverrideCommand::undo()
 {
     if (_captured) {
-        _state->_setRoomBankOverride(_mapIndex, _roomIndex, _before);
+        _state->_restoreRoomBankOverride(_mapIndex, _roomIndex, _before, &_oldMapBuffer);
     }
 }
 
@@ -3578,6 +3603,7 @@ void SetRoomBankOverrideCommand::redo()
 {
     if (!_captured) {
         _before = _state->roomBankOverride(_roomIndex, _mapIndex);
+        _oldMapBuffer = _state->mapAt(_mapIndex);
         _captured = true;
     }
     _state->_setRoomBankOverride(_mapIndex, _roomIndex, _after);
