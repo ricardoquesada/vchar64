@@ -54,9 +54,20 @@ jobs:
           mkdir -p AppDir/usr/share/icons/hicolor/512x512/apps
 
           # Copy binaries and resources
-          cp build/src/vchar64 AppDir/usr/bin/
+          cp build/src/vchar64 build/src/vchar64-cli AppDir/usr/bin/
           cp moe.retro.vchar64.desktop AppDir/usr/share/applications/vchar64.desktop
           cp src/res/logo512.png AppDir/usr/share/icons/hicolor/512x512/apps/vchar64.png
+
+          # Dispatch to vchar64-cli when invoked via a vchar64-cli symlink
+          cat <<'EOF' > AppDir/AppRun
+          #!/bin/sh
+          HERE="$(dirname "$(readlink -f "$0")")"
+          case "$(basename "${ARGV0:-$0}")" in
+            vchar64-cli*) exec "$HERE/usr/bin/vchar64-cli" "$@" ;;
+            *) exec "$HERE/usr/bin/vchar64" "$@" ;;
+          esac
+          EOF
+          chmod +x AppDir/AppRun
 
           # Copy libxcb-cursor0 manually as it's required by Qt 6.5+ but often missing from older distros/linuxdeployqt bundles
           mkdir -p AppDir/usr/lib
@@ -67,6 +78,7 @@ jobs:
           # We explicitly add Wayland plugins to ensure they are bundled.
           ./linuxdeployqt-continuous-x86_64.AppImage AppDir/usr/share/applications/vchar64.desktop \
             -appimage -qmake=$QT_ROOT_DIR/bin/qmake \
+            -executable=AppDir/usr/bin/vchar64-cli \
             -extra-plugins=platforms/libqwayland-generic.so,platforms/libqwayland-egl.so \
             -verbose=2
 
@@ -99,16 +111,17 @@ jobs:
       - name: Build
         run: cmake --build build --config Release
 
-      - name: Run windeployqt
+      - name: Stage and run windeployqt
         shell: cmd
         run: |
-          cd build\Release
+          cmake --install build --config Release --prefix stage
+          cd stage\bin
           windeployqt vchar64.exe
 
       - name: Pack
         shell: pwsh
         run: |
-          cd build/Release
+          cd stage/bin
           Compress-Archive -Path * -DestinationPath ../../vchar64-windows.zip
 
       - name: Upload Release Asset
@@ -160,13 +173,16 @@ jobs:
           # Initialize Identity
           IDENTITY=$(security find-identity -v -p codesigning | grep "Developer ID Application" | head -1 | awk '{print $2}')
 
-          # 1. Prepare Bundle (copy frameworks etc)
-          macdeployqt vchar64.app
+          # 1. Bundle headless CLI inside the app bundle so both share Qt frameworks
+          cp vchar64-cli vchar64.app/Contents/MacOS/vchar64-cli
 
-          # 2. Sign Bundle (Deep sign with Hardened Runtime and Timestamp)
+          # 2. Prepare Bundle (copy frameworks and rewrite rpaths for GUI + CLI)
+          macdeployqt vchar64.app -executable=vchar64.app/Contents/MacOS/vchar64-cli
+
+          # 3. Sign Bundle (Deep sign with Hardened Runtime and Timestamp)
           codesign --deep --force --verbose --options runtime --timestamp --sign "$IDENTITY" vchar64.app
 
-          # 3. Create DMG manually
+          # 4. Create DMG manually
           hdiutil create -volname "VChar64" -srcfolder vchar64.app -ov -format UDZO vchar64.dmg
 
       - name: Notarize DMG
