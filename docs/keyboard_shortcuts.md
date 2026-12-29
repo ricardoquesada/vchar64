@@ -42,7 +42,7 @@ Open a live-filterable copy of this reference anytime inside VChar64 via **`Help
 | **Clear Cell or Selection** | ++backspace++ / ++delete++ |
 | **Exit Text Mode / Clear Selection or Highlights** | ++esc++ |
 | **Select Word** *(Text Mode)* | Double-click |
-| **Eyedropper / Capture Multi-Tile Stamp** | Right-click / Right-drag |
+| **Eyedropper / Capture Multi-Tile Stamp** | Right-click / ++alt++ + Click *(drag for stamp)* |
 | **Draw Straight Tile Line** *(Paint Mode)* | ++shift++ + Click |
 | **Store Stamp Memory (Slots `1–9`)** | ++ctrl+alt+1++ .. ++9++ |
 | **Recall Stamp Memory (Slots `1–9`)** | ++1++ .. ++9++ |
@@ -61,7 +61,7 @@ Open a live-filterable copy of this reference anytime inside VChar64 via **`Help
 | Action | Shortcut / Gesture |
 | :--- | :--- |
 | **Paint / Clear Pixel** | Left-click / Right-click |
-| **Paint Pixel with Pen `1–5`** | ++1++ .. ++5++ |
+| **Fill Cursor Pixel with Pen `1–5`** | ++1++ .. ++5++ |
 | **Reference-Corrected Swap Char / Tile** | ++ctrl++ + Click *(in Charset / Tileset)* |
 | **Move Cursor / Cycle Pixel Pen** | Arrow keys / ++space++ |
 | **Assign Active Char** *(Tile Compose Mode)* | ++space++ / ++enter++ |
@@ -96,7 +96,8 @@ Open a live-filterable copy of this reference anytime inside VChar64 via **`Help
 
 | Action | Shortcut / Gesture |
 | :--- | :--- |
-| **Scrub Active RAM Address** | ++alt++ + Scroll |
+| **Scrub Active RAM Address** | ++alt++ + Scroll *(++shift++ = half step)* |
+| **Fine-Step Address Spinbox / Buttons** | ++shift++ + Up/Down / ++shift++ + Click |
 | **Cross-Link Screen Cell to Charset** | Click Screen RAM Cell |
 | **Draw / Clear Non-Destructive Map Crop** | Drag *(Crop Mode)* / Right-click |
 

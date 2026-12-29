@@ -146,6 +146,10 @@ public:
     // point.
     [[nodiscard]] QPointF widgetCenterForCell(const QPoint& cell) const;
 
+    // Returns true when the most recent `addressScrubStepped()` emission was
+    // triggered with the Shift fine-step modifier held (`Alt+Shift+Wheel`).
+    [[nodiscard]] bool lastScrubWasFineStep() const noexcept;
+
 signals:
     // Emitted when Alt+wheel accumulates whole 120-unit notches while scrubbing
     // is enabled.
@@ -212,6 +216,7 @@ private:
 
     bool _addressScrubEnabled = false;
     int _wheelAngleAccum = 0;
+    bool _lastScrubFineStep = false;
 
     bool _displayGrid = false;
     bool _displayCrtPreview = false;

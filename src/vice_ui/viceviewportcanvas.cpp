@@ -423,6 +423,11 @@ QPointF ViceViewportCanvas::widgetCenterForCell(const QPoint& cell) const
     return contentRectToScreen(contentRectForCell(cell)).center();
 }
 
+bool ViceViewportCanvas::lastScrubWasFineStep() const noexcept
+{
+    return _lastScrubFineStep;
+}
+
 QSizeF ViceViewportCanvas::contentSize() const
 {
     if (_state == nullptr) {
@@ -469,6 +474,7 @@ bool ViceViewportCanvas::eventFilter(QObject* watched, QEvent* event)
         const int steps = _wheelAngleAccum / kWheelStepDelta;
         if (steps != 0) {
             _wheelAngleAccum -= steps * kWheelStepDelta;
+            _lastScrubFineStep = (modifiers & Qt::ShiftModifier) != 0;
             emit addressScrubStepped(steps);
         }
     }

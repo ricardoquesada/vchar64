@@ -83,6 +83,7 @@ limitations under the License.
 namespace {
 
 using ::vchar64::vice::ui::AlignAddressDown;
+using ::vchar64::vice::ui::FineAddressStep;
 using ::vchar64::vice::ui::FormatHex2;
 using ::vchar64::vice::ui::FormatHex4;
 
@@ -962,7 +963,12 @@ void ImportVICEDialog::connectCharsetSignals()
             return;
         }
         vchar64::vice::ViceRipConfig config = _session.config();
-        const int step = _inspectorPanel->rememberedCharsetStep();
+        const int base_step = _inspectorPanel->rememberedCharsetStep();
+        const bool is_fine = _charsetCanvas->lastScrubWasFineStep();
+        const int step = is_fine ? FineAddressStep(base_step) : base_step;
+        if (is_fine && !_allowUnaligned && (step % 2048) != 0) {
+            _allowUnaligned = true;
+        }
         const int max_offset = _allowUnaligned ? 0xFFFF : kMaxCharsetOffset;
         config.charsetOrBitmapAddress = static_cast<uint16_t>(std::clamp(static_cast<int>(config.charsetOrBitmapAddress) + delta * step, 0, max_offset));
         _focusedCharsetStagePin = ViceMemoryMapBar::PinKind::kCharset;
@@ -975,7 +981,12 @@ void ImportVICEDialog::connectCharsetSignals()
             return;
         }
         vchar64::vice::ViceRipConfig config = _session.config();
-        const int step = _inspectorPanel->rememberedScreenStep();
+        const int base_step = _inspectorPanel->rememberedScreenStep();
+        const bool is_fine = _screenCanvas->lastScrubWasFineStep();
+        const int step = is_fine ? FineAddressStep(base_step) : base_step;
+        if (is_fine && !_allowUnaligned && (step % 1024) != 0) {
+            _allowUnaligned = true;
+        }
         const int max_offset = _allowUnaligned ? 0xFFFF : kMaxScreenRamOffset;
         config.screenRamAddress = static_cast<uint16_t>(std::clamp(static_cast<int>(config.screenRamAddress) + delta * step, 0, max_offset));
         _focusedCharsetStagePin = ViceMemoryMapBar::PinKind::kScreenRam;
@@ -995,7 +1006,11 @@ void ImportVICEDialog::connectCharsetSignals()
             return;
         }
         vchar64::vice::ViceRipConfig config = _session.config();
-        config.charsetOrBitmapAddress = static_cast<uint16_t>(std::clamp(address, 0, 0xFFFF));
+        const int clamped = std::clamp(address, 0, 0xFFFF);
+        if (!_allowUnaligned && (clamped % 2048) != 0) {
+            _allowUnaligned = true;
+        }
+        config.charsetOrBitmapAddress = static_cast<uint16_t>(clamped);
         _focusedCharsetStagePin = ViceMemoryMapBar::PinKind::kCharset;
         applyConfigChange(config);
     });
@@ -1013,7 +1028,11 @@ void ImportVICEDialog::connectCharsetSignals()
             return;
         }
         vchar64::vice::ViceRipConfig config = _session.config();
-        config.screenRamAddress = static_cast<uint16_t>(std::clamp(address, 0, 0xFFFF));
+        const int clamped = std::clamp(address, 0, 0xFFFF);
+        if (!_allowUnaligned && (clamped % 1024) != 0) {
+            _allowUnaligned = true;
+        }
+        config.screenRamAddress = static_cast<uint16_t>(clamped);
         _focusedCharsetStagePin = ViceMemoryMapBar::PinKind::kScreenRam;
         applyConfigChange(config);
     });
@@ -1087,7 +1106,8 @@ void ImportVICEDialog::connectTilesetSignals()
         vchar64::vice::ViceRipConfig config = _session.config();
         if (config.tilesetMode == vchar64::vice::ViceTilesetMode::kTileTable && !config.pictureRipMode) {
             ClearExtractedTileOverrides(config);
-            config.tileTableAddress = static_cast<uint16_t>(std::clamp(static_cast<int>(config.tileTableAddress) + delta * 64, 0, 0xFFFF));
+            const int step = _tilesetCanvas->lastScrubWasFineStep() ? FineAddressStep(64) : 64;
+            config.tileTableAddress = static_cast<uint16_t>(std::clamp(static_cast<int>(config.tileTableAddress) + delta * step, 0, 0xFFFF));
             applyConfigChange(config);
         }
     });
@@ -1216,11 +1236,17 @@ void ImportVICEDialog::connectMapSignals()
         vchar64::vice::ViceRipConfig config = _session.config();
         if (config.mapRamAddress >= 0) {
             ClearExtractedMapOverrides(config);
-            const int step = _inspectorPanel->rememberedMapStep();
+            const int base_step = _inspectorPanel->rememberedMapStep();
+            const int step = _mapCanvas->lastScrubWasFineStep() ? FineAddressStep(base_step) : base_step;
             config.mapRamAddress = std::clamp(config.mapRamAddress + delta * step, 0, 0xFFFF);
             applyConfigChange(config);
         } else {
-            const int step = _inspectorPanel->rememberedScreenStep();
+            const int base_step = _inspectorPanel->rememberedScreenStep();
+            const bool is_fine = _mapCanvas->lastScrubWasFineStep();
+            const int step = is_fine ? FineAddressStep(base_step) : base_step;
+            if (is_fine && !_allowUnaligned && (step % 1024) != 0) {
+                _allowUnaligned = true;
+            }
             const int max_offset = _allowUnaligned ? 0xFFFF : kMaxScreenRamOffset;
             config.screenRamAddress = static_cast<uint16_t>(std::clamp(static_cast<int>(config.screenRamAddress) + delta * step, 0, max_offset));
             applyConfigChange(config);
@@ -1320,7 +1346,12 @@ void ImportVICEDialog::connectBitmapAndFooterSignals()
             return;
         }
         vchar64::vice::ViceRipConfig config = _session.config();
-        const int step = _allowUnaligned ? 256 : 0x2000;
+        const int base_step = _allowUnaligned ? 256 : 0x2000;
+        const bool is_fine = _bitmapCanvas->lastScrubWasFineStep();
+        const int step = is_fine ? FineAddressStep(base_step) : base_step;
+        if (is_fine && !_allowUnaligned && (step % 0x2000) != 0) {
+            _allowUnaligned = true;
+        }
         const int max_offset = _allowUnaligned ? 0xFFFF : kMaxBitmapOffset;
         config.charsetOrBitmapAddress = static_cast<uint16_t>(std::clamp(static_cast<int>(config.charsetOrBitmapAddress) + delta * step, 0, max_offset));
         applyConfigChange(config);
@@ -1332,7 +1363,11 @@ void ImportVICEDialog::connectBitmapAndFooterSignals()
         }
         vchar64::vice::ViceRipConfig config = _session.config();
         config.pictureRipMode = true;
-        config.charsetOrBitmapAddress = static_cast<uint16_t>(std::clamp(address, 0, 0xFFFF));
+        const int clamped = std::clamp(address, 0, 0xFFFF);
+        if (!_allowUnaligned && (clamped % 0x2000) != 0) {
+            _allowUnaligned = true;
+        }
+        config.charsetOrBitmapAddress = static_cast<uint16_t>(clamped);
         applyConfigChange(config);
     });
     connect(_inspectorPanel, &ViceInspectorPanel::bitmapAddressDragged, this, [this](int address) {
@@ -1350,7 +1385,11 @@ void ImportVICEDialog::connectBitmapAndFooterSignals()
         }
         vchar64::vice::ViceRipConfig config = _session.config();
         config.pictureRipMode = true;
-        config.screenRamAddress = static_cast<uint16_t>(std::clamp(address, 0, 0xFFFF));
+        const int clamped = std::clamp(address, 0, 0xFFFF);
+        if (!_allowUnaligned && (clamped % 1024) != 0) {
+            _allowUnaligned = true;
+        }
+        config.screenRamAddress = static_cast<uint16_t>(clamped);
         applyConfigChange(config);
     });
     connect(_inspectorPanel, &ViceInspectorPanel::bitmapModeChanged, this, [this](bool multicolor) {

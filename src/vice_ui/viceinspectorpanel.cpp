@@ -31,6 +31,7 @@ limitations under the License.
 #include <QComboBox>
 #include <QFont>
 #include <QFrame>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QIcon>
 #include <QImage>
@@ -78,6 +79,7 @@ limitations under the License.
 namespace {
 
 using ::vchar64::vice::ui::AlignAddressDown;
+using ::vchar64::vice::ui::FineAddressStep;
 using ::vchar64::vice::ui::FormatHex2;
 using ::vchar64::vice::ui::FormatHex4;
 using ::vchar64::vice::ui::kBitmapThumbH;
@@ -287,6 +289,10 @@ void AddAddressScrubberRow(
     QToolButton* const prev_btn = MakeStepToolButton(ViceInspectorPanel::tr("<"), parent_widget, prev_name);
     QSpinBox* const spin_box = MakeHexSpinBox(parent_widget, spin_name, max_value, step, initial_value);
     QToolButton* const next_btn = MakeStepToolButton(ViceInspectorPanel::tr(">"), parent_widget, next_name);
+    const QString fine_step_tip = ViceInspectorPanel::tr("Hold Shift for half-step increments");
+    prev_btn->setToolTip(fine_step_tip);
+    spin_box->setToolTip(fine_step_tip);
+    next_btn->setToolTip(fine_step_tip);
     row->addWidget(prev_btn);
     row->addWidget(spin_box, 1);
     row->addWidget(next_btn);
@@ -336,12 +342,16 @@ void WireAddressScrubber(
 {
     QObject::connect(prev_btn, &QToolButton::clicked, owner, [spin_box, step_for_buttons, on_focus]() {
         on_focus();
-        const int step = std::max(1, step_for_buttons());
+        const int base_step = std::max(1, step_for_buttons());
+        const bool is_fine = (QGuiApplication::keyboardModifiers() & Qt::ShiftModifier) != 0;
+        const int step = is_fine ? FineAddressStep(base_step) : base_step;
         spin_box->setValue(std::clamp(spin_box->value() - step, 0, spin_box->maximum()));
     });
     QObject::connect(next_btn, &QToolButton::clicked, owner, [spin_box, step_for_buttons, on_focus]() {
         on_focus();
-        const int step = std::max(1, step_for_buttons());
+        const int base_step = std::max(1, step_for_buttons());
+        const bool is_fine = (QGuiApplication::keyboardModifiers() & Qt::ShiftModifier) != 0;
+        const int step = is_fine ? FineAddressStep(base_step) : base_step;
         spin_box->setValue(std::clamp(spin_box->value() + step, 0, spin_box->maximum()));
     });
     QObject::connect(spin_box, qOverload<int>(&QSpinBox::valueChanged), owner, [slider, on_focus, on_changed](int address) {

@@ -2161,6 +2161,7 @@ private slots:
     void testPonytailAuditSecurityDialogsCanvasesAndViceRegressions();
     void testPerBankMapWidgetInspectDecouplingAndScrollbarRefresh();
     void testPerBankDialogsExportMapPropertiesTilePropertiesBanksAndAnims();
+    void testViceShiftFineStepAndMapAltEyedropper();
     void testCaptureDocumentationScreenshots();
 
 private:
@@ -11457,6 +11458,7 @@ void TestGuiWorkflows::testHelpMenuLinksAndShortcutsDialog()
     bool found_room_grid = false;
     bool found_pen_keys = false;
     bool found_vice_scrub = false;
+    bool found_vice_fine_step = false;
     bool found_lowercase = false;
     for (int cat = 0; cat < tree->topLevelItemCount(); ++cat) {
         QTreeWidgetItem* const category = tree->topLevelItem(cat);
@@ -11464,10 +11466,12 @@ void TestGuiWorkflows::testHelpMenuLinksAndShortcutsDialog()
             const QString action_text = category->child(row)->text(0);
             if (action_text.contains(QStringLiteral("Room Palette & Bank"))) {
                 found_room_grid = true;
-            } else if (action_text.contains(QStringLiteral("Paint Pixel with Pen 1"))) {
+            } else if (action_text.contains(QStringLiteral("Fill Cursor Pixel with Pen 1"))) {
                 found_pen_keys = true;
             } else if (action_text.contains(QStringLiteral("Scrub Active RAM Address"))) {
                 found_vice_scrub = true;
+            } else if (action_text.contains(QStringLiteral("Fine-Step Address Spinbox"))) {
+                found_vice_fine_step = true;
             } else if (action_text.contains(QStringLiteral("New C64 Lowercase Project"))) {
                 found_lowercase = true;
             }
@@ -11476,6 +11480,7 @@ void TestGuiWorkflows::testHelpMenuLinksAndShortcutsDialog()
     QVERIFY(found_room_grid);
     QVERIFY(found_pen_keys);
     QVERIFY(found_vice_scrub);
+    QVERIFY(found_vice_fine_step);
     QVERIFY(found_lowercase);
 
     // Filter narrows visible categories cleanly.
@@ -13871,6 +13876,158 @@ void TestGuiWorkflows::testPerBankDialogsExportMapPropertiesTilePropertiesBanksA
         state->setActiveBankIndex(0); // Inspect Bitmap PER_CHAR Bank 0 while viewing Map 1!
         EntityEditorDialog map1_inspect_dialog(state, main_window);
         QCOMPARE(map1_inspect_dialog.mapSnapshot(), map1_baseline_snapshot);
+    }
+}
+
+void TestGuiWorkflows::testViceShiftFineStepAndMapAltEyedropper()
+{
+    MainWindow* const main_window = MainWindow::getInstance();
+    main_window->resize(1280, 800);
+    main_window->show();
+    QApplication::processEvents();
+
+    // 1. Issue #58: Shift+Up/Down on VICE address spinboxes and Alt+Shift+Wheel
+    //    on ViceViewportCanvas step by half of the active increment ($800 -> $400)
+    //    and auto-enable unaligned addresses so focus loss never snaps back.
+    {
+        ScopedVicePreferencesGuard prefs_guard;
+        QTemporaryDir temp_dir;
+        QVERIFY(temp_dir.isValid());
+        const QString demo_vsf = temp_dir.filePath(QStringLiteral("shift_fine_step.vsf"));
+        QVERIFY(WriteDemoViceSnapshot(demo_vsf));
+
+        ImportVICEDialog vice_dialog(main_window);
+        vice_dialog.setFilepath(demo_vsf);
+        vice_dialog.show();
+        QApplication::processEvents();
+
+        QSpinBox* const charset_spin = vice_dialog.findChild<QSpinBox*>(QStringLiteral("charsetAddrSpin"));
+        QCheckBox* const unaligned_check = vice_dialog.findChild<QCheckBox*>(QStringLiteral("allowUnalignedCheck"));
+        ViceViewportCanvas* const charset_preview
+            = vice_dialog.findChild<ViceViewportCanvas*>(QStringLiteral("charsetPreview"));
+        QVERIFY(charset_spin != nullptr && unaligned_check != nullptr && charset_preview != nullptr);
+
+        QVERIFY(!unaligned_check->isChecked());
+        charset_spin->setValue(0x2000);
+        QApplication::processEvents();
+        QCOMPARE(charset_spin->singleStep(), 0x800);
+
+        // Plain Up steps by full $800.
+        QTest::keyClick(charset_spin, Qt::Key_Up, Qt::NoModifier);
+        QApplication::processEvents();
+        QCOMPARE(charset_spin->value(), 0x2800);
+
+        // Shift+Up steps by half ($400) and auto-enables Allow unaligned.
+        QTest::keyClick(charset_spin, Qt::Key_Up, Qt::ShiftModifier);
+        QApplication::processEvents();
+        QCOMPARE(charset_spin->value(), 0x2C00);
+        QVERIFY(unaligned_check->isChecked());
+
+        // Emitting editingFinished must preserve $2C00 (no snap-back to $2800).
+        QMetaObject::invokeMethod(charset_spin, "editingFinished");
+        QApplication::processEvents();
+        QCOMPARE(charset_spin->value(), 0x2C00);
+
+        // Shift+Down steps back by $400.
+        QTest::keyClick(charset_spin, Qt::Key_Down, Qt::ShiftModifier);
+        QApplication::processEvents();
+        QCOMPARE(charset_spin->value(), 0x2800);
+
+        // Alt+Shift+Wheel on charset preview scrubs by half-step ($400).
+        const QPointF center_pos = QRectF(charset_preview->rect()).center();
+        QWheelEvent fine_wheel(
+            center_pos,
+            charset_preview->mapToGlobal(center_pos),
+            QPoint(0, 0),
+            QPoint(0, 120),
+            Qt::NoButton,
+            Qt::AltModifier | Qt::ShiftModifier,
+            Qt::NoScrollPhase,
+            false);
+        QApplication::sendEvent(charset_preview, &fine_wheel);
+        QApplication::processEvents();
+        QVERIFY(charset_preview->lastScrubWasFineStep());
+        QCOMPARE(charset_spin->value(), 0x2C00);
+
+        // Plain Alt+Wheel scrubs by full $800.
+        QWheelEvent coarse_wheel(
+            center_pos,
+            charset_preview->mapToGlobal(center_pos),
+            QPoint(0, 0),
+            QPoint(0, -120),
+            Qt::NoButton,
+            Qt::AltModifier,
+            Qt::NoScrollPhase,
+            false);
+        QApplication::sendEvent(charset_preview, &coarse_wheel);
+        QApplication::processEvents();
+        QVERIFY(!charset_preview->lastScrubWasFineStep());
+        QCOMPARE(charset_spin->value(), 0x2400);
+    }
+
+    // 2. Issue #52: Alt+Left-click picks a tile from the map (and Alt+Left-drag
+    //    captures a multi-tile stamp) without overwriting map cells.
+    {
+        auto document = std::make_unique<State>();
+        State* const state = document.get();
+        state->mapPaint(QPoint(1, 1), 17, false);
+        state->mapPaint(QPoint(2, 1), 18, false);
+        state->mapPaint(QPoint(1, 2), 19, false);
+        state->mapPaint(QPoint(2, 2), 20, false);
+        state->setTileIndex(5);
+        main_window->adoptDocument(std::move(document));
+        QApplication::processEvents();
+
+        MapWidget* const map_widget = main_window->findChild<MapWidget*>();
+        QVERIFY(map_widget != nullptr);
+        map_widget->setMode(MapWidget::PAINT_MODE);
+        QApplication::processEvents();
+
+        const auto cell_center = [&](const QPoint& cell) -> QPoint {
+            const QSize tile_px(
+                8 * state->getTileProperties().size.width(),
+                8 * state->getTileProperties().size.height());
+            const QPointF logical(
+                (static_cast<qreal>(cell.x()) + 0.5) * static_cast<qreal>(tile_px.width()),
+                (static_cast<qreal>(cell.y()) + 0.5) * static_cast<qreal>(tile_px.height()));
+            const ViewportCanvas::CameraState cam = map_widget->cameraState();
+            const QPointF viewport_center(
+                static_cast<qreal>(map_widget->width()) * 0.5,
+                static_cast<qreal>(map_widget->height()) * 0.5);
+            return (viewport_center + (logical - cam.viewCenter) * cam.zoom).toPoint();
+        };
+
+        // Alt+Left-click at (1, 1) picks tile 17 and leaves cell (1, 1) untouched.
+        const QPoint p11 = cell_center(QPoint(1, 1));
+        QTest::mouseClick(map_widget, Qt::LeftButton, Qt::AltModifier, p11);
+        QApplication::processEvents();
+        QCOMPARE(state->getTileIndex(), 17);
+        QCOMPARE(state->getTileIndexFromMap(QPoint(1, 1)), 17);
+
+        // Alt+Left-drag from (1, 1) to (2, 2) captures a 2x2 stamp.
+        const QPoint p22 = cell_center(QPoint(2, 2));
+        QMouseEvent press_ev(QEvent::MouseButtonPress, QPointF(p11), map_widget->mapToGlobal(QPointF(p11)),
+            Qt::LeftButton, Qt::LeftButton, Qt::AltModifier);
+        QMouseEvent move_ev(QEvent::MouseMove, QPointF(p22), map_widget->mapToGlobal(QPointF(p22)),
+            Qt::NoButton, Qt::LeftButton, Qt::AltModifier);
+        QMouseEvent release_ev(QEvent::MouseButtonRelease, QPointF(p22), map_widget->mapToGlobal(QPointF(p22)),
+            Qt::LeftButton, Qt::NoButton, Qt::AltModifier);
+        QApplication::sendEvent(map_widget, &press_ev);
+        QApplication::sendEvent(map_widget, &move_ev);
+        QApplication::sendEvent(map_widget, &release_ev);
+        QApplication::processEvents();
+        QCOMPARE(map_widget->activeStamp().width, 2);
+        QCOMPARE(map_widget->activeStamp().height, 2);
+        QCOMPARE(map_widget->activeStamp().tileAtWrapped(1, 1), uint16_t { 20U });
+
+        // Alt+Left-click in TERRAIN_MODE picks tile 18 without erasing/painting terrain.
+        state->setTileIndex(3);
+        map_widget->setMode(MapWidget::TERRAIN_MODE);
+        const QPoint p21 = cell_center(QPoint(2, 1));
+        QTest::mouseClick(map_widget, Qt::LeftButton, Qt::AltModifier, p21);
+        QApplication::processEvents();
+        QCOMPARE(state->getTileIndex(), 18);
+        QCOMPARE(state->getTileIndexFromMap(QPoint(2, 1)), 18);
     }
 }
 

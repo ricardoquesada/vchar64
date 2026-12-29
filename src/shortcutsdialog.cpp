@@ -177,7 +177,7 @@ void ShortcutsDialog::populateShortcuts()
     AddShortcutRow(map_editing, tr("Clear Cell or Selection"), tr("Backspace / Delete"));
     AddShortcutRow(map_editing, tr("Exit Text Mode / Clear Selection or Highlights"), tr("Esc"));
     AddShortcutRow(map_editing, tr("Select Word (Text Mode)"), tr("Double-click"));
-    AddShortcutRow(map_editing, tr("Eyedropper / Capture Multi-Tile Stamp"), tr("Right-click / Right-drag"));
+    AddShortcutRow(map_editing, tr("Eyedropper / Capture Multi-Tile Stamp"), tr("Right-click / Alt + Click (drag for stamp)"));
     AddShortcutRow(map_editing, tr("Draw Straight Tile Line (Paint Mode)"), tr("Shift + Click"));
     AddShortcutRow(map_editing, tr("Store Stamp Memory (Slots 1–9)"), tr("%1 + Alt + 1..9").arg(PrimaryModifierLabel()));
     AddShortcutRow(map_editing, tr("Recall Stamp Memory (Slots 1–9)"), tr("1..9"));
@@ -192,7 +192,7 @@ void ShortcutsDialog::populateShortcuts()
     // Tile Inspector & Transforms.
     QTreeWidgetItem* const tile_inspector = AddCategoryItem(_treeWidget, tr("Tile Inspector & Transforms"));
     AddShortcutRow(tile_inspector, tr("Paint / Erase Pixel"), tr("Left-click / Right-click"));
-    AddShortcutRow(tile_inspector, tr("Paint Pixel with Pen 1–5"), tr("1..5"));
+    AddShortcutRow(tile_inspector, tr("Fill Cursor Pixel with Pen 1–5"), tr("1..5"));
     AddShortcutRow(tile_inspector, tr("Reference-Corrected Swap Char / Tile"), tr("%1 + Click (Charset / Tileset)").arg(PrimaryModifierLabel()));
     AddShortcutRow(tile_inspector, tr("Move Cursor / Cycle Pixel Pen"), tr("Arrow keys / Space"));
     AddShortcutRow(tile_inspector, tr("Assign Active Char (Tile Compose Mode)"), tr("Space / Enter"));
@@ -224,7 +224,8 @@ void ShortcutsDialog::populateShortcuts()
 
     // VICE Snapshot Studio.
     QTreeWidgetItem* const vice_studio = AddCategoryItem(_treeWidget, tr("VICE Snapshot Studio"));
-    AddShortcutRow(vice_studio, tr("Scrub Active RAM Address"), tr("Alt + Scroll"));
+    AddShortcutRow(vice_studio, tr("Scrub Active RAM Address"), tr("Alt + Scroll (Shift = half step)"));
+    AddShortcutRow(vice_studio, tr("Fine-Step Address Spinbox / Buttons"), tr("Shift + Up/Down / Shift + Click"));
     AddShortcutRow(vice_studio, tr("Cross-Link Screen Cell to Charset"), tr("Click Screen RAM Cell"));
     AddShortcutRow(vice_studio, tr("Draw / Clear Non-Destructive Map Crop"), tr("Drag (Crop Mode) / Right-click"));
 

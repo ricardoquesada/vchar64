@@ -1724,9 +1724,14 @@ void MapWidget::mousePressEvent(QMouseEvent* event)
         return;
     }
 
+    const bool is_alt_eyedropper = (event->button() == Qt::LeftButton)
+        && ((event->modifiers() & Qt::AltModifier) != 0)
+        && (_mode != ENTITY_MODE);
+    const bool is_eyedropper = (event->button() == Qt::RightButton) || is_alt_eyedropper;
+
     if ((event->button() == Qt::LeftButton && (_mode == SELECT_MODE || _mode == TEXT_MODE))
-        || event->button() == Qt::RightButton) {
-        const bool is_stamp_capture = (event->button() == Qt::RightButton)
+        || is_eyedropper) {
+        const bool is_stamp_capture = is_eyedropper
             && (_mode == PAINT_MODE || _mode == RECT_MODE || _mode == FILL_MODE);
         if (is_stamp_capture) {
             SyncActiveBankForMapCell(*state, cell);
@@ -1740,15 +1745,15 @@ void MapWidget::mousePressEvent(QMouseEvent* event)
             _syncingTileFromStamp = true;
             state->setTileIndex(picked_tile);
             _syncingTileFromStamp = false;
-        } else if ((QGuiApplication::keyboardModifiers() & Qt::ShiftModifier) != 0) {
+        } else if (!is_eyedropper && (QGuiApplication::keyboardModifiers() & Qt::ShiftModifier) != 0) {
             _selection.dragTo(_cursorPos, cell, _mapSize.width(), _mapSize.height());
         } else {
             _selection.clear();
             _cursorPos = cell;
-            if (event->button() == Qt::RightButton) {
-                // Right-click eyedropper switches to the cell's bank first and
-                // guards `setTileIndex` with `_syncingTileFromStamp` so tile
-                // indices above a previously inspected bank's limit never clamp.
+            if (is_eyedropper) {
+                // Right-click or Alt+Left-click eyedropper switches to the cell's
+                // bank first and guards `setTileIndex` with `_syncingTileFromStamp`
+                // so tile indices above a previously inspected bank's limit never clamp.
                 SyncActiveBankForMapCell(*state, cell);
                 const int picked_tile = state->getTileIndexFromMap(_cursorPos);
                 _activeStamp = vchar64::TileStamp::fromSingleTile(
@@ -1923,7 +1928,20 @@ void MapWidget::mouseMoveEvent(QMouseEvent* event)
         return;
     }
 
+    if (_capturingStamp && ((event->buttons() & (Qt::LeftButton | Qt::RightButton)) != 0)) {
+        if (!_selection.active && cell == _stampCaptureStart) {
+            return;
+        }
+        _selection.dragTo(_stampCaptureStart, cell, _mapSize.width(), _mapSize.height());
+        reportSelectionSize();
+        update();
+        return;
+    }
+
     if (_mode == TERRAIN_MODE && ((event->buttons() & (Qt::LeftButton | Qt::RightButton)) != 0)) {
+        if ((event->modifiers() & Qt::AltModifier) != 0 && (event->buttons() & Qt::LeftButton) != 0) {
+            return;
+        }
         if (cell != _lastPaintedCell) {
             _cursorPos = cell;
             _lastPaintedCell = cell;
@@ -1938,7 +1956,9 @@ void MapWidget::mouseMoveEvent(QMouseEvent* event)
             _cursorPos = cell;
             update();
         }
-    } else if ((event->buttons() == Qt::LeftButton && (_mode == SELECT_MODE || _mode == TEXT_MODE))
+    } else if ((event->buttons() == Qt::LeftButton
+                   && ((event->modifiers() & Qt::AltModifier) == 0)
+                   && (_mode == SELECT_MODE || _mode == TEXT_MODE))
         || event->buttons() == Qt::RightButton) {
         const QPoint anchor = _capturingStamp ? _stampCaptureStart : _cursorPos;
         if (!_selection.active && cell == anchor) {
