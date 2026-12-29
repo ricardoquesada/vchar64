@@ -258,6 +258,7 @@ private slots:
     void testPerBankCommandsUndoRedoIsolation();
     void testRoomOverridePruneBeforeClampOnModeSwitchAndReplaceTileset();
     void testDocumentImageRendererTileAtlasAndCharsetCacheCrossBankIsolation();
+    void testInterleavedFormulaicOverflowCharMapsToContainingTile();
 };
 
 void TestStateAndCommands::initTestCase()
@@ -13032,6 +13033,40 @@ void TestStateAndCommands::testRoomOverridePruneBeforeClampOnModeSwitchAndReplac
         QCOMPARE(state.getTileIndexFromMap(0, QPoint(8, 0)), 90);
         QCOMPARE(state.getTileIndexFromMap(1, QPoint(0, 0)), 75);
     }
+}
+
+void TestStateAndCommands::testInterleavedFormulaicOverflowCharMapsToContainingTile()
+{
+    State state;
+
+    // Issue #45: 1x2 interleaved=64 has 128 tiles; tiles 0..63 cover chars
+    // (0,64)..(63,127) and tiles 64..127 cover chars (64,128)..(127,191).
+    // Selecting chars 128..191 must map to tiles 64..127 (which actually
+    // contain them), not wrap modulo 64 onto tiles 0..63.
+    QVERIFY(state.setTilePropertiesDirect(
+        State::TileProperties { QSize(1, 2), 64, State::TILE_LAYOUT_FORMULA, 0 }));
+    QCOMPARE(state.maxTiles(), 128);
+    QCOMPARE(state.getTileIndexFromCharIndex(0), 0);
+    QCOMPARE(state.getTileIndexFromCharIndex(64), 0);
+    QCOMPARE(state.getTileIndexFromCharIndex(128), 64);
+    QCOMPARE(state.getTileIndexFromCharIndex(191), 127);
+    QCOMPARE(state.getTileCharIndex(64, 0, 1), 128);
+    QCOMPARE(state.getTileCharIndex(127, 0, 1), 191);
+
+    // 2x2 interleaved=32 has 64 tiles; tiles 32..63 contain chars 128..159 on plane 3.
+    QVERIFY(state.setTilePropertiesDirect(
+        State::TileProperties { QSize(2, 2), 32, State::TILE_LAYOUT_FORMULA, 0 }));
+    QCOMPARE(state.maxTiles(), 64);
+    QCOMPARE(state.getTileIndexFromCharIndex(128), 32);
+    QCOMPARE(state.getTileIndexFromCharIndex(159), 63);
+    QCOMPARE(state.getTileCharIndex(32, 1, 1), 128);
+    QCOMPARE(state.getTileCharIndex(63, 1, 1), 159);
+
+    // Non-overlapping 1x2 interleaved=128 stays unchanged.
+    QVERIFY(state.setTilePropertiesDirect(
+        State::TileProperties { QSize(1, 2), 128, State::TILE_LAYOUT_FORMULA, 0 }));
+    QCOMPARE(state.getTileIndexFromCharIndex(5), 5);
+    QCOMPARE(state.getTileIndexFromCharIndex(133), 5);
 }
 
 QTEST_GUILESS_MAIN(TestStateAndCommands)

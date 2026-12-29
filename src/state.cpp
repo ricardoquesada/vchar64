@@ -3907,11 +3907,22 @@ int State::formulaTileFromCharIndex(
         return std::clamp(tile_row * sheet.tiles_per_row + tile_col, 0, max_tile_index);
     }
 
+    const int area = tile_width * tile_height;
     if (properties.interleaved <= 1) {
-        const int area = tile_width * tile_height;
         return std::clamp(clamped_char / area, 0, max_tile_index);
     }
+    // For interleaved formulaic tiles, tile `t` references `t + plane * step`
+    // for `plane` in `[0, area - 1]`. Scan from the highest plane down so we
+    // return the lowest valid tile that actually contains `clamped_char`, even
+    // when `step < maxTiles` creates overlapping ranges (e.g. 1x2, step = 64
+    // where char 128 belongs to tile 64 rather than tile 0).
     const int step = std::max(1, properties.interleaved);
+    for (int plane = area - 1; plane >= 0; --plane) {
+        const int candidate_tile = clamped_char - (plane * step);
+        if (candidate_tile >= 0 && candidate_tile <= max_tile_index) {
+            return candidate_tile;
+        }
+    }
     return std::clamp(clamped_char % step, 0, max_tile_index);
 }
 
