@@ -53,24 +53,29 @@ Before writing a decoder, check these four architectural gates:
    port), stop, report the room/bitmap architecture, and ask the user whether
    to skip — VChar64 examples should showcase reusable charsets, tilesets, and
    tilemaps rather than standalone bitmap slideshows.
-4. **Multi-Charset Worlds vs. Runtime-Patched Single Charset:**
+4. **Native Hardware Mode Fidelity & Multi-Bank Charsets (`BNKS`):**
    Always honor the game's **original C64 hardware graphics mode**
    (`CHARACTER_MODE_MULTICOLOR`, `CHARACTER_MODE_HI_RES`, `CHARACTER_MODE_ECM`,
    `CHARACTER_MODE_BITMAP_MULTICOLOR`, `CHARACTER_MODE_BITMAP_HIRES`). **Never
    promote a Character Mode game to `CHARACTER_MODE_BITMAP_MULTICOLOR`.**
-   - **Multiple charsets across rooms in one world** (for example, *Bruce Lee*,
-     where some rooms use one charset and other rooms use a different charset):
-     **stop, report the multi-charset architecture, and ask the user** whether
-     to skip, rip a single-charset subset of rooms in native Character Mode
-     (for example, *Henry's House* Room 1), or split into separate per-charset
-     projects. Do **not** promote to Bitmap Multicolor without explicit user
-     approval.
-   - **Single charset patched at runtime** (for example, *Super Mario Bros. 64*
-     or *Bubble Bobble*): allowed as long as each output `.vchar64proj` stays
-     in the original native Character Mode (`<= 256` chars — splitting into
-     clean native parts if needed, or per-level files as in *Wonder Boy* and
-     *Commando*). If a game cannot stay in its original hardware mode, stop and
-     ask the user before doing anything else.
+   - **Multiple charsets across levels or rooms (supported natively via
+     `BNKS` v2, up to `64` banks):** VChar64 supports independent per-bank
+     charsets, `CHCL` colors, graphics modes, and tilesets in a **single**
+     `.vchar64proj` — assign banks per map via `MBNK` (*Commando*, *Wonder
+     Boy*, *Bubble Bobble*, *Rick Dangerous*, *Impossible Mission*, *Ghosts'n
+     Goblins Arcade*, *Maniac Mansion*, *Zak McKracken*) or per room inside a
+     Room Grid via `RBNK` + `RCOL` (*Bruce Lee*, *Antiriad*, *Cauldron II*,
+     *Sherwood Forest*).
+   - **Single charset patched at runtime:** Keep in native Character Mode
+     (`<= 256` chars per bank) — either packed into 1 bank when all unique
+     `(glyph, color)` pairs fit in `<= 256` (*Super Mario Bros. 64*), or
+     across multiple native `BNKS` banks when patches push distinct rooms or
+     stages above `256` chars (*Bubble Bobble*, *Cauldron II*, *Sherwood
+     Forest*).
+   - **When to stop & ask:** Only stop and ask if a **single screen or room**
+     itself mixes `> 256` unique chars via mid-frame raster charset splits
+     without clean per-map/per-room bank boundaries, or cannot stay in its
+     native hardware graphics mode.
 
 ## 3. Reverse-Engineer the Engine Pipeline
 
@@ -107,23 +112,27 @@ common C64 engine archetypes):
 ## 4. Choose the Most Hardware-Faithful VChar64 Representation
 
 Always honor the **exact original C64 hardware graphics mode**. Never promote a
-Character Mode game to `CHARACTER_MODE_BITMAP_MULTICOLOR`. When a multi-room
-world switches between multiple charsets across rooms (like *Bruce Lee*), stop
-and ask the user how to proceed (rip a single-charset subset, split by charset,
-or skip).
+Character Mode game to `CHARACTER_MODE_BITMAP_MULTICOLOR`. Whenever a game
+switches charsets or tilesets across levels or rooms, keep everything in **one**
+native Character Mode `.vchar64proj` using VChar64's multi-bank chunks (`BNKS`
+v2 + `MBNK` for multimaps, or `BNKS` v2 + `RBNK` + `RCOL` for connected Room
+Grids).
 
-| Game Architecture | VChar64 Mode & Color Mode | Examples |
+| Game Architecture | VChar64 Mode & Chunks | Examples |
 | :--- | :--- | :--- |
-| Native Character Mode (`1` charset `<= 256` chars, static or runtime-patched per stage, with `$D021–$D024` per map or per room) | `CHARACTER_MODE_MULTICOLOR` (or `HI_RES`/`ECM`) + `MCOL` and/or `RCOL` overrides | *Giana Sisters*, *Boulder Dash*, *Commando* L1–L3, *Wonder Boy* Areas 1–4, *Bubble Bobble* Parts 1–2, *H.E.R.O.*, *Pitfall II* (`RCOL`), *1943* (`MCOL`) |
-| Native Character Mode with `2×2` metatiles, runtime char patches, and `<= 256` unique `(glyph, color)` pairs | `CHARACTER_MODE_MULTICOLOR` + `TILE_LAYOUT_ARBITRARY` (`2×2`) + `FOREGROUND_COLOR_PER_CHAR_DEF` (`CHCL`) + `MCOL` | *Super Mario Bros. 64* (`230` pairs, `102` `2×2` tiles, `34` maps) |
-| Native Bitmap Multicolor (`$D011` `BMM=1`, `$D016` `MCM=1`) with reusable tile/room cells (`<= 4,096` unique 8×8 cells) | `CHARACTER_MODE_BITMAP_MULTICOLOR` + `FOREGROUND_COLOR_PER_CHAR` or `GLOBAL` (+ `RCOL` for per-room `$D021` / registers) | *Zorro* (`RCOL`), *The Goonies* |
-| Multi-charset connected world (different rooms use different charsets, like *Bruce Lee*) | **Stop & Ask (Gate #4)** — offer single-charset subset, per-charset split, or skip; never auto-promote to Bitmap Multicolor | *Bruce Lee*, *Antiriad*, *Cauldron II* |
+| Single native Character Mode charset (`<= 256` chars, static or runtime-patched, with `$D021–$D024` per map or per room) | `CHARACTER_MODE_MULTICOLOR` (or `HI_RES`/`ECM`) + `MCOL` and/or `RCOL` | *Giana Sisters*, *Boulder Dash*, *H.E.R.O.*, *Pitfall II* (`RCOL`), *1943* (`MCOL`), *Rescuing Orc* (`CHCL` + `ROOM`) |
+| Single native Character Mode charset with `2×2` metatiles and `<= 256` unique `(glyph, color)` pairs | `CHARACTER_MODE_MULTICOLOR` + `TILE_LAYOUT_ARBITRARY` (`2×2`) + `FOREGROUND_COLOR_PER_CHAR_DEF` (`CHCL`) + `MCOL` | *Super Mario Bros. 64* (`230` pairs, `102` `2×2` tiles, `34` maps) |
+| Multi-charset discrete stages / multimaps (`2..64` charsets/tilesets across levels or screens) | Native Character Mode + **`BNKS` (v2) + `MBNK` + `MCOL`** | *Commando*, *Wonder Boy*, *Bubble Bobble*, *Rick Dangerous*, *Impossible Mission*, *Ghosts'n Goblins Arcade*, *Maniac Mansion*, *Zak McKracken* |
+| Multi-charset connected Room Grid (`2..64` charsets/tilesets across rooms in one world) | Native Character Mode + **`BNKS` (v2) + `RBNK` + `RCOL` + `ROOM`** | *Bruce Lee*, *Antiriad*, *Cauldron II*, *Sherwood Forest* |
+| Native Bitmap Multicolor (`$D011` `BMM=1`, `$D016` `MCM=1`) with reusable tile/room cells (`<= 4,096` unique 8×8 cells) | `CHARACTER_MODE_BITMAP_MULTICOLOR` + `FOREGROUND_COLOR_PER_CHAR` or `GLOBAL` (+ `RCOL` / `MSCR`) | *Zorro* (`RCOL`), *The Goonies*, *Lode Runner* |
 
 **Room Grid (`ROOM`) Rule:** Enable Room Grid **only** for spatially
 connected multi-room worlds (*Montezuma's Revenge*, *Pitfall II*, *Bruce Lee*,
-*H.E.R.O.*, *Antiriad*, *Zorro*, *Cauldron II*). Keep Room Grid **OFF** for
-discrete screens or scrolling stages (*Henry's House*, *Giana Sisters*,
-*Wonder Boy*, *1943*, *Commando*, *Boulder Dash*, *Super Mario Bros. 64*).
+*H.E.R.O.*, *Antiriad*, *Zorro*, *Cauldron II*, *Rescuing Orc*, *Sherwood
+Forest*). Keep Room Grid **OFF** for discrete screens or scrolling stages
+(*Henry's House*, *Giana Sisters*, *Wonder Boy*, *1943*, *Commando*, *Boulder
+Dash*, *Super Mario Bros. 64*, *Rick Dangerous*, *Impossible Mission*,
+*Ghosts'n Goblins Arcade*).
 
 ## 5. Build, Visually Verify, and Validate `.vchar64proj`
 
@@ -133,14 +142,18 @@ Follow the exact binary layout in
 
 1. **Filename Convention:** Name ripped game projects
    `examples/game_<title>_<mode>[_<W>x<H>][_multimap][_room_grid].vchar64proj`:
-   - `<mode>`: `charset` (Text Multicolor / Hi-Res), `charset_ecm` (ECM), or
-     `bitmap` (Bitmap Multicolor / Hi-Res).
-   - `[_<W>x<H>]`: include when using multi-char metatiles (`2x2`, `4x4`, etc.).
+   - `<mode>`: `charset` (single-bank Text Multicolor / Hi-Res),
+     `charset_ecm` (ECM), `multi_charset` (multi-bank Character Mode using
+     `BNKS`), or `bitmap` (Bitmap Multicolor / Hi-Res).
+   - `[_<W>x<H>]`: include when using multi-char metatiles (`1x2`, `2x1`,
+     `2x2`, `4x4`, etc.).
    - `[_multimap]`: include when the project contains `> 1` map.
    - `[_room_grid]`: include when `ROOM` Room Grid is enabled.
    - Examples: `game_zorro_world_bitmap_multimap_room_grid.vchar64proj`,
      `game_super_mario_bros_charset_2x2_multimap.vchar64proj`,
-     `game_hero_caverns_charset_ecm_multimap_room_grid.vchar64proj`.
+     `game_hero_caverns_charset_ecm_multimap_room_grid.vchar64proj`,
+     `game_cauldron2_castle_multi_charset_4x4_room_grid.vchar64proj`,
+     `game_rick_dangerous_multi_charset_4x4_multimap.vchar64proj`.
 2. **Size Budget:** Keep every `.vchar64proj` under **`500 KB`** to pass
    `.pre-commit-config.yaml`'s `check-added-large-files` hook.
 3. **CLI Verification:** Run `vchar64-cli` on every generated file:
@@ -161,8 +174,10 @@ Follow the exact binary layout in
    `TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()` in
    `tests/unit_tests/src/tst_gui_workflows.cpp` (using `edit_file`, never a
    script) asserting mode, foreground color mode, `activeCharCount()`, tile
-   layout/size, `getMapCount()`, map names/sizes, key `MCOL`/palette/screen
-   colors, and `roomGrid().enabled`.
+   layout/size, `getMapCount()`, map names/sizes, key `MCOL`/`RCOL`/palette/
+   screen colors, `roomGrid().enabled`, and — when using `BNKS` — `bankCount()`,
+   `bankName()`, `mapBankIndex()` / `effectiveBankForRoom()`, and distinct
+   per-bank charset/color buffers.
 2. Delete **all** temporary scripts, exports, and PNGs in `/tmp/`.
 3. Verify formatting, build, and tests:
 

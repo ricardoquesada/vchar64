@@ -11,13 +11,18 @@ Lessons extracted from reverse-engineering 17 C64 VICE snapshots for VChar64.
 - **Recipe:** Keep the exact unmodified 256-char charset and attach `MCOL`
   per-map overrides for `$D021/$D022/$D023` (and `PEN_FOREGROUND` when global).
 
-### B. Separate 256-Char Charset Per Level (Split Into One File Per Level)
+### B. Separate 256-Char Charset Per Level (`BNKS` + `MBNK` + `MCOL`)
 - **Examples:** *Wonder Boy* (4 RLE charsets `$AB1F..$B7D1` -> `$7800`, 4
   nibble color tables, `552×22`), *Commando* (3 charsets `$C000/$C800/$D800`,
-  3 raw `40×200` maps `$6000/$8000/$A000`, global Color RAM `$40DA`).
-- **Recipe:** Create one pure native `CHARACTER_MODE_MULTICOLOR` `.vchar64proj`
-  per level so every file preserves exact 1-to-1 C64 screen codes without
-  Bitmap Multicolor emulation.
+  3 raw `40×200` maps `$6000/$8000/$A000`, global Color RAM `$40DA`), *Rick
+  Dangerous* (2 banks, 4 worlds, `4×4` metatiles), *Impossible Mission* (4
+  banks across 34 maps), *Ghosts'n Goblins Arcade* (12 banks across 12 stage
+  sections).
+- **Recipe:** Store all levels in **one** native `CHARACTER_MODE_MULTICOLOR`
+  `.vchar64proj` (`*_multi_charset_multimap.vchar64proj`) using `BNKS` (v2)
+  for the per-level 256-char banks, `MBNK` to bind each map to its bank, and
+  `MCOL` for per-level palettes — preserving exact 1-to-1 C64 screen codes
+  with zero Bitmap Multicolor emulation.
 - **Wonder Boy Gotcha:** The left viewport register `$47/$48` triggers the
   biome bank switch (`AND #$7F -> AND #$FF`) at `$06C0` (`col 216`), which
   corresponds to streamed **right-edge column `216 + 40 = 256`**. Always check
@@ -38,19 +43,20 @@ Lessons extracted from reverse-engineering 17 C64 VICE snapshots for VChar64.
   top of the screen, so map rows in RAM are often stored **south-to-north**
   (bottom-to-top) and must be reversed (`rows.reverse()`) so north is at `y=0`.
 
-### D. Runtime Character Patching vs. Multi-Charset Worlds
-- **Runtime patching within a single charset (allowed):** *Super Mario Bros.
-  64* (`230 <= 256` chars in one native `CHARACTER_MODE_MULTICOLOR` file) and
-  *Bubble Bobble* (split into two native `CHARACTER_MODE_MULTICOLOR` files:
-  `171` and `137` chars). Always stay in native Character Mode (`<= 256` chars).
-- **Multi-charset connected worlds (stop & ask — Gate #4):** Games where
-  different rooms switch `$D018` across multiple distinct charsets (for example,
-  *Bruce Lee*, *Antiriad* `$7000/$7800`, *Cauldron II* `$7000/$7800` + 57 patch
-  chains totaling `936` chars) cannot be faithfully represented in a single
-  native Character Mode file without promoting to Bitmap Multicolor. **Stop,
-  report the multi-charset layout, and ask the user** whether to skip, rip a
-  single-charset room subset in native Character Mode (as done for *Henry's
-  House* Room 1), or split by charset.
+### D. Multi-Charset Connected Worlds & Runtime Character Patching (`BNKS` + `RBNK`)
+- **Single-bank runtime patching (`<= 256` chars total):** *Super Mario Bros.
+  64* (`230 <= 256` chars in one native `CHARACTER_MODE_MULTICOLOR` bank).
+- **Multi-charset connected Room Grid worlds (`2..64` banks):** Games where
+  different rooms switch `$D018` across multiple distinct charsets or assemble
+  per-room dynamic charsets from a master pool (*Bruce Lee* `3` banks,
+  *Antiriad* `2` banks `$7000/$7800`, *Cauldron II* `11` banks from
+  `$7000/$7800` + 57 patch chains, *Sherwood Forest* `10` dynamic charset
+  groups from a `425`-char master pool) fit cleanly in **one** native
+  `CHARACTER_MODE_MULTICOLOR` `.vchar64proj` (`*_multi_charset_*_room_grid.vchar64proj`)
+  using **`BNKS` (v2) + `RBNK` + `RCOL` + `ROOM`**. Each bank holds its own
+  native `256`-char charset, `CHCL` colors, and Arbitrary metatile table!
+- **Multi-bank discrete stages:** *Bubble Bobble* (2 native banks in one
+  `*_multi_charset_multimap.vchar64proj` via `BNKS` + `MBNK`).
 
 ### E. Mixed-Color `2×2` Metatiles Fitting `<= 256` `(Glyph, Color)` Pairs
 - **Example:** *Super Mario Bros. 64* (`34` areas, `102` unique `2×2` metatiles,
@@ -78,11 +84,9 @@ Lessons extracted from reverse-engineering 17 C64 VICE snapshots for VChar64.
 - **Procedural 3D / PRNG-only engines** with no stored maps: *Friday the 13th*
   (runtime trapezoid renderer), *Blue Max* (`128×48` ring buffer `$8000–$97FF`
   fed by a 10-state PRNG `$4AD5`).
-- **Multi-charset worlds** where different rooms switch between multiple
-  distinct charsets (for example, *Bruce Lee*): do not promote to Bitmap
-  Multicolor — stop, report the charset layout, and ask the user whether to
-  skip, rip a single-charset subset in native Character Mode, or split by
-  charset.
+- **Mid-screen raster multi-charset splits** where a single room/screen cannot
+  fit in one 256-char bank without promoting to Bitmap Multicolor: stop and ask
+  the user rather than auto-promoting to Bitmap Multicolor.
 - **Per-room full-screen bitmap slideshows** with no reusable charset or
   tilemap: *Leisure Suit Larry* and *A Pig Quest* C64 EasyFlash ports (hand-drawn
   Koala-style multicolor bitmaps with thousands of one-off 8×8 cells). Stop and
