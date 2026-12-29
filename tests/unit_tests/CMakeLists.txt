@@ -46,7 +46,7 @@ set_tests_properties(tst_fontimporter_raster PROPERTIES
 )
 vchar64_add_core_unit_test(tst_fontkerning src/tst_fontkerning.cpp)
 vchar64_add_core_unit_test(tst_imageconverter src/tst_imageconverter.cpp)
-vchar64_add_core_unit_test(tst_tier1_features src/tst_tier1_features.cpp)
+vchar64_add_core_unit_test(tst_materials_terrains_and_tools src/tst_materials_terrains_and_tools.cpp)
 vchar64_add_core_unit_test(tst_viewport_navigation src/tst_viewport_navigation.cpp)
 
 # Links vchar64_net (transitively pulling vchar64_core + Qt6::Network) to test
@@ -67,47 +67,47 @@ target_link_libraries(tst_clipboard_and_network PRIVATE
 
 add_test(NAME tst_clipboard_and_network COMMAND tst_clipboard_and_network)
 
-# Links vchar64_core to test all Tier 2 core features and end-to-end headless
-# vchar64-cli invocations.
-qt_add_executable(tst_tier2_features
-    src/tst_tier2_features.cpp
+# Links vchar64_core to test entities, ASM dialects, RLE/bundle exports,
+# PETSCII/CRT/VPL filters, Room Grids, and end-to-end headless vchar64-cli runs.
+qt_add_executable(tst_entities_export_and_cli
+    src/tst_entities_export_and_cli.cpp
 )
 
-add_dependencies(tst_tier2_features vchar64-cli)
+add_dependencies(tst_entities_export_and_cli vchar64-cli)
 
-target_compile_definitions(tst_tier2_features PRIVATE
+target_compile_definitions(tst_entities_export_and_cli PRIVATE
     SOURCE_DIR="${CMAKE_SOURCE_DIR}"
     VCHAR64_CLI_PATH="$<TARGET_FILE:vchar64-cli>"
 )
 
-target_link_libraries(tst_tier2_features PRIVATE
+target_link_libraries(tst_entities_export_and_cli PRIVATE
     vchar64_core
     Qt6::Test
     vchar64_warnings
 )
 
-add_test(NAME tst_tier2_features COMMAND tst_tier2_features)
+add_test(NAME tst_entities_export_and_cli COMMAND tst_entities_export_and_cli)
 
-# Tests all Tier 3 core features (tile/char animations, hardware profiles,
-# key maps) and CLI info output.
-qt_add_executable(tst_tier3_features
-    src/tst_tier3_features.cpp
+# Tests tile/char animations, hardware profiles, expanded key maps, and
+# vchar64-cli info output.
+qt_add_executable(tst_animations_profiles_and_keymaps
+    src/tst_animations_profiles_and_keymaps.cpp
 )
 
-add_dependencies(tst_tier3_features vchar64-cli)
+add_dependencies(tst_animations_profiles_and_keymaps vchar64-cli)
 
-target_compile_definitions(tst_tier3_features PRIVATE
+target_compile_definitions(tst_animations_profiles_and_keymaps PRIVATE
     SOURCE_DIR="${CMAKE_SOURCE_DIR}"
     VCHAR64_CLI_PATH="$<TARGET_FILE:vchar64-cli>"
 )
 
-target_link_libraries(tst_tier3_features PRIVATE
+target_link_libraries(tst_animations_profiles_and_keymaps PRIVATE
     vchar64_core
     Qt6::Test
     vchar64_warnings
 )
 
-add_test(NAME tst_tier3_features COMMAND tst_tier3_features)
+add_test(NAME tst_animations_profiles_and_keymaps COMMAND tst_animations_profiles_and_keymaps)
 
 # Links strictly against vchar64_vice (Qt6::Core + Qt6::Gui, zero Qt6::Widgets
 # and zero Qt6::Network) to test VICE snapshot parsing, C128 multi-bank RAM,

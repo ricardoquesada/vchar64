@@ -47,7 +47,7 @@ limitations under the License.
 #include "stateimport.h"
 #include "utils.h"
 
-class TestTier3Features : public QObject {
+class TestAnimationsProfilesAndKeymaps : public QObject {
     Q_OBJECT
 
 private slots:
@@ -61,7 +61,7 @@ private slots:
     void testKmpParserEqualsLiteralAndRejectsNonAsciiQuotedTokens();
 };
 
-void TestTier3Features::testTileAnimationsAndPingPong()
+void TestAnimationsProfilesAndKeymaps::testTileAnimationsAndPingPong()
 {
     vchar64::AnimationSet set;
     set.videoStandard = vchar64::VideoStandard::kNtsc60Hz;
@@ -115,7 +115,7 @@ void TestTier3Features::testTileAnimationsAndPingPong()
     QVERIFY(!vchar64::DeserializeAnimationChunk(payload.left(3), &bad));
 }
 
-void TestTier3Features::testCharCycleAnimationsHrAndMc()
+void TestAnimationsProfilesAndKeymaps::testCharCycleAnimationsHrAndMc()
 {
     static constexpr std::array<uint8_t, 8> kSourceGlyph = {
         0x81U,
@@ -160,7 +160,7 @@ void TestTier3Features::testCharCycleAnimationsHrAndMc()
     QCOMPARE(rotated_right_multicolor[7], uint8_t { 0x30U });
 }
 
-void TestTier3Features::testHardwareProfilesAndPalettes()
+void TestAnimationsProfilesAndKeymaps::testHardwareProfilesAndPalettes()
 {
     // Verify C64 VIC-II profile uses a fixed canonical Pepto RGB table and is immune to
     // any active custom palette loaded in Palette before/during GetHardwareProfile().
@@ -221,7 +221,7 @@ void TestTier3Features::testHardwareProfilesAndPalettes()
     QVERIFY(!vchar64::DeserializeHardwareProfileChunk(chunk.left(1), &decoded));
 }
 
-void TestTier3Features::testExpandedKeyMapsAndKmpFormat()
+void TestAnimationsProfilesAndKeymaps::testExpandedKeyMapsAndKmpFormat()
 {
     vchar64::KeyMapConfig keymap_config;
     keymap_config.preset = vchar64::KeyMapPreset::kAsciiIdentity;
@@ -255,7 +255,7 @@ void TestTier3Features::testExpandedKeyMapsAndKmpFormat()
     QCOMPARE(decoded_config, keymap_config);
 }
 
-void TestTier3Features::testStateUndoRedoAndV6RoundTrip()
+void TestAnimationsProfilesAndKeymaps::testStateUndoRedoAndV6RoundTrip()
 {
     QTemporaryDir temp_dir;
     QVERIFY(temp_dir.isValid());
@@ -354,7 +354,7 @@ void TestTier3Features::testStateUndoRedoAndV6RoundTrip()
     QCOMPARE(reloaded.keyMapConfig(), keymap_config);
 }
 
-void TestTier3Features::testCliTier3Info()
+void TestAnimationsProfilesAndKeymaps::testCliTier3Info()
 {
     QTemporaryDir temp_dir;
     QVERIFY(temp_dir.isValid());
@@ -374,7 +374,7 @@ void TestTier3Features::testCliTier3Info()
     QCOMPARE(info_object.value(QStringLiteral("hardwareProfile")).toString(), QStringLiteral("vdc"));
 }
 
-void TestTier3Features::testMaterialsTerrainsAndEntitiesWorkflowRegression()
+void TestAnimationsProfilesAndKeymaps::testMaterialsTerrainsAndEntitiesWorkflowRegression()
 {
     // 1. Materials end-to-end: default palette names + per-char material assignment + ASM export.
     State state;
@@ -455,7 +455,7 @@ void TestTier3Features::testMaterialsTerrainsAndEntitiesWorkflowRegression()
     QVERIFY(wide_asm.contains(QStringLiteral(".byte $04\t// BOSS_ROOM")));
 }
 
-void TestTier3Features::testKmpParserEqualsLiteralAndRejectsNonAsciiQuotedTokens()
+void TestAnimationsProfilesAndKeymaps::testKmpParserEqualsLiteralAndRejectsNonAsciiQuotedTokens()
 {
     // 1. B-19: Documented quoted '=' literal ('='=$3D and '=' = $2B) must parse cleanly.
     {
@@ -545,5 +545,5 @@ void TestTier3Features::testKmpParserEqualsLiteralAndRejectsNonAsciiQuotedTokens
     }
 }
 
-QTEST_GUILESS_MAIN(TestTier3Features)
-#include "tst_tier3_features.moc"
+QTEST_GUILESS_MAIN(TestAnimationsProfilesAndKeymaps)
+#include "tst_animations_profiles_and_keymaps.moc"

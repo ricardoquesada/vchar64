@@ -28,7 +28,7 @@ All library, executable, and test targets link privately against `vchar64_warnin
 ## Directory Structure
 
 - `src/`: Application source code (`src/cli/`, `src/core/`, `src/preview/`, `src/ui/`, `src/vice/`, `src/vice_ui/`, widgets, and dialogs).
-- `tests/unit_tests/`: 15 headless Qt Test suites (`tst_state_and_commands`, `tst_stateimport`, `tst_stateexport`, `tst_assetoptimizer`, `tst_imageconverter`, `tst_fontimporter`, `tst_fontimporter_raster`, `tst_fontkerning`, `tst_viewport_navigation`, `tst_clipboard_and_network`, `tst_tier1_features`, `tst_tier2_features`, `tst_tier3_features`, `tst_vice_studio`, `tst_gui_workflows`).
+- `tests/unit_tests/`: 15 headless Qt Test suites (`tst_state_and_commands`, `tst_stateimport`, `tst_stateexport`, `tst_assetoptimizer`, `tst_imageconverter`, `tst_fontimporter`, `tst_fontimporter_raster`, `tst_fontkerning`, `tst_viewport_navigation`, `tst_clipboard_and_network`, `tst_materials_terrains_and_tools`, `tst_entities_export_and_cli`, `tst_animations_profiles_and_keymaps`, `tst_vice_studio`, `tst_gui_workflows`).
 - `translations/`: Qt Linguist translation catalogs (`vchar64_es.ts`).
 - `server/`: Commodore 64 / Contiki TCP/IP live-preview receiver.
 - `cmake/`: Shared compiler warning, sanitizer, and macOS SDK CMake modules.

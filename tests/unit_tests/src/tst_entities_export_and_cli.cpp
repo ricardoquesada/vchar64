@@ -53,7 +53,7 @@ using ::vchar64::test::ReadWholeFile;
 
 } // namespace
 
-class TestTier2Features : public QObject {
+class TestEntitiesExportAndCli : public QObject {
     Q_OBJECT
 
 private slots:
@@ -69,7 +69,7 @@ private slots:
     void testCliPerBankInfoJsonAndExportAllSections();
 };
 
-void TestTier2Features::testAsmDialectsMapOrderAndRle()
+void TestEntitiesExportAndCli::testAsmDialectsMapOrderAndRle()
 {
     using vchar64::AsmDialect;
     using vchar64::DecodeRle;
@@ -158,7 +158,7 @@ void TestTier2Features::testAsmDialectsMapOrderAndRle()
     QVERIFY(!DecodeRle(kTruncatedRle.data(), kTruncatedRle.size(), &decoded));
 }
 
-void TestTier2Features::testEntityLayerCommandsAndExports()
+void TestEntitiesExportAndCli::testEntityLayerCommandsAndExports()
 {
     using vchar64::AsmDialect;
     using vchar64::DeserializeEntityLayerChunk;
@@ -296,7 +296,7 @@ void TestTier2Features::testEntityLayerCommandsAndExports()
     QVERIFY(c_text.contains(QStringLiteral("level1_entities_zones")));
 }
 
-void TestTier2Features::testVariableMapsColorOverridesRoomGridV6RoundTrip()
+void TestEntitiesExportAndCli::testVariableMapsColorOverridesRoomGridV6RoundTrip()
 {
     QTemporaryDir temp_dir;
     QVERIFY(temp_dir.isValid());
@@ -424,7 +424,7 @@ void TestTier2Features::testVariableMapsColorOverridesRoomGridV6RoundTrip()
     QCOMPARE(loaded_export_properties.entitiesAddress, uint16_t { 0x5E00U });
 }
 
-void TestTier2Features::testSingleFileBundleAndDialectsExport()
+void TestEntitiesExportAndCli::testSingleFileBundleAndDialectsExport()
 {
     QTemporaryDir temp_dir;
     QVERIFY(temp_dir.isValid());
@@ -477,7 +477,7 @@ void TestTier2Features::testSingleFileBundleAndDialectsExport()
     QVERIFY(c_output.contains(QStringLiteral("entities")));
 }
 
-void TestTier2Features::testPetsciiImageConversion()
+void TestEntitiesExportAndCli::testPetsciiImageConversion()
 {
     Palette::setActivePalette(Palette::PEPTO);
 
@@ -532,7 +532,7 @@ void TestTier2Features::testPetsciiImageConversion()
     QCOMPARE(converted_state.charset(), fixed_charset);
 }
 
-void TestTier2Features::testLuminanceVplAndCrtFilter()
+void TestEntitiesExportAndCli::testLuminanceVplAndCrtFilter()
 {
     // 1. Luminance order is a valid bijection over 0..15 from Black (0) to White (1).
     std::array<bool, Palette::kColorCount> seen { };
@@ -596,7 +596,7 @@ void TestTier2Features::testLuminanceVplAndCrtFilter()
     QVERIFY(filtered.pixelColor(7, 0).green() > filtered.pixelColor(2, 0).green());
 }
 
-void TestTier2Features::testHeadlessCliEndToEnd()
+void TestEntitiesExportAndCli::testHeadlessCliEndToEnd()
 {
     const QString cli_path = QStringLiteral(VCHAR64_CLI_PATH);
     QVERIFY2(QFile::exists(cli_path), qPrintable(QStringLiteral("Missing CLI binary: ") + cli_path));
@@ -921,7 +921,7 @@ void TestTier2Features::testHeadlessCliEndToEnd()
     }
 }
 
-void TestTier2Features::testHeadlessCliSectionsAllEcmFullAndBundleFailClosed()
+void TestEntitiesExportAndCli::testHeadlessCliSectionsAllEcmFullAndBundleFailClosed()
 {
     const QString cli_path = QStringLiteral(VCHAR64_CLI_PATH);
     QVERIFY2(QFile::exists(cli_path), qPrintable(QStringLiteral("Missing CLI binary: ") + cli_path));
@@ -1102,7 +1102,7 @@ void TestTier2Features::testHeadlessCliSectionsAllEcmFullAndBundleFailClosed()
     }
 }
 
-void TestTier2Features::testWave3EntityClampCrtNanVplWhitespaceAndCliOutputGuards()
+void TestEntitiesExportAndCli::testWave3EntityClampCrtNanVplWhitespaceAndCliOutputGuards()
 {
     // 1. MapEntityLayer::clampToMapSize() erases OOB/zero-size zones and clamps edge zones without UB.
     {
@@ -1264,7 +1264,7 @@ void TestTier2Features::testWave3EntityClampCrtNanVplWhitespaceAndCliOutputGuard
     }
 }
 
-void TestTier2Features::testCliPerBankInfoJsonAndExportAllSections()
+void TestEntitiesExportAndCli::testCliPerBankInfoJsonAndExportAllSections()
 {
     const QString cli_path = QStringLiteral(VCHAR64_CLI_PATH);
     QVERIFY2(QFile::exists(cli_path), qPrintable(QStringLiteral("Missing CLI binary: ") + cli_path));
@@ -1409,5 +1409,5 @@ void TestTier2Features::testCliPerBankInfoJsonAndExportAllSections()
     }
 }
 
-QTEST_GUILESS_MAIN(TestTier2Features)
-#include "tst_tier2_features.moc"
+QTEST_GUILESS_MAIN(TestEntitiesExportAndCli)
+#include "tst_entities_export_and_cli.moc"

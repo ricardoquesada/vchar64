@@ -250,7 +250,7 @@ private slots:
     void testViceSnapshotBitmapD018AddressingAndInfoAtomicity();
     void testViceRipOnePerTileGuessedColors();
 
-    // Migrated from tst_tier3_features.cpp
+    // Migrated from tst_animations_profiles_and_keymaps.cpp
     void testViceSnapshotRipperModes();
     void testViceMergeCompatibilityMatrix();
     void testApplyViceMergeToStateEndToEndAndUndoRedo();

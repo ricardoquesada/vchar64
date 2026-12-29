@@ -14,7 +14,7 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// Headless QTEST_GUILESS_MAIN suite covering all Tier 1 features:
+// Headless QTEST_GUILESS_MAIN suite covering materials, terrains, stamps, and editing tools:
 // - TileStamp, StampMemory, ComputeBresenhamLine, and ComputeRectPoints
 // - MaterialPalette, v6 "MTNM" serialization, and ASM/C MAT_* exports
 // - TerrainSet (kEdge4 & kCorner4 autotiling, partial-set fallback, v6 "TRRN")
@@ -122,7 +122,7 @@ void ApplyTerrainUpdates(
 
 } // namespace
 
-class TestTier1Features : public QObject {
+class TestMaterialsTerrainsAndTools : public QObject {
     Q_OBJECT
 
 private slots:
@@ -138,7 +138,7 @@ private slots:
     void testWave3PaintMapCellsCropAndTransformUndoRedo();
 };
 
-void TestTier1Features::testTileStampAndMemory()
+void TestMaterialsTerrainsAndTools::testTileStampAndMemory()
 {
     const vchar64::TileStamp single = vchar64::TileStamp::fromSingleTile(42U);
     QVERIFY(single.isValid());
@@ -192,7 +192,7 @@ void TestTier1Features::testTileStampAndMemory()
     QVERIFY(!memory.hasSlot(3));
 }
 
-void TestTier1Features::testBresenhamLineAndRectPoints()
+void TestMaterialsTerrainsAndTools::testBresenhamLineAndRectPoints()
 {
     const std::vector<QPoint> single = vchar64::ComputeBresenhamLine(QPoint(3, 4), QPoint(3, 4));
     QCOMPARE(single.size(), static_cast<size_t>(1U));
@@ -226,7 +226,7 @@ void TestTier1Features::testBresenhamLineAndRectPoints()
     QCOMPARE(tiny_outline[0], QPoint(5, 5));
 }
 
-void TestTier1Features::testMaterialPaletteAndExport()
+void TestMaterialsTerrainsAndTools::testMaterialPaletteAndExport()
 {
     vchar64::MaterialPalette palette = vchar64::MaterialPalette::makeDefault();
     QVERIFY(palette.isDefault());
@@ -291,7 +291,7 @@ void TestTier1Features::testMaterialPaletteAndExport()
     VerifyC17SyntaxWithHostCompiler(FindC17Compiler(), c_path);
 }
 
-void TestTier1Features::testTerrainSetEdge4AndCorner4()
+void TestMaterialsTerrainsAndTools::testTerrainSetEdge4AndCorner4()
 {
     const QSize map_size(6, 5);
     constexpr uint16_t kBaseTile = 16U;
@@ -383,7 +383,7 @@ void TestTier1Features::testTerrainSetEdge4AndCorner4()
     QVERIFY(!vchar64::DeserializeTerrainSetsChunk(payload.left(payload.size() - 4), 64, &bad_sets));
 }
 
-void TestTier1Features::testPixelBrushFloodFillReflectSwapPens()
+void TestMaterialsTerrainsAndTools::testPixelBrushFloodFillReflectSwapPens()
 {
     State state;
     state.setTileProperties(State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 });
@@ -495,7 +495,7 @@ void TestTier1Features::testPixelBrushFloodFillReflectSwapPens()
     QCOMPARE(state.getCharsetBuffer()[24U + 0U], static_cast<uint8_t>(0xE4U));
 }
 
-void TestTier1Features::testSwapCharsTilesAndInsertDeleteCharSlot()
+void TestMaterialsTerrainsAndTools::testSwapCharsTilesAndInsertDeleteCharSlot()
 {
     State state;
     State::TileProperties tile_properties;
@@ -602,7 +602,7 @@ void TestTier1Features::testSwapCharsTilesAndInsertDeleteCharSlot()
     QCOMPARE(state.getTileCharIndex(0, 1, 0), 5);
 }
 
-void TestTier1Features::testMapBatchPaintTransformsCropAndFindUsages()
+void TestMaterialsTerrainsAndTools::testMapBatchPaintTransformsCropAndFindUsages()
 {
     State state;
     State::TileProperties tile_properties;
@@ -693,7 +693,7 @@ void TestTier1Features::testMapBatchPaintTransformsCropAndFindUsages()
     QCOMPARE(state.getTileIndexFromMap(QPoint(0, 0)), 2);
 }
 
-void TestTier1Features::testProjectV6PersistenceMtnmAndTrrn()
+void TestMaterialsTerrainsAndTools::testProjectV6PersistenceMtnmAndTrrn()
 {
     QTemporaryDir temp_dir;
     QVERIFY(temp_dir.isValid());
@@ -756,7 +756,7 @@ void TestTier1Features::testProjectV6PersistenceMtnmAndTrrn()
     QCOMPARE(reloaded.terrainSets(), custom_terrains);
 }
 
-void TestTier1Features::testCorner4ErasePreservesUntaggedNeighbors()
+void TestMaterialsTerrainsAndTools::testCorner4ErasePreservesUntaggedNeighbors()
 {
     const vchar64::TerrainSet corner_set = MakeFullCorner4TerrainSet(16U, 0U);
     const QSize map_size(5, 5);
@@ -798,7 +798,7 @@ void TestTier1Features::testCorner4ErasePreservesUntaggedNeighbors()
     QCOMPARE(map[3U * 5U + 3U], uint16_t { 106U });
 }
 
-void TestTier1Features::testWave3PaintMapCellsCropAndTransformUndoRedo()
+void TestMaterialsTerrainsAndTools::testWave3PaintMapCellsCropAndTransformUndoRedo()
 {
     // 1. PaintMapCellsCommand::undo() / redo(): merged self-overlapping cells + cross-map switch.
     {
@@ -945,5 +945,5 @@ void TestTier1Features::testWave3PaintMapCellsCropAndTransformUndoRedo()
     }
 }
 
-QTEST_GUILESS_MAIN(TestTier1Features)
-#include "tst_tier1_features.moc"
+QTEST_GUILESS_MAIN(TestMaterialsTerrainsAndTools)
+#include "tst_materials_terrains_and_tools.moc"
