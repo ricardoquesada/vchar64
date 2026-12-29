@@ -23,7 +23,9 @@ Every `.vchar64proj` file below ships inside the repository's [`examples/`](http
 | [Montezuma's Revenge](#montezumas-revenge) | Room Grid | Multicolor · `1×1` · `9` maps | Multi-Map pyramids, Room Grid, 8 map palettes | [`.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_montezuma_pyramid_charset_multimap_room_grid.vchar64proj) |
 | [Pitfall II: Lost Caverns](#pitfall-ii-lost-caverns) | Room Grid | Multicolor · `1×1` · `320×192` | Connected cavern Room Grid, 8 room palettes | [`.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_pitfall2_caverns_charset_room_grid.vchar64proj) |
 | [Rescuing Orc](#rescuing-orc) | Room Grid | Multicolor · `2×1` Arbitrary | 60-room (`12×5`) Room Grid world | [`.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_rescuing_orc_charset_2x1_room_grid.vchar64proj) |
+| [Sherwood](#sherwood) | Room Grid | Multicolor · `2×2` Arbitrary · `10` banks | `9×4` Room Grid, 13 room palettes, 27 room banks | [`.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_sherwood_forest_multi_charset_2x2_room_grid.vchar64proj) |
 | [Zorro](#zorro) | Room Grid | Bitmap Multicolor · `2` maps | Bitmap Room Grid, 9 room palettes | [`.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_zorro_world_bitmap_multimap_room_grid.vchar64proj) |
+| [Ghosts'n Goblins Arcade](#ghostsn-goblins-arcade) | Multi-Map | Multicolor · `1×1` · `12` maps | 12 stage sections, 12 Charset Banks, 10 map palettes | [`.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_ghosts_n_goblins_arcade_multi_charset_multimap.vchar64proj) |
 | [Maniac Mansion](#maniac-mansion) | Multi-Map | Multicolor · `1×1` · `52` maps | 52 named maps, 52 Charset Banks, variable widths | [`.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_maniac_mansion_multi_charset_multimap.vchar64proj) |
 | [Zak McKracken](#zak-mckracken) | Multi-Map | Multicolor · `1×1` · `56` maps | 56 named maps, 56 Charset Banks, 55 map palettes | [`.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_zak_mckracken_multi_charset_multimap.vchar64proj) |
 | [Impossible Mission](#impossible-mission) | Multi-Map | Multicolor · `1×1` · `34` maps | 34 maps, 4 Charset Banks, 33 map palettes | [`.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_impossible_mission_multi_charset_multimap.vchar64proj) |
@@ -206,6 +208,19 @@ Sixty connected rooms from *Rescuing Orc* using `2×1` Arbitrary tiles.
 
 [:material-github: Project (.vchar64proj)](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_rescuing_orc_charset_2x1_room_grid.vchar64proj){ .md-button .md-button--primary }
 
+### Sherwood
+
+[![Sherwood Room Grid thumbnail](assets/examples/game_sherwood_forest.png){ width="520" loading=lazy }](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_sherwood_forest_multi_charset_2x2_room_grid.vchar64proj)
+
+/// caption
+Full 36-room (`9×4`) forest, village, castle, and cavern world from *Sherwood*.
+///
+
+- :material-grid: **Mode:** Text Multicolor · **Tiles:** `161` (`2×2` Arbitrary) · **Banks:** `10` · **Map:** `180×48`
+- :material-star-outline: **Features:** `20×12`-tile Room Grid (`9×4` rooms), `10` shared Charset Banks (`BNKS`), per-char Color RAM (`CHCL`), `13` per-room palettes (`RCOL`), and `27` room bank overrides (`RBNK`).
+
+[:material-github: Project (.vchar64proj)](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_sherwood_forest_multi_charset_2x2_room_grid.vchar64proj){ .md-button .md-button--primary }
+
 ### Zorro
 
 [![Zorro Bitmap Room Grid thumbnail](assets/examples/game_zorro.png){ width="520" loading=lazy }](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_zorro_world_bitmap_multimap_room_grid.vchar64proj)
@@ -222,6 +237,19 @@ Full Pueblo, Well, and Catacombs world plus Title Screen from *Zorro*.
 ---
 
 ## Multi-Map & Multi-Bank Games
+
+### Ghosts'n Goblins Arcade
+
+[![Ghosts'n Goblins Arcade Stage 1-1 Graveyard thumbnail](assets/examples/game_ghosts_n_goblins_arcade.png){ width="520" loading=lazy }](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_ghosts_n_goblins_arcade_multi_charset_multimap.vchar64proj)
+
+/// caption
+All 11 playable stage sections (Stages 1–7) plus the Overworld Stage Map from the C64 *Ghosts'n Goblins Arcade* port.
+///
+
+- :material-grid: **Mode:** Text Multicolor · **Tiles:** `256` (`1×1` Formulaic) · **Banks:** `12` · **Maps:** `12`
+- :material-star-outline: **Features:** `12` variable-size maps (`39×18` up to `108×146`), `12` dedicated Charset Banks (`BNKS` + `MBNK`), per-cell `$D800` Color RAM, and `10` per-map palette overrides (`MCOL`).
+
+[:material-github: Project (.vchar64proj)](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_ghosts_n_goblins_arcade_multi_charset_multimap.vchar64proj){ .md-button .md-button--primary }
 
 ### Maniac Mansion
 

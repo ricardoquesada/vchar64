@@ -1986,7 +1986,7 @@ void CaptureExampleThumbnailsIfRequested()
     const QDir examples_out_dir(QDir(QString::fromUtf8(dir_env)).filePath(QStringLiteral("examples")));
     QVERIFY(examples_out_dir.mkpath(QStringLiteral(".")));
 
-    constexpr std::array<ExampleThumbnailSpec, 43> kExampleSpecs { {
+    constexpr std::array<ExampleThumbnailSpec, 45> kExampleSpecs { {
         // Feature Showcases & Demos
         { "examples/demo_fortress_materials_entities_anims_room_grid.vchar64proj", "demo_fortress.png", 0, 0, 0, 0, 0, true },
         { "examples/demo_autotiling_edges_dungeon.vchar64proj", "demo_autotiling_edges_dungeon.png", 0, 0, 0, 0, 0, false },
@@ -2001,8 +2001,10 @@ void CaptureExampleThumbnailsIfRequested()
         { "examples/game_montezuma_pyramid_charset_multimap_room_grid.vchar64proj", "game_montezuma.png", 0, 2240, 0, 1280, 750, true },
         { "examples/game_pitfall2_caverns_charset_room_grid.vchar64proj", "game_pitfall2.png", 0, 640, 0, 960, 576, true },
         { "examples/game_rescuing_orc_charset_2x1_room_grid.vchar64proj", "game_rescuing_orc.png", 0, 0, 0, 960, 528, true },
+        { "examples/game_sherwood_forest_multi_charset_2x2_room_grid.vchar64proj", "game_sherwood_forest.png", 0, 1920, 0, 960, 576, true },
         { "examples/game_zorro_world_bitmap_multimap_room_grid.vchar64proj", "game_zorro.png", 0, 0, 0, 960, 528, true },
         // Multi-Map & Multi-Bank Games
+        { "examples/game_ghosts_n_goblins_arcade_multi_charset_multimap.vchar64proj", "game_ghosts_n_goblins_arcade.png", 0, 0, 0, 384, 144, false },
         { "examples/game_maniac_mansion_multi_charset_multimap.vchar64proj", "game_maniac_mansion.png", 0, 260, 0, 360, 136, false },
         { "examples/game_zak_mckracken_multi_charset_multimap.vchar64proj", "game_zak_mckracken.png", 0, 0, 0, 0, 0, false },
         { "examples/game_impossible_mission_multi_charset_multimap.vchar64proj", "game_impossible_mission.png", 0, 0, 0, 0, 0, false },
