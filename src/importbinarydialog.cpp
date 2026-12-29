@@ -26,6 +26,7 @@ limitations under the License.
 #include <QByteArray>
 #include <QDialogButtonBox>
 #include <QFile>
+#include <QFileDevice>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
@@ -40,6 +41,7 @@ limitations under the License.
 #include <QString>
 #include <QVBoxLayout>
 #include <QWidget>
+#include <QtGlobal>
 
 #include "mainwindow.h"
 #include "preferences.h"

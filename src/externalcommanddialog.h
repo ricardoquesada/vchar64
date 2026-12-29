@@ -19,6 +19,7 @@ limitations under the License.
 
 #include <QDialog>
 #include <QString>
+#include <QtGlobal>
 
 class QCloseEvent;
 class QLabel;

@@ -19,13 +19,13 @@ limitations under the License.
 
 // Guided-Stage 2-Pane VICE Snapshot Workbench dialog (`vchar64_ui`).
 //
-// Coordinates headless `vchar64::vice::ViceRipSession`, a private 1-thread
-// cancelable `QThreadPool` running `ViceMemoryAnalyzer` (Pass A full analysis,
-// Pass B interactive Tileset scan, and Pass B interactive Map scan), a single
-// top header bar with segmented stages (`Charset | Tileset | Map | Bitmap`),
-// a consolidated `Recipes` menu, an opt-in 64 KiB `ViceMemoryMapBar`, shared
-// `ViceViewportToolbar`, 4 stage canvases (`ViceViewportCanvas`), right-hand
-// `ViceInspectorPanel`, and a slim Destination & Asset Checklist footer.
+// Coordinates headless `vchar64::vice::ViceRipSession` and `ViceScanCoordinator`
+// (for async Pass A full analysis, Pass B interactive Tileset scan, and Pass B
+// interactive Map scan), a single top header bar with segmented stages
+// (`Charset | Tileset | Map | Bitmap`), a consolidated `Recipes` menu, an opt-in
+// 64 KiB `ViceMemoryMapBar`, shared `ViceViewportToolbar`, 4 stage canvases
+// (`ViceViewportCanvas`), right-hand `ViceInspectorPanel`, and a slim
+// Destination & Asset Checklist footer.
 
 #include <cstdint>
 #include <memory>

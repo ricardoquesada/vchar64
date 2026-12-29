@@ -35,6 +35,7 @@ limitations under the License.
 #include <QVariant>
 #include <QVariantAnimation>
 #include <QWidget>
+#include <QtGlobal>
 
 #include "core/navigationinput.h"
 #include "core/viewportcamera.h"

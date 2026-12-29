@@ -83,7 +83,7 @@ HardwareProfileDialog::HardwareProfileDialog(const State* state, QWidget* parent
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     root->addWidget(buttons);
 
-    connect(_platformCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, &HardwareProfileDialog::onPlatformChanged);
+    connect(_platformCombo, &QComboBox::currentIndexChanged, this, &HardwareProfileDialog::onPlatformChanged);
     onPlatformChanged(active_index);
 }
 

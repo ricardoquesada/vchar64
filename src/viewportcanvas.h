@@ -27,6 +27,7 @@ limitations under the License.
 #include <QSizeF>
 #include <QVariantAnimation>
 #include <QWidget>
+#include <QtGlobal>
 
 #include "core/viewportcamera.h"
 #include "zoomableview.h"

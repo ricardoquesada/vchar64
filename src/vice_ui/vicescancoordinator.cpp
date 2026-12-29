@@ -25,6 +25,7 @@ limitations under the License.
 #include <QMetaObject>
 #include <QObject>
 #include <QPointer>
+#include <QThreadPool>
 #include <Qt>
 
 #include "vice/vicememoryanalyzer.h"

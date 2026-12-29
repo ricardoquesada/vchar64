@@ -46,6 +46,7 @@ limitations under the License.
 #include <QSize>
 #include <QString>
 #include <QtEndian>
+#include <QtGlobal>
 
 #include "bigcharwidget.h"
 #include "canvaspainting.h"

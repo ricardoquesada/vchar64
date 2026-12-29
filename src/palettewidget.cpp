@@ -32,6 +32,7 @@ limitations under the License.
 #include <QSize>
 #include <QString>
 #include <QWidget>
+#include <QtGlobal>
 
 #include "core/indexformat.h"
 #include "mainwindow.h"

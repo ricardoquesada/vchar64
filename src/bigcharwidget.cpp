@@ -49,13 +49,16 @@ limitations under the License.
 #include <QString>
 #include <QUndoStack>
 #include <QWidget>
+#include <Qt>
 #include <QtEndian>
+#include <QtGlobal>
 
 #include "core/documentimagerenderer.h"
 #include "core/indexformat.h"
 #include "mainwindow.h"
 #include "palette.h"
 #include "state.h"
+#include "viewportcanvas.h"
 
 namespace {
 

@@ -103,6 +103,8 @@ limitations under the License.
 #include <QVBoxLayout>
 #include <QVariant>
 #include <QWidget>
+#include <Qt>
+#include <QtGlobal>
 
 #include "aboutdialog.h"
 #include "animationeditordialog.h"

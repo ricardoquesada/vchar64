@@ -32,6 +32,7 @@ limitations under the License.
 #include <QString>
 #include <QStringList>
 #include <QWidget>
+#include <QtGlobal>
 
 #include "core/result.h"
 #include "fileutils.h"

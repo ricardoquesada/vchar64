@@ -22,6 +22,7 @@ limitations under the License.
 #include <QPaintEvent>
 #include <QPainter>
 #include <QPen>
+#include <QtGlobal>
 
 #include "palette.h"
 #include "state.h"

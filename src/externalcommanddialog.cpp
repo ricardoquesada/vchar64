@@ -34,6 +34,7 @@ limitations under the License.
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QWidget>
+#include <QtGlobal>
 
 #include "externalcommand.h"
 

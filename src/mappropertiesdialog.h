@@ -35,6 +35,8 @@ namespace Ui {
 class MapPropertiesDialog;
 } // namespace Ui
 
+// Modal editor for map dimensions, per-map VIC-II color overrides, Room Grid
+// slicing, per-room colors, and staged Charset/Tileset bank assignments.
 class MapPropertiesDialog : public QDialog {
     Q_OBJECT
 

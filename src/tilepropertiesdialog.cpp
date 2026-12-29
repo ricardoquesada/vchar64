@@ -18,6 +18,7 @@ limitations under the License.
 #include "ui_tilepropertiesdialog.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 
 #include <QComboBox>
@@ -166,17 +167,17 @@ TilePropertiesDialog::TilePropertiesDialog(State* state, QWidget* parent)
         updateModeControls();
     });
     connect(ui->comboBoxLayoutMode, &QComboBox::currentIndexChanged, this, [this](int) {
-        const State::TileLayoutMode prev_mode = _lastLayoutMode;
-        const int prev_interleaved = ui->spinBoxInterleaved->value();
+        const State::TileLayoutMode previous_mode = _lastLayoutMode;
+        const int previous_interleaved = ui->spinBoxInterleaved->value();
         const State::TileLayoutMode next_mode = SelectedTileLayoutMode(ui->comboBoxLayoutMode);
         _lastLayoutMode = next_mode;
         updateInterleavedMax();
         if (next_mode == State::TILE_LAYOUT_FORMULA_SHEET && ui->spinBoxInterleaved->value() < 16) {
-            const int default_cols = std::clamp(16, ui->spinBoxInterleaved->minimum(), ui->spinBoxInterleaved->maximum());
-            ui->spinBoxInterleaved->setValue(default_cols);
+            const int default_columns = std::clamp(16, ui->spinBoxInterleaved->minimum(), ui->spinBoxInterleaved->maximum());
+            ui->spinBoxInterleaved->setValue(default_columns);
         } else if (next_mode == State::TILE_LAYOUT_FORMULA
-            && (prev_mode == State::TILE_LAYOUT_FORMULA_SHEET
-                || prev_interleaved > ui->spinBoxInterleaved->maximum())) {
+            && (previous_mode == State::TILE_LAYOUT_FORMULA_SHEET
+                || previous_interleaved > ui->spinBoxInterleaved->maximum())) {
             ui->spinBoxInterleaved->setValue(1);
         }
         updateModeControls();

@@ -21,6 +21,7 @@ limitations under the License.
 #include <QDebug>
 #include <QDesktopServices>
 #include <QDialog>
+#include <QLatin1Char>
 #include <QLocale>
 #include <QString>
 #include <QUrl>

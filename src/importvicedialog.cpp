@@ -61,6 +61,7 @@ limitations under the License.
 #include <QTimer>
 #include <QVBoxLayout>
 #include <QWidget>
+#include <Qt>
 #include <QtGlobal>
 
 #include "core/result.h"

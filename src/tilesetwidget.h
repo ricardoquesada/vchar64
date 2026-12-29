@@ -28,6 +28,7 @@ limitations under the License.
 #include <QShowEvent>
 #include <QSize>
 #include <QWidget>
+#include <QtGlobal>
 
 #include "core/gridselection.h"
 #include "core/tileatlascache.h"

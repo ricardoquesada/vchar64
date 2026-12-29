@@ -36,6 +36,7 @@ limitations under the License.
 #include <QHash>
 #include <QImage>
 #include <QKeyEvent>
+#include <QLatin1Char>
 #include <QMouseEvent>
 #include <QObject>
 #include <QPaintEvent>
@@ -52,6 +53,8 @@ limitations under the License.
 #include <QTimer>
 #include <QUndoStack>
 #include <QWidget>
+#include <Qt>
+#include <QtGlobal>
 
 #include "canvaspainting.h"
 #include "core/animation.h"
@@ -918,8 +921,9 @@ void MapWidget::onCharsetBanksUpdated()
     update();
 }
 
-void MapWidget::onActiveBankChanged(int /*bank_index*/)
+void MapWidget::onActiveBankChanged(int bank_index)
 {
+    Q_UNUSED(bank_index);
     if (const State* const state = _activeState.data()) {
         const QSize next_tile_size = state->tilePropertiesForMap().size;
         if (_tileSize != next_tile_size) {
@@ -1917,7 +1921,9 @@ void MapWidget::mouseMoveEvent(QMouseEvent* event)
             }
         }
         return;
-    } else if (_mode == TERRAIN_MODE && ((event->buttons() & (Qt::LeftButton | Qt::RightButton)) != 0)) {
+    }
+
+    if (_mode == TERRAIN_MODE && ((event->buttons() & (Qt::LeftButton | Qt::RightButton)) != 0)) {
         if (cell != _lastPaintedCell) {
             _cursorPos = cell;
             _lastPaintedCell = cell;

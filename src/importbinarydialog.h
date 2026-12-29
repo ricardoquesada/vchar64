@@ -40,10 +40,10 @@ private slots:
 private:
     void updateImportButtonState();
 
-    QLineEdit* _lineEditCharset;
-    QLineEdit* _lineEditMap;
-    QLineEdit* _lineEditColors;
-    QPushButton* _btnImport;
+    QLineEdit* _lineEditCharset = nullptr;
+    QLineEdit* _lineEditMap = nullptr;
+    QLineEdit* _lineEditColors = nullptr;
+    QPushButton* _btnImport = nullptr;
 };
 
 #endif // VCHAR64_IMPORTBINARYDIALOG_H_

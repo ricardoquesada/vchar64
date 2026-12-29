@@ -37,6 +37,7 @@ limitations under the License.
 #include <QSize>
 #include <QSizePolicy>
 #include <QWidget>
+#include <QtGlobal>
 
 namespace {
 

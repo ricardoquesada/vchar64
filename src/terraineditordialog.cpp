@@ -1700,9 +1700,9 @@ private:
             erase ? uint8_t { 0U } : _activeTerrainId,
             erase);
         for (const vchar64::TerrainCellUpdate& item : updates) {
-            const size_t idx = static_cast<size_t>(item.coord.y() * kSandboxCols + item.coord.x());
-            if (idx < _cells.size()) {
-                _cells[idx] = item.tileIndex;
+            const size_t cell_index = static_cast<size_t>(item.coord.y() * kSandboxCols + item.coord.x());
+            if (cell_index < _cells.size()) {
+                _cells[cell_index] = item.tileIndex;
             }
         }
     }

@@ -37,6 +37,7 @@ limitations under the License.
 #include <QSpinBox>
 #include <QString>
 #include <QUndoStack>
+#include <QtGlobal>
 
 #include "palette.h"
 #include "state.h"

@@ -67,7 +67,7 @@ private slots:
 private:
     void accept() override;
     void applyHeaderStyling();
-    void updateAddressColumnVisibility(bool adjust_dialog_size);
+    void updateAddressColumnVisibility(bool adjustDialogSize);
     void updatePreview();
     [[nodiscard]] int selectedFormat() const;
     [[nodiscard]] QString buildBaseFilePath() const;

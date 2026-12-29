@@ -21,6 +21,7 @@ limitations under the License.
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <vector>
 
 #include <QBoxLayout>
 #include <QCheckBox>
@@ -1006,11 +1007,11 @@ void ExportDialog::updatePreview()
             if (!_state->isBitmapModeForBank(bank_index)) {
                 continue;
             }
-            const State::ForegroundColorMode bank_fg = _state->foregroundColorModeForBank(bank_index);
-            if (bank_fg == State::FOREGROUND_COLOR_PER_CHAR) {
+            const State::ForegroundColorMode bank_foreground_mode = _state->foregroundColorModeForBank(bank_index);
+            if (bank_foreground_mode == State::FOREGROUND_COLOR_PER_CHAR) {
                 continue;
             }
-            multi_bank_screen_color_bytes += (bank_fg == State::FOREGROUND_COLOR_PER_CHAR_DEF)
+            multi_bank_screen_color_bytes += (bank_foreground_mode == State::FOREGROUND_COLOR_PER_CHAR_DEF)
                 ? static_cast<size_t>(_state->activeCharCountForBank(bank_index))
                 : _state->exportTileColorsByteCountForBank(bank_index);
             multi_bank_screen_color_paths.push_back(
@@ -1193,19 +1194,19 @@ void ExportDialog::updatePreview()
 
     if (has_bitmap_bank && bank_count > 1) {
         const bool is_checked = ui->checkBox_screenColors->isChecked();
-        const int sc_files = static_cast<int>(multi_bank_screen_color_paths.size());
-        const QString display_name = (sc_files == 1)
+        const int screen_color_file_count = static_cast<int>(multi_bank_screen_color_paths.size());
+        const QString display_name = (screen_color_file_count == 1)
             ? QFileInfo(multi_bank_screen_color_paths.front()).fileName()
-            : ((sc_files > 1)
-                      ? tr("%1 (+%2)").arg(QFileInfo(multi_bank_screen_color_paths.front()).fileName()).arg(sc_files - 1)
+            : ((screen_color_file_count > 1)
+                      ? tr("%1 (+%2)").arg(QFileInfo(multi_bank_screen_color_paths.front()).fileName()).arg(screen_color_file_count - 1)
                       : QFileInfo(State::filenameFixSuffix(preview_base_path, State::EXPORT_FEATURE_SCREEN_COLORS)).fileName());
         const QFontMetrics metrics(ui->label_screenColorsFile->font());
         ui->label_screenColorsFile->setText(metrics.elidedText(display_name, Qt::ElideMiddle, kMaxFilenameDisplayPx));
         ui->label_screenColorsFile->setEnabled(is_checked);
         ui->label_screenColorsFile->setToolTip(display_name);
         ui->label_screenColorsSize->setText(
-            (sc_files > 1)
-                ? tr("%1 (%2 files)").arg(FormatByteCount(multi_bank_screen_color_bytes)).arg(sc_files)
+            (screen_color_file_count > 1)
+                ? tr("%1 (%2 files)").arg(FormatByteCount(multi_bank_screen_color_bytes)).arg(screen_color_file_count)
                 : FormatByteCount(multi_bank_screen_color_bytes));
         ui->label_screenColorsSize->setEnabled(is_checked);
         ui->spinBox_screenColorsAddress->setEnabled(is_prg && is_checked);

@@ -17,6 +17,7 @@ limitations under the License.
 #include "charsetbanksdialog.h"
 
 #include <algorithm>
+#include <optional>
 
 #include <QAbstractItemView>
 #include <QComboBox>
@@ -42,6 +43,7 @@ limitations under the License.
 #include <QSize>
 #include <QString>
 #include <QVBoxLayout>
+#include <Qt>
 
 #include "core/documentimagerenderer.h"
 #include "core/result.h"
@@ -94,12 +96,12 @@ namespace {
     QImage strip(kIconWidth, kIconHeight, QImage::Format_ARGB32);
     strip.fill(Palette::getColor(state.getGlobalColorForPen(State::PEN_BACKGROUND)).rgba());
 
-    const State::TileProperties props = state.tilePropertiesForBank(bank_index);
-    const int tile_width = std::clamp(props.size.width(), 1, State::MAX_TILE_WIDTH);
-    const int tile_height = std::clamp(props.size.height(), 1, State::MAX_TILE_HEIGHT);
+    const State::TileProperties tile_properties = state.tilePropertiesForBank(bank_index);
+    const int tile_width = std::clamp(tile_properties.size.width(), 1, State::MAX_TILE_WIDTH);
+    const int tile_height = std::clamp(tile_properties.size.height(), 1, State::MAX_TILE_HEIGHT);
     const int max_tiles = std::max(1, state.maxTilesForBank(bank_index));
 
-    QImage tile_buf(tile_width * 8, tile_height * 8, QImage::Format_ARGB32);
+    QImage tile_buffer(tile_width * 8, tile_height * 8, QImage::Format_ARGB32);
     QPainter painter(&strip);
     for (int slot = 0; slot < 3; ++slot) {
         const int tile_index = (max_tiles > 1)
@@ -110,7 +112,7 @@ namespace {
         }
         DocumentImageRenderer::drawTileToImage(
             state,
-            tile_buf,
+            tile_buffer,
             0,
             0,
             tile_index,
@@ -121,7 +123,7 @@ namespace {
             -1,
             -1,
             bank_index);
-        painter.drawImage(QRect(slot * 16, 0, 16, 16), tile_buf);
+        painter.drawImage(QRect(slot * 16, 0, 16, 16), tile_buffer);
     }
     painter.end();
     return QIcon(QPixmap::fromImage(strip));
@@ -174,9 +176,9 @@ CharsetBanksDialog::CharsetBanksDialog(State* state, QWidget* parent)
     _newBankModeCombo->addItem(tr("Bitmap Hi-Res"), static_cast<int>(State::CHARACTER_MODE_BITMAP_HIRES));
     _newBankModeCombo->addItem(tr("Bitmap Multicolor"), static_cast<int>(State::CHARACTER_MODE_BITMAP_MULTICOLOR));
     if (!_state.isNull()) {
-        const int initial_mode_idx = _newBankModeCombo->findData(static_cast<int>(_state->characterMode()));
-        if (initial_mode_idx >= 0) {
-            _newBankModeCombo->setCurrentIndex(initial_mode_idx);
+        const int initial_mode_index = _newBankModeCombo->findData(static_cast<int>(_state->characterMode()));
+        if (initial_mode_index >= 0) {
+            _newBankModeCombo->setCurrentIndex(initial_mode_index);
         }
     }
     button_col->addWidget(_newBankModeCombo);

@@ -30,6 +30,7 @@ limitations under the License.
 #include <QTimer>
 #include <QWheelEvent>
 #include <QWidget>
+#include <QtGlobal>
 
 // Event filter that translates pinch, smart zoom, wheel, and middle-drag input
 // on a single widget into pan and zoom signals.

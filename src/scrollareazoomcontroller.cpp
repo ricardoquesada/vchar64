@@ -27,6 +27,7 @@ limitations under the License.
 #include <QScrollBar>
 #include <QSize>
 #include <QWidget>
+#include <QtGlobal>
 
 #include "core/navigationinput.h"
 #include "preferences.h"

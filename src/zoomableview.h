@@ -20,6 +20,7 @@ limitations under the License.
 #include <optional>
 
 #include <QPointF>
+#include <QtGlobal>
 
 #include "core/viewportcamera.h"
 

@@ -50,6 +50,7 @@ limitations under the License.
 #include <QPen>
 #include <QPixmap>
 #include <QPoint>
+#include <QPointer>
 #include <QPushButton>
 #include <QRect>
 #include <QScrollArea>
@@ -59,6 +60,7 @@ limitations under the License.
 #include <QSplitter>
 #include <QString>
 #include <QTabWidget>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <QWidget>
 #include <QtGlobal>
@@ -870,16 +872,16 @@ AnimationEditorDialog::AnimationEditorDialog(const State* state, QWidget* parent
     _tilePicker = new TileGridPickerWidget(_state, _tilePickerScroll);
     _tilePicker->setObjectName(QStringLiteral("animationTilePicker"));
     _tilePicker->setCallbacks(
-        [this](int tile_idx) {
-            handleTilePickerSingleClick(tile_idx);
+        [this](int tile_index) {
+            handleTilePickerSingleClick(tile_index);
         },
-        [this](int tile_idx) {
-            handleTilePickerDoubleClick(tile_idx);
+        [this](int tile_index) {
+            handleTilePickerDoubleClick(tile_index);
         },
-        [this](int tile_idx) {
+        [this](int tile_index) {
             _pendingTilePickerClick = { };
             if (_tileAnimSourceSpin->isEnabled()) {
-                _tileAnimSourceSpin->setValue(tile_idx);
+                _tileAnimSourceSpin->setValue(tile_index);
             }
         });
     _tilePickerScroll->setWidget(_tilePicker);
@@ -966,14 +968,14 @@ AnimationEditorDialog::AnimationEditorDialog(const State* state, QWidget* parent
         tr("← Left"),
         tr("→ Right"),
     } };
-    for (int d = 0; d < 4; ++d) {
-        _cycleDirButtons[d] = new QPushButton(dir_labels[static_cast<size_t>(d)], cycle_settings_group);
-        _cycleDirButtons[d]->setCheckable(true);
-        _cycleDirButtons[d]->setAutoDefault(false);
-        _cycleDirButtons[d]->setStyleSheet(QStringLiteral(
+    for (int direction_index = 0; direction_index < 4; ++direction_index) {
+        _cycleDirButtons[direction_index] = new QPushButton(dir_labels[static_cast<size_t>(direction_index)], cycle_settings_group);
+        _cycleDirButtons[direction_index]->setCheckable(true);
+        _cycleDirButtons[direction_index]->setAutoDefault(false);
+        _cycleDirButtons[direction_index]->setStyleSheet(QStringLiteral(
             "QPushButton:checked { background-color: #2f74c0; color: #ffffff; border: 1px solid #5aa3f0; font-weight: bold; }"));
-        _cycleDirGroup->addButton(_cycleDirButtons[d], d);
-        dir_row->addWidget(_cycleDirButtons[d]);
+        _cycleDirGroup->addButton(_cycleDirButtons[direction_index], direction_index);
+        dir_row->addWidget(_cycleDirButtons[direction_index]);
     }
     dir_row->addStretch(1);
 
@@ -1007,15 +1009,15 @@ AnimationEditorDialog::AnimationEditorDialog(const State* state, QWidget* parent
     _charPicker = new CharGridPickerWidget(_state, _charPickerScroll);
     _charPicker->setObjectName(QStringLiteral("animationCharPicker"));
     _charPicker->setCallbacks(
-        [this](int char_idx) {
+        [this](int char_index) {
             if (_cycleCharSpin->isEnabled()) {
-                _cycleCharSpin->setValue(char_idx);
+                _cycleCharSpin->setValue(char_index);
             } else {
-                addCycleForChar(static_cast<uint16_t>(char_idx));
+                addCycleForChar(static_cast<uint16_t>(char_index));
             }
         },
-        [this](int char_idx) {
-            addCycleForChar(static_cast<uint16_t>(char_idx));
+        [this](int char_index) {
+            addCycleForChar(static_cast<uint16_t>(char_index));
         });
     _charPickerScroll->setWidget(_charPicker);
     char_picker_vbox->addWidget(_charPickerScroll, 1);
@@ -1166,12 +1168,12 @@ void AnimationEditorDialog::onStepBackward()
     if (_tabs->currentIndex() == 0) {
         const int row = _tileAnimList->currentRow();
         if (row >= 0 && static_cast<size_t>(row) < _animSet.tileAnimations.size()) {
-            const vchar64::TileAnimation& anim = _animSet.tileAnimations[static_cast<size_t>(row)];
-            if (!anim.frames.empty()) {
-                const int cur = ResolveActiveFrameIndex(anim, _previewTick);
-                const int prev = (cur <= 0) ? (static_cast<int>(anim.frames.size()) - 1) : (cur - 1);
-                _previewTick = ComputeFrameStartTick(anim, prev);
-                _framesList->setCurrentRow(prev);
+            const vchar64::TileAnimation& animation = _animSet.tileAnimations[static_cast<size_t>(row)];
+            if (!animation.frames.empty()) {
+                const int current_frame = ResolveActiveFrameIndex(animation, _previewTick);
+                const int previous_frame = (current_frame <= 0) ? (static_cast<int>(animation.frames.size()) - 1) : (current_frame - 1);
+                _previewTick = ComputeFrameStartTick(animation, previous_frame);
+                _framesList->setCurrentRow(previous_frame);
             }
         }
     } else {
@@ -1195,12 +1197,12 @@ void AnimationEditorDialog::onStepForward()
     if (_tabs->currentIndex() == 0) {
         const int row = _tileAnimList->currentRow();
         if (row >= 0 && static_cast<size_t>(row) < _animSet.tileAnimations.size()) {
-            const vchar64::TileAnimation& anim = _animSet.tileAnimations[static_cast<size_t>(row)];
-            if (!anim.frames.empty()) {
-                const int cur = ResolveActiveFrameIndex(anim, _previewTick);
-                const int next = (cur + 1) % static_cast<int>(anim.frames.size());
-                _previewTick = ComputeFrameStartTick(anim, next);
-                _framesList->setCurrentRow(next);
+            const vchar64::TileAnimation& animation = _animSet.tileAnimations[static_cast<size_t>(row)];
+            if (!animation.frames.empty()) {
+                const int current_frame = ResolveActiveFrameIndex(animation, _previewTick);
+                const int next_frame = (current_frame + 1) % static_cast<int>(animation.frames.size());
+                _previewTick = ComputeFrameStartTick(animation, next_frame);
+                _framesList->setCurrentRow(next_frame);
             }
         }
     } else {
@@ -1743,12 +1745,12 @@ void AnimationEditorDialog::refreshFramesList(int select_row)
     const int anim_row = _tileAnimList->currentRow();
     if (anim_row >= 0 && static_cast<size_t>(anim_row) < _animSet.tileAnimations.size()) {
         const vchar64::TileAnimation& animation = _animSet.tileAnimations[static_cast<size_t>(anim_row)];
-        const int playing_idx = ResolveActiveFrameIndex(animation, _previewTick);
-        _lastPlayingFrameIndex = playing_idx;
+        const int playing_frame_index = ResolveActiveFrameIndex(animation, _previewTick);
+        _lastPlayingFrameIndex = playing_frame_index;
         for (size_t i = 0U; i < animation.frames.size(); ++i) {
             const vchar64::TileAnimationFrame& frame = animation.frames[i];
             QListWidgetItem* const item = new QListWidgetItem(
-                BuildFilmstripFrameIcon(_state, static_cast<int>(frame.tileIndex), kFilmstripIconPx, static_cast<int>(i) == playing_idx, animation.bankIndex),
+                BuildFilmstripFrameIcon(_state, static_cast<int>(frame.tileIndex), kFilmstripIconPx, static_cast<int>(i) == playing_frame_index, animation.bankIndex),
                 tr("#%1 (%2f)").arg(frame.tileIndex).arg(frame.durationFrames));
             item->setToolTip(tr("Frame %1: Tile #%2 — %3 frames")
                     .arg(static_cast<int>(i))
@@ -1825,8 +1827,8 @@ void AnimationEditorDialog::syncCycleEditors()
     _cycleNameEdit->setEnabled(is_valid);
     _cycleCharSpin->setEnabled(is_valid);
     _cycleIntervalSpin->setEnabled(is_valid);
-    for (int d = 0; d < 4; ++d) {
-        _cycleDirButtons[d]->setEnabled(is_valid);
+    for (int direction_index = 0; direction_index < 4; ++direction_index) {
+        _cycleDirButtons[direction_index]->setEnabled(is_valid);
     }
 
     if (is_valid) {
@@ -1847,8 +1849,8 @@ void AnimationEditorDialog::syncCycleEditors()
         _cycleCharSpin->setValue(static_cast<int>(cycle.charIndex));
         _cycleCharHexLabel->setText(QStringLiteral("(%1)").arg(FormatHexIndex(static_cast<int>(cycle.charIndex))));
         _cycleCharIcon->setPixmap(RenderCharThumbnail(_state, static_cast<int>(cycle.charIndex), 20, cycle_bank));
-        const int dir_idx = std::clamp(static_cast<int>(cycle.direction), 0, 3);
-        _cycleDirButtons[dir_idx]->setChecked(true);
+        const int direction_index = std::clamp(static_cast<int>(cycle.direction), 0, 3);
+        _cycleDirButtons[direction_index]->setChecked(true);
         _cycleIntervalSpin->setValue(static_cast<int>(cycle.intervalFrames));
         _cycleMcCheck->setChecked(cycle.multicolor);
 
@@ -1989,13 +1991,13 @@ void AnimationEditorDialog::updatePreviewPixmap()
 
             // Update only the two changed filmstrip icons when the playing frame advances.
             if (active_frame != _lastPlayingFrameIndex) {
-                const int old_idx = _lastPlayingFrameIndex;
+                const int previous_playing_index = _lastPlayingFrameIndex;
                 _lastPlayingFrameIndex = active_frame;
-                if (old_idx >= 0 && static_cast<size_t>(old_idx) < animation.frames.size()) {
-                    if (QListWidgetItem* const old_item = _framesList->item(old_idx)) {
+                if (previous_playing_index >= 0 && static_cast<size_t>(previous_playing_index) < animation.frames.size()) {
+                    if (QListWidgetItem* const old_item = _framesList->item(previous_playing_index)) {
                         old_item->setIcon(BuildFilmstripFrameIcon(
                             _state,
-                            static_cast<int>(animation.frames[static_cast<size_t>(old_idx)].tileIndex),
+                            static_cast<int>(animation.frames[static_cast<size_t>(previous_playing_index)].tileIndex),
                             kFilmstripIconPx,
                             false,
                             animation.bankIndex));
@@ -2199,10 +2201,10 @@ void AnimationEditorDialog::appendFrameWithTile(uint16_t tile_index)
     if (animation.frames.size() >= vchar64::AnimationSet::kMaxFramesPerAnim) {
         return;
     }
-    const uint16_t default_dur = animation.frames.empty()
+    const uint16_t default_duration = animation.frames.empty()
         ? static_cast<uint16_t>(_frameDurationSpin->value())
         : animation.frames.back().durationFrames;
-    animation.frames.push_back(vchar64::TileAnimationFrame { tile_index, std::max<uint16_t>(1U, default_dur) });
+    animation.frames.push_back(vchar64::TileAnimationFrame { tile_index, std::max<uint16_t>(1U, default_duration) });
     refreshFramesList(static_cast<int>(animation.frames.size()) - 1);
     onTileAnimFieldEdited();
 }

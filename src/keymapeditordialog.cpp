@@ -41,6 +41,7 @@ limitations under the License.
 #include <QTableWidget>
 #include <QTableWidgetItem>
 #include <QVBoxLayout>
+#include <QtGlobal>
 
 #include "core/keymap.h"
 #include "preferences.h"

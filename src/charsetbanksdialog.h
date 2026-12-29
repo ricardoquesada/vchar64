@@ -19,11 +19,13 @@ limitations under the License.
 
 #include <QDialog>
 #include <QPointer>
+#include <QString>
 
 class QComboBox;
 class QLabel;
 class QListWidget;
 class QPushButton;
+class QWidget;
 class State;
 
 // Modal manager dialog for inspecting, creating, duplicating, importing,

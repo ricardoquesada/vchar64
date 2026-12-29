@@ -21,8 +21,13 @@ limitations under the License.
 #include <optional>
 #include <vector>
 
+#include <QEvent>
 #include <QHash>
 #include <QImage>
+#include <QKeyEvent>
+#include <QMouseEvent>
+#include <QPaintEvent>
+#include <QPainter>
 #include <QPoint>
 #include <QPointF>
 #include <QPointer>
@@ -31,6 +36,7 @@ limitations under the License.
 #include <QSize>
 #include <QSizeF>
 #include <QTimer>
+#include <QWidget>
 
 #include "core/gridselection.h"
 #include "core/tileatlascache.h"

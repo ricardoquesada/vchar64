@@ -25,6 +25,7 @@ limitations under the License.
 #include <QPointer>
 #include <QScrollArea>
 #include <QWidget>
+#include <QtGlobal>
 
 class ViewportNavigator;
 class ZoomableView;

@@ -31,6 +31,7 @@ limitations under the License.
 #include <QTimer>
 #include <QWheelEvent>
 #include <QWidget>
+#include <QtGlobal>
 
 #include "core/navigationinput.h"
 

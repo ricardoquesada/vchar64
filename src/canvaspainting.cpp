@@ -32,6 +32,7 @@ limitations under the License.
 #include <QRectF>
 #include <QRgb>
 #include <QString>
+#include <Qt>
 #include <QtGlobal>
 
 #include "core/documentimagerenderer.h"

@@ -22,6 +22,7 @@ limitations under the License.
 #include <QMouseEvent>
 #include <QPaintEvent>
 #include <QPoint>
+#include <QPointF>
 #include <QRect>
 #include <QRectF>
 #include <QSize>

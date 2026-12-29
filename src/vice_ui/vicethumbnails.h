@@ -35,13 +35,13 @@ struct TilesetDiscovery;
 
 namespace vchar64::vice::ui {
 
-constexpr int kCharsetThumbPx = 40;
-constexpr int kTilesetThumbW = 56;
-constexpr int kTilesetThumbH = 28;
-constexpr int kMapThumbW = 144;
-constexpr int kMapThumbH = 80;
-constexpr int kBitmapThumbW = 80;
-constexpr int kBitmapThumbH = 50;
+inline constexpr int kCharsetThumbPx = 40;
+inline constexpr int kTilesetThumbW = 56;
+inline constexpr int kTilesetThumbH = 28;
+inline constexpr int kMapThumbW = 144;
+inline constexpr int kMapThumbH = 80;
+inline constexpr int kBitmapThumbW = 80;
+inline constexpr int kBitmapThumbH = 50;
 
 // Renders a 40x40 thumbnail of the first 16 non-empty glyphs of a 2 KiB charset.
 [[nodiscard]] QIcon RenderCharsetThumb(

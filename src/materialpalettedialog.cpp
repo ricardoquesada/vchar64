@@ -51,6 +51,7 @@ limitations under the License.
 #include <QPen>
 #include <QPixmap>
 #include <QPoint>
+#include <QPointer>
 #include <QPushButton>
 #include <QRect>
 #include <QScrollArea>
@@ -60,7 +61,6 @@ limitations under the License.
 #include <QString>
 #include <QVBoxLayout>
 #include <QWidget>
-#include <QtGlobal>
 
 #include "core/documentimagerenderer.h"
 #include "state.h"
@@ -221,28 +221,28 @@ protected:
             }
             painter.drawPixmap(cell.topLeft(), _glyphs[static_cast<size_t>(char_index)]);
 
-            const uint8_t mat_id = (_charMaterials != nullptr && static_cast<size_t>(char_index) < _charMaterials->size())
+            const uint8_t material_id = (_charMaterials != nullptr && static_cast<size_t>(char_index) < _charMaterials->size())
                 ? static_cast<uint8_t>((*_charMaterials)[static_cast<size_t>(char_index)] & 0x0FU)
                 : 0U;
 
             if (_palette != nullptr) {
-                const QColor mat_color = _palette->colorForId(static_cast<int>(mat_id));
-                const bool matches_active = (static_cast<int>(mat_id) == _activeMaterialId);
-                if (mat_color.alpha() > 0) {
-                    QColor overlay = mat_color;
+                const QColor material_color = _palette->colorForId(static_cast<int>(material_id));
+                const bool matches_active = (static_cast<int>(material_id) == _activeMaterialId);
+                if (material_color.alpha() > 0) {
+                    QColor overlay = material_color;
                     overlay.setAlpha(_isolateSelected ? (matches_active ? 150 : 28) : 112);
                     painter.fillRect(cell, overlay);
                 } else if (_isolateSelected && _activeMaterialId != 0) {
                     painter.fillRect(cell, QColor(0, 0, 0, 95));
                 }
 
-                if (mat_id != 0U && (!_isolateSelected || matches_active)) {
-                    const QString digit = QString::number(static_cast<int>(mat_id), 16).toUpper();
+                if (material_id != 0U && (!_isolateSelected || matches_active)) {
+                    const QString digit = QString::number(static_cast<int>(material_id), 16).toUpper();
                     painter.setPen(QColor(0, 0, 0, 200));
                     painter.drawText(cell.translated(1, 1), Qt::AlignCenter, digit);
                     painter.setPen(QColor(255, 255, 255, 245));
                     painter.drawText(cell, Qt::AlignCenter, digit);
-                } else if (_isolateSelected && matches_active && mat_id == 0U) {
+                } else if (_isolateSelected && matches_active && material_id == 0U) {
                     painter.setPen(QPen(QColor(180, 220, 255, 190), 1.0));
                     painter.drawRect(cell.adjusted(0, 0, -1, -1));
                 }
@@ -487,9 +487,9 @@ void MaterialPaletteDialog::buildUi()
     grid->addWidget(new QLabel(tr("<b>Name</b>"), defs_group), 0, 2);
     grid->addWidget(new QLabel(tr("<b>Export Constant</b>"), defs_group), 0, 3);
     if (has_charset) {
-        auto* const used_hdr = new QLabel(tr("<b>Chars</b>"), defs_group);
-        used_hdr->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-        grid->addWidget(used_hdr, 0, 4);
+        auto* const chars_header = new QLabel(tr("<b>Chars</b>"), defs_group);
+        chars_header->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        grid->addWidget(chars_header, 0, 4);
     }
     grid->setColumnStretch(2, 1);
 
@@ -497,21 +497,21 @@ void MaterialPaletteDialog::buildUi()
         const int row = material_id + 1;
 
         if (has_charset) {
-            auto* const select_btn = new QPushButton(
+            auto* const select_button = new QPushButton(
                 QStringLiteral("%1 ($%2)").arg(material_id).arg(material_id, 1, 16).toUpper(),
                 defs_group);
-            select_btn->setCheckable(true);
-            select_btn->setAutoDefault(false);
-            select_btn->setFixedWidth(56);
-            select_btn->setFixedHeight(22);
-            select_btn->setFont(mono_font);
-            select_btn->setToolTip(tr("Select Material %1 as the active charset paint brush").arg(material_id));
-            select_btn->setStyleSheet(QStringLiteral(
+            select_button->setCheckable(true);
+            select_button->setAutoDefault(false);
+            select_button->setFixedWidth(56);
+            select_button->setFixedHeight(22);
+            select_button->setFont(mono_font);
+            select_button->setToolTip(tr("Select Material %1 as the active charset paint brush").arg(material_id));
+            select_button->setStyleSheet(QStringLiteral(
                 "QPushButton { padding: 1px 4px; text-align: left; } "
                 "QPushButton:checked { background-color: #2f74c0; color: #ffffff; border: 1px solid #5aa3f0; font-weight: bold; }"));
-            _selectButtons[static_cast<size_t>(material_id)] = select_btn;
-            grid->addWidget(select_btn, row, 0);
-            connect(select_btn, &QPushButton::clicked, this, [this, material_id]() {
+            _selectButtons[static_cast<size_t>(material_id)] = select_button;
+            grid->addWidget(select_button, row, 0);
+            connect(select_button, &QPushButton::clicked, this, [this, material_id]() {
                 setActiveMaterial(material_id);
             });
         } else {
@@ -633,19 +633,19 @@ void MaterialPaletteDialog::buildUi()
             painter_scroll);
         _charsetPainter->setObjectName(QStringLiteral("materialCharsetPainter"));
         _charsetPainter->setCallbacks(
-            [this](int char_idx, uint8_t mat_id) { paintCharMaterial(char_idx, mat_id); },
-            [this](int char_idx) {
-                if (char_idx < 0 || static_cast<size_t>(char_idx) >= _workingCharMaterials.size()) {
+            [this](int char_index, uint8_t material_id) { paintCharMaterial(char_index, material_id); },
+            [this](int char_index) {
+                if (char_index < 0 || static_cast<size_t>(char_index) >= _workingCharMaterials.size()) {
                     _hoverStatusLabel->setText(
                         tr("Left-click/drag: Paint active material • Right-click/drag: Clear to 0 (Air)"));
                     return;
                 }
-                const uint8_t assigned = _workingCharMaterials[static_cast<size_t>(char_idx)];
-                const QString mat_name = _workingPalette.nameForId(static_cast<int>(assigned));
-                const QString mat_desc = mat_name.isEmpty()
+                const uint8_t assigned = _workingCharMaterials[static_cast<size_t>(char_index)];
+                const QString material_name = _workingPalette.nameForId(static_cast<int>(assigned));
+                const QString material_description = material_name.isEmpty()
                     ? (assigned == 0U ? tr("0: (None / Air)") : tr("%1: Unnamed").arg(static_cast<int>(assigned)))
-                    : QStringLiteral("%1: %2").arg(static_cast<int>(assigned)).arg(mat_name);
-                const int owning_tile = ResolveOwningTileIndex(_state, char_idx);
+                    : QStringLiteral("%1: %2").arg(static_cast<int>(assigned)).arg(material_name);
+                const int owning_tile = ResolveOwningTileIndex(_state, char_index);
                 QString tile_info;
                 if (owning_tile >= 0) {
                     const QString tile_name = _state->getTileName(owning_tile);
@@ -654,12 +654,12 @@ void MaterialPaletteDialog::buildUi()
                         : tr(" · Tile #%1 (%2)").arg(owning_tile).arg(tile_name);
                 }
                 const QString hex_code = QStringLiteral("%1")
-                                             .arg(char_idx, 2, 16, QLatin1Char('0'))
+                                             .arg(char_index, 2, 16, QLatin1Char('0'))
                                              .toUpper();
                 _hoverStatusLabel->setText(
                     tr("Char #%1 ($%2)%3 · %4")
-                        .arg(char_idx)
-                        .arg(hex_code, tile_info, mat_desc));
+                        .arg(char_index)
+                        .arg(hex_code, tile_info, material_description));
             });
         painter_scroll->setWidget(_charsetPainter);
         painter_vbox->addWidget(painter_scroll, 1);
@@ -809,8 +809,8 @@ void MaterialPaletteDialog::syncAllRows()
 void MaterialPaletteDialog::syncUsageCountsAndDuplicates()
 {
     std::array<int, vchar64::MaterialPalette::kMaterialCount> counts { };
-    for (const uint8_t mat_id : _workingCharMaterials) {
-        ++counts[static_cast<size_t>(mat_id & 0x0FU)];
+    for (const uint8_t material_id : _workingCharMaterials) {
+        ++counts[static_cast<size_t>(material_id & 0x0FU)];
     }
 
     QHash<QString, int> macro_counts;

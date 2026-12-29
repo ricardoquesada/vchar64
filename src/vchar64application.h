@@ -18,8 +18,11 @@ limitations under the License.
 #define VCHAR64_VCHAR64APPLICATION_H_
 
 #include <QApplication>
+#include <QString>
 #include <QStringList>
 
+// Application subclass that captures macOS `QEvent::FileOpen` requests arriving
+// before the main window connects `fileOpenRequest`.
 class VChar64Application : public QApplication {
     Q_OBJECT
 

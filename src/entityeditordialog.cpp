@@ -85,6 +85,20 @@ constexpr int kBadgePreviewSizePx = 42;
 constexpr int kMapPreviewMinHeightPx = 152;
 constexpr int kMaxMapPreviewWidthPx = 512;
 constexpr int kMaxMapPreviewHeightPx = 320;
+constexpr int kMapPreviewPaddingPx = 6;
+
+// Filter combo user-data sentinel indicating all entity types are visible.
+constexpr int kFilterAllTypes = -1;
+
+// Sort combo modes for the Placed Entities list.
+enum class EntityListSortMode : int {
+    kOrder = 0,
+    kByX = 1,
+    kByY = 2,
+    kByRoom = 3,
+};
+
+using ::vchar64::ui::ApplyMutedLabelPalette;
 
 // Builds a bounded map preview image (at most `512 x 320` pixels, preserving
 // map aspect ratio or exact `mapWidth x mapHeight` when smaller) by sampling
@@ -143,18 +157,6 @@ constexpr int kMaxMapPreviewHeightPx = 320;
     }
     return preview;
 }
-constexpr int kMapPreviewPaddingPx = 6;
-
-// Filter combo user-data sentinel indicating all entity types are visible.
-constexpr int kFilterAllTypes = -1;
-
-// Sort combo modes for the Placed Entities list.
-enum class EntityListSortMode : int {
-    kOrder = 0,
-    kByX = 1,
-    kByY = 2,
-    kByRoom = 3,
-};
 
 // Returns a high-contrast text color (dark ink or white) for `fill`.
 [[nodiscard]] QColor ContrastInkForColor(const QColor& fill) noexcept
@@ -162,8 +164,6 @@ enum class EntityListSortMode : int {
     const int luminance = (fill.red() * 299 + fill.green() * 587 + fill.blue() * 114) / 1000;
     return luminance >= 150 ? QColor(16, 16, 20, 245) : QColor(255, 255, 255, 245);
 }
-
-using ::vchar64::ui::ApplyMutedLabelPalette;
 
 // Formats an 8-bit entity type or property value as uppercase `$XX`.
 [[nodiscard]] QString FormatHexByte(uint8_t value)
@@ -237,12 +237,12 @@ using ::vchar64::ui::ApplyMutedLabelPalette;
     if (!room_grid.enabled || room_grid.roomSize.width() <= 0 || room_grid.roomSize.height() <= 0) {
         return std::nullopt;
     }
-    const int room_w = room_grid.roomSize.width();
-    const int room_h = room_grid.roomSize.height();
-    const int rooms_per_row = std::max(1, (std::max(1, map_size.width()) + room_w - 1) / room_w);
-    const int rx = std::max(0, x) / room_w;
-    const int ry = std::max(0, y) / room_h;
-    return ry * rooms_per_row + rx;
+    const int room_width = room_grid.roomSize.width();
+    const int room_height = room_grid.roomSize.height();
+    const int rooms_per_row = std::max(1, (std::max(1, map_size.width()) + room_width - 1) / room_width);
+    const int room_x = std::max(0, x) / room_width;
+    const int room_y = std::max(0, y) / room_height;
+    return room_y * rooms_per_row + room_x;
 }
 
 } // namespace
@@ -726,14 +726,14 @@ protected:
                 && static_cast<size_t>(_selectedZoneIndex) < _layer->zones.size()) {
                 if (single_click) {
                     // Single right-click jumps the selected zone's top-left origin while preserving WxH.
-                    const vchar64::MapTriggerZone& z = _layer->zones[static_cast<size_t>(_selectedZoneIndex)];
-                    const int max_x = std::max(0, _mapSize.width() - static_cast<int>(z.width));
-                    const int max_y = std::max(0, _mapSize.height() - static_cast<int>(z.height));
+                    const vchar64::MapTriggerZone& zone = _layer->zones[static_cast<size_t>(_selectedZoneIndex)];
+                    const int max_x = std::max(0, _mapSize.width() - static_cast<int>(zone.width));
+                    const int max_y = std::max(0, _mapSize.height() - static_cast<int>(zone.height));
                     const QRect moved(
                         std::clamp(drawn_rect.x(), 0, max_x),
                         std::clamp(drawn_rect.y(), 0, max_y),
-                        static_cast<int>(z.width),
-                        static_cast<int>(z.height));
+                        static_cast<int>(zone.width),
+                        static_cast<int>(zone.height));
                     if (_onResizeZone) {
                         _onResizeZone(moved);
                     }
@@ -877,20 +877,20 @@ private:
 
         constexpr qreal kCornerRadius = 6.5;
         constexpr qreal kEdgeMargin = 4.5;
-        const auto near_pt = [pos](const QPointF& corner) {
+        const auto is_near_point = [pos](const QPointF& corner) {
             return std::abs(pos.x() - corner.x()) <= kCornerRadius
                 && std::abs(pos.y() - corner.y()) <= kCornerRadius;
         };
-        if (near_pt(zone_rect.topLeft())) {
+        if (is_near_point(zone_rect.topLeft())) {
             return ZoneHandle::kNorthWest;
         }
-        if (near_pt(zone_rect.topRight())) {
+        if (is_near_point(zone_rect.topRight())) {
             return ZoneHandle::kNorthEast;
         }
-        if (near_pt(zone_rect.bottomLeft())) {
+        if (is_near_point(zone_rect.bottomLeft())) {
             return ZoneHandle::kSouthWest;
         }
-        if (near_pt(zone_rect.bottomRight())) {
+        if (is_near_point(zone_rect.bottomRight())) {
             return ZoneHandle::kSouthEast;
         }
         if (pos.x() >= zone_rect.left() && pos.x() <= zone_rect.right()) {
@@ -1630,9 +1630,9 @@ void EntityEditorDialog::onTypeNameTextEdited()
     const bool wide_coords = (_mapSize.width() > 255 || _mapSize.height() > 255);
     const int bytes_per_entity = (wide_coords ? 5 : 3) + active_params;
     QStringList fields { QStringLiteral("x"), QStringLiteral("y"), macro };
-    for (int p = 0; p < active_params; ++p) {
-        const QString param_name = vchar64::EntityType::sanitizeName(entity_type.paramNames[static_cast<size_t>(p)]);
-        fields.push_back(param_name.isEmpty() ? QStringLiteral("p%1").arg(p) : param_name);
+    for (int param_index = 0; param_index < active_params; ++param_index) {
+        const QString param_name = vchar64::EntityType::sanitizeName(entity_type.paramNames[static_cast<size_t>(param_index)]);
+        fields.push_back(param_name.isEmpty() ? QStringLiteral("p%1").arg(param_index) : param_name);
     }
     _typeByteLayoutLabel->setText(
         tr("%1 bytes/entity: %2").arg(bytes_per_entity).arg(fields.join(QStringLiteral(", "))));
@@ -1917,10 +1917,10 @@ void EntityEditorDialog::onZoneFieldEdited()
     zone.x = static_cast<uint16_t>(_zoneXSpin->value());
     zone.y = static_cast<uint16_t>(_zoneYSpin->value());
 
-    const int max_w = std::max(1, _mapSize.width() - static_cast<int>(zone.x));
-    const int max_h = std::max(1, _mapSize.height() - static_cast<int>(zone.y));
-    zone.width = static_cast<uint16_t>(std::clamp(_zoneWSpin->value(), 1, max_w));
-    zone.height = static_cast<uint16_t>(std::clamp(_zoneHSpin->value(), 1, max_h));
+    const int max_width = std::max(1, _mapSize.width() - static_cast<int>(zone.x));
+    const int max_height = std::max(1, _mapSize.height() - static_cast<int>(zone.y));
+    zone.width = static_cast<uint16_t>(std::clamp(_zoneWSpin->value(), 1, max_width));
+    zone.height = static_cast<uint16_t>(std::clamp(_zoneHSpin->value(), 1, max_height));
     zone.tag = static_cast<uint8_t>(_zoneTagSpin->value());
 
     if (QListWidgetItem* const item = _zonesList->item(row)) {
@@ -2244,9 +2244,9 @@ void EntityEditorDialog::syncTypeEditors()
         const bool wide_coords = (_mapSize.width() > 255 || _mapSize.height() > 255);
         const int bytes_per_entity = (wide_coords ? 5 : 3) + active_params;
         QStringList fields { QStringLiteral("x"), QStringLiteral("y"), macro };
-        for (int p = 0; p < active_params; ++p) {
-            const QString& param_name = entity_type.paramNames[static_cast<size_t>(p)];
-            fields.push_back(param_name.isEmpty() ? QStringLiteral("p%1").arg(p) : param_name);
+        for (int param_index = 0; param_index < active_params; ++param_index) {
+            const QString& param_name = entity_type.paramNames[static_cast<size_t>(param_index)];
+            fields.push_back(param_name.isEmpty() ? QStringLiteral("p%1").arg(param_index) : param_name);
         }
         _typeByteLayoutLabel->setText(
             tr("%1 bytes/entity: %2").arg(bytes_per_entity).arg(fields.join(QStringLiteral(", "))));
@@ -2360,10 +2360,10 @@ void EntityEditorDialog::syncZoneEditors()
 
     if (is_valid) {
         const vchar64::MapTriggerZone& zone = _layer.zones[static_cast<size_t>(row)];
-        const int max_w = std::max(1, _mapSize.width() - static_cast<int>(zone.x));
-        const int max_h = std::max(1, _mapSize.height() - static_cast<int>(zone.y));
-        _zoneWSpin->setRange(1, max_w);
-        _zoneHSpin->setRange(1, max_h);
+        const int max_width = std::max(1, _mapSize.width() - static_cast<int>(zone.x));
+        const int max_height = std::max(1, _mapSize.height() - static_cast<int>(zone.y));
+        _zoneWSpin->setRange(1, max_width);
+        _zoneHSpin->setRange(1, max_height);
 
         if (_zoneNameEdit->text() != zone.name) {
             const int cursor_pos = _zoneNameEdit->cursorPosition();
@@ -2372,8 +2372,8 @@ void EntityEditorDialog::syncZoneEditors()
         }
         _zoneXSpin->setValue(static_cast<int>(zone.x));
         _zoneYSpin->setValue(static_cast<int>(zone.y));
-        _zoneWSpin->setValue(std::clamp(static_cast<int>(zone.width), 1, max_w));
-        _zoneHSpin->setValue(std::clamp(static_cast<int>(zone.height), 1, max_h));
+        _zoneWSpin->setValue(std::clamp(static_cast<int>(zone.width), 1, max_width));
+        _zoneHSpin->setValue(std::clamp(static_cast<int>(zone.height), 1, max_height));
         _zoneTagSpin->setValue(static_cast<int>(zone.tag));
         _zoneTagHexLabel->setText(QStringLiteral("(%1)").arg(FormatHexByte(zone.tag)));
 

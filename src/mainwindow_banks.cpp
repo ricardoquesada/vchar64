@@ -21,6 +21,7 @@ limitations under the License.
 #include "ui_mainwindow.h"
 
 #include <algorithm>
+#include <optional>
 
 #include <QAction>
 #include <QComboBox>
@@ -28,6 +29,7 @@ limitations under the License.
 #include <QMenu>
 #include <QPointer>
 #include <QSignalBlocker>
+#include <QSize>
 #include <QStandardItem>
 #include <QStandardItemModel>
 #include <QString>

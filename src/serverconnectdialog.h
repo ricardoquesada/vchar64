@@ -22,8 +22,9 @@ limitations under the License.
 
 namespace Ui {
 class ConnectDialog;
-}
+} // namespace Ui
 
+// Modal dialog prompting for the Commodore 64 live-preview server IP address.
 class ServerConnectDialog : public QDialog {
     Q_OBJECT
 

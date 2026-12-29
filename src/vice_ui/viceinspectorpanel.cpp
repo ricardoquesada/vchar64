@@ -39,6 +39,9 @@ limitations under the License.
 #include <QListView>
 #include <QListWidget>
 #include <QListWidgetItem>
+#include <QModelIndex>
+#include <QObject>
+#include <QPainter>
 #include <QPixmap>
 #include <QPushButton>
 #include <QRadioButton>
@@ -114,16 +117,16 @@ public:
         const QStyleOptionViewItem& option,
         const QModelIndex& index) const override
     {
-        QStyleOptionViewItem opt(option);
-        initStyleOption(&opt, index);
-        opt.text.clear();
-        opt.icon = QIcon();
-        opt.features &= ~QStyleOptionViewItem::HasDisplay;
-        opt.features &= ~QStyleOptionViewItem::HasDecoration;
-        opt.features &= ~QStyleOptionViewItem::HasCheckIndicator;
-        const QStyle* const style = (opt.widget != nullptr) ? opt.widget->style() : QApplication::style();
+        QStyleOptionViewItem style_option(option);
+        initStyleOption(&style_option, index);
+        style_option.text.clear();
+        style_option.icon = QIcon();
+        style_option.features &= ~QStyleOptionViewItem::HasDisplay;
+        style_option.features &= ~QStyleOptionViewItem::HasDecoration;
+        style_option.features &= ~QStyleOptionViewItem::HasCheckIndicator;
+        const QStyle* const style = (style_option.widget != nullptr) ? style_option.widget->style() : QApplication::style();
         if (style != nullptr) {
-            style->drawControl(QStyle::CE_ItemViewItem, &opt, painter, opt.widget);
+            style->drawControl(QStyle::CE_ItemViewItem, &style_option, painter, style_option.widget);
         }
     }
 };
@@ -1059,8 +1062,8 @@ QWidget* ViceInspectorPanel::buildCharsetPage()
     _allowUnalignedCheck->setObjectName(QStringLiteral("allowUnalignedCheck"));
     advanced_layout->addWidget(_allowUnalignedCheck);
 
-    auto* const cs_step_row = new QHBoxLayout();
-    cs_step_row->addWidget(new QLabel(tr("CS Step:"), _charsetAdvancedDrawer));
+    auto* const charset_step_row = new QHBoxLayout();
+    charset_step_row->addWidget(new QLabel(tr("CS Step:"), _charsetAdvancedDrawer));
     _charsetStepCombo = new QComboBox(_charsetAdvancedDrawer);
     _charsetStepCombo->setObjectName(QStringLiteral("charsetStepCombo"));
     _charsetStepCombo->addItem(tr("2K ($800)"), 2048);
@@ -1068,11 +1071,11 @@ QWidget* ViceInspectorPanel::buildCharsetPage()
     _charsetStepCombo->addItem(tr("64 B ($40)"), 64);
     _charsetStepCombo->addItem(tr("8 B ($08)"), 8);
     _charsetStepCombo->addItem(tr("1 B ($01)"), 1);
-    cs_step_row->addWidget(_charsetStepCombo, 1);
-    advanced_layout->addLayout(cs_step_row);
+    charset_step_row->addWidget(_charsetStepCombo, 1);
+    advanced_layout->addLayout(charset_step_row);
 
-    auto* const sr_step_row = new QHBoxLayout();
-    sr_step_row->addWidget(new QLabel(tr("SR Step:"), _charsetAdvancedDrawer));
+    auto* const screen_step_row = new QHBoxLayout();
+    screen_step_row->addWidget(new QLabel(tr("SR Step:"), _charsetAdvancedDrawer));
     _screenStepCombo = new QComboBox(_charsetAdvancedDrawer);
     _screenStepCombo->setObjectName(QStringLiteral("screenStepCombo"));
     _screenStepCombo->addItem(tr("1K ($400)"), 1024);
@@ -1080,16 +1083,16 @@ QWidget* ViceInspectorPanel::buildCharsetPage()
     _screenStepCombo->addItem(tr("64 B ($40)"), 64);
     _screenStepCombo->addItem(tr("8 B ($08)"), 8);
     _screenStepCombo->addItem(tr("1 B ($01)"), 1);
-    sr_step_row->addWidget(_screenStepCombo, 1);
-    advanced_layout->addLayout(sr_step_row);
+    screen_step_row->addWidget(_screenStepCombo, 1);
+    advanced_layout->addLayout(screen_step_row);
 
-    auto* const cram_row = new QHBoxLayout();
+    auto* const color_ram_row = new QHBoxLayout();
     _customColorRamCheck = new QCheckBox(tr("Color RAM @"), _charsetAdvancedDrawer);
     _customColorRamCheck->setObjectName(QStringLiteral("customColorRamCheck"));
     _colorRamAddrSpin = MakeHexSpinBox(_charsetAdvancedDrawer, QStringLiteral("colorRamAddrSpin"), 0xFFFF, 256, 0xD800);
-    cram_row->addWidget(_customColorRamCheck);
-    cram_row->addWidget(_colorRamAddrSpin, 1);
-    advanced_layout->addLayout(cram_row);
+    color_ram_row->addWidget(_customColorRamCheck);
+    color_ram_row->addWidget(_colorRamAddrSpin, 1);
+    advanced_layout->addLayout(color_ram_row);
 
     _charsetAdvancedDrawer->setVisible(false);
     layout->addWidget(_charsetAdvancedDrawer);
@@ -1333,19 +1336,19 @@ QWidget* ViceInspectorPanel::buildMapPage()
     layout->addWidget(MakeHorizontalDivider(page));
     layout->addWidget(MakeSectionHeader(tr("Map Parameters"), page));
 
-    auto* const src_group = new QButtonGroup(page);
-    auto* const src_row = new QHBoxLayout();
+    auto* const source_group = new QButtonGroup(page);
+    auto* const source_row = new QHBoxLayout();
     _mapSourceScreenRadio = new QRadioButton(tr("Live Screen"), page);
     _mapSourceScreenRadio->setObjectName(QStringLiteral("mapSourceScreenRadio"));
     _mapSourceCustomRadio = new QRadioButton(tr("Custom RAM Map"), page);
     _mapSourceCustomRadio->setObjectName(QStringLiteral("mapSourceCustomRadio"));
     _mapSourceScreenRadio->setChecked(true);
-    src_group->addButton(_mapSourceScreenRadio, 0);
-    src_group->addButton(_mapSourceCustomRadio, 1);
-    src_row->addWidget(_mapSourceScreenRadio);
-    src_row->addWidget(_mapSourceCustomRadio);
-    src_row->addStretch(1);
-    layout->addLayout(src_row);
+    source_group->addButton(_mapSourceScreenRadio, 0);
+    source_group->addButton(_mapSourceCustomRadio, 1);
+    source_row->addWidget(_mapSourceScreenRadio);
+    source_row->addWidget(_mapSourceCustomRadio);
+    source_row->addStretch(1);
+    layout->addLayout(source_row);
 
     _customMapControlsWidget = new QWidget(page);
     _customMapControlsWidget->setObjectName(QStringLiteral("customMapControlsWidget"));
@@ -1378,8 +1381,8 @@ QWidget* ViceInspectorPanel::buildMapPage()
     step_row->addWidget(_mapStepCombo, 1);
     custom_map_layout->addLayout(step_row);
 
-    auto* const w_row = new QHBoxLayout();
-    w_row->setSpacing(4);
+    auto* const width_row = new QHBoxLayout();
+    width_row->setSpacing(4);
     _mapWidthSpin = new QSpinBox(_customMapControlsWidget);
     _mapWidthSpin->setObjectName(QStringLiteral("mapWidthSpin"));
     _mapWidthSpin->setRange(1, kMaxUiMapDimension);
@@ -1387,22 +1390,22 @@ QWidget* ViceInspectorPanel::buildMapPage()
     _mapWidthSpin->setPrefix(tr("W:"));
     _mapWidthHalfBtn = MakeCompactPushButton(tr("1/2 W"), _customMapControlsWidget, QStringLiteral("mapWidthHalfButton"));
     _mapWidthDoubleBtn = MakeCompactPushButton(tr("2x W"), _customMapControlsWidget, QStringLiteral("mapWidthDoubleButton"));
-    w_row->addWidget(_mapWidthSpin, 1);
-    w_row->addWidget(_mapWidthHalfBtn);
-    w_row->addWidget(_mapWidthDoubleBtn);
-    custom_map_layout->addLayout(w_row);
+    width_row->addWidget(_mapWidthSpin, 1);
+    width_row->addWidget(_mapWidthHalfBtn);
+    width_row->addWidget(_mapWidthDoubleBtn);
+    custom_map_layout->addLayout(width_row);
 
-    auto* const h_row = new QHBoxLayout();
-    h_row->setSpacing(4);
+    auto* const height_row = new QHBoxLayout();
+    height_row->setSpacing(4);
     _mapHeightSpin = new QSpinBox(_customMapControlsWidget);
     _mapHeightSpin->setObjectName(QStringLiteral("mapHeightSpin"));
     _mapHeightSpin->setRange(1, kMaxUiMapDimension);
     _mapHeightSpin->setValue(25);
     _mapHeightSpin->setPrefix(tr("H:"));
     _mapAutoHeightBtn = MakeCompactPushButton(tr("Auto H"), _customMapControlsWidget, QStringLiteral("mapAutoHeightButton"));
-    h_row->addWidget(_mapHeightSpin, 1);
-    h_row->addWidget(_mapAutoHeightBtn);
-    custom_map_layout->addLayout(h_row);
+    height_row->addWidget(_mapHeightSpin, 1);
+    height_row->addWidget(_mapAutoHeightBtn);
+    custom_map_layout->addLayout(height_row);
 
     auto* const layout_row = new QHBoxLayout();
     layout_row->addWidget(new QLabel(tr("Layout:"), _customMapControlsWidget));
@@ -1519,13 +1522,13 @@ QWidget* ViceInspectorPanel::buildBitmapPage()
     _bitmapAllowUnalignedCheck->setObjectName(QStringLiteral("bitmapAllowUnalignedCheck"));
     advanced_layout->addWidget(_bitmapAllowUnalignedCheck);
 
-    auto* const cram_row = new QHBoxLayout();
+    auto* const color_ram_row = new QHBoxLayout();
     _bitmapCustomColorRamCheck = new QCheckBox(tr("Color RAM @"), _bitmapAdvancedDrawer);
     _bitmapCustomColorRamCheck->setObjectName(QStringLiteral("bitmapCustomColorRamCheck"));
     _bitmapColorRamAddrSpin = MakeHexSpinBox(_bitmapAdvancedDrawer, QStringLiteral("bitmapColorRamAddrSpin"), 0xFFFF, 256, 0xD800);
-    cram_row->addWidget(_bitmapCustomColorRamCheck);
-    cram_row->addWidget(_bitmapColorRamAddrSpin, 1);
-    advanced_layout->addLayout(cram_row);
+    color_ram_row->addWidget(_bitmapCustomColorRamCheck);
+    color_ram_row->addWidget(_bitmapColorRamAddrSpin, 1);
+    advanced_layout->addLayout(color_ram_row);
 
     _bitmapAdvancedDrawer->setVisible(false);
     layout->addWidget(_bitmapAdvancedDrawer);

@@ -26,6 +26,7 @@ limitations under the License.
 #include <QLatin1StringView>
 #include <QString>
 #include <QStringView>
+#include <QtGlobal>
 
 namespace {
 
@@ -544,10 +545,10 @@ constexpr int kMaxBacktickRecursionDepth = 32;
                     QLatin1StringView("do"),
                 };
                 bool matched_intro = false;
-                for (const QLatin1StringView kw : kCommandIntroKeywords) {
-                    if (MatchesPosixKeywordAt(segment, cursor, kw)) {
-                        expanded.append(kw);
-                        cursor += kw.size();
+                for (const QLatin1StringView keyword : kCommandIntroKeywords) {
+                    if (MatchesPosixKeywordAt(segment, cursor, keyword)) {
+                        expanded.append(keyword);
+                        cursor += keyword.size();
                         frame.just_opened_quote = false;
                         frame.at_command_position = true;
                         frame.at_word_start = false;

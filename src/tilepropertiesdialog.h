@@ -24,8 +24,10 @@ limitations under the License.
 
 namespace Ui {
 class TilePropertiesDialog;
-}
+} // namespace Ui
 
+// Modal editor for the active bank's tile geometry, Formulaic vs. Arbitrary
+// layout mode, interleave/sheet stride, and tile count.
 class TilePropertiesDialog : public QDialog {
     Q_OBJECT
 

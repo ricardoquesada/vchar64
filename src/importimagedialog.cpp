@@ -242,7 +242,7 @@ ImportImageDialog::ImportImageDialog(QWidget* parent)
             _petsciiCaseCombo->setEnabled(checked);
             runConversionNow();
         });
-        connect(_petsciiCaseCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int) {
+        connect(_petsciiCaseCombo, &QComboBox::currentIndexChanged, this, [this](int) {
             runConversionNow();
         });
     }
