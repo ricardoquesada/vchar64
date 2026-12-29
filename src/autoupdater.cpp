@@ -47,6 +47,8 @@ limitations under the License.
 #include <QUrl>
 #include <QVariant>
 #include <QVersionNumber>
+#include <Qt>
+#include <QtGlobal>
 
 namespace {
 
@@ -227,25 +229,25 @@ constexpr int64_t kOverallDeadlineMultiplier = 3;
 
     qsizetype pos = 0;
     while (pos < length) {
-        const qsizetype lt = input.indexOf(QLatin1Char('<'), pos);
-        if (lt < 0) {
+        const qsizetype tag_open = input.indexOf(QLatin1Char('<'), pos);
+        if (tag_open < 0) {
             out.append(QStringView(input).mid(pos));
             break;
         }
-        if (lt + 1 >= length || !IsHtmlTagStarter(input[lt + 1])) {
-            out.append(QStringView(input).mid(pos, (lt + 1) - pos));
-            pos = lt + 1;
+        if (tag_open + 1 >= length || !IsHtmlTagStarter(input[tag_open + 1])) {
+            out.append(QStringView(input).mid(pos, (tag_open + 1) - pos));
+            pos = tag_open + 1;
             continue;
         }
-        const qsizetype gt = input.indexOf(QLatin1Char('>'), lt + 1);
-        if (gt < 0) {
+        const qsizetype tag_close = input.indexOf(QLatin1Char('>'), tag_open + 1);
+        if (tag_close < 0) {
             out.append(QStringView(input).mid(pos));
             break;
         }
 
-        out.append(QStringView(input).mid(pos, lt - pos));
-        const QStringView inner = QStringView(input).mid(lt + 1, gt - lt - 1);
-        pos = gt + 1;
+        out.append(QStringView(input).mid(pos, tag_open - pos));
+        const QStringView inner = QStringView(input).mid(tag_open + 1, tag_close - tag_open - 1);
+        pos = tag_close + 1;
 
         const bool is_closing = !inner.isEmpty() && inner[0] == QLatin1Char('/');
         const QStringView body = is_closing ? inner.mid(1) : inner;
@@ -352,8 +354,8 @@ constexpr int64_t kOverallDeadlineMultiplier = 3;
     return out;
 }
 
-// Strips paired `**...**` or `__...__` spans (without nested `delim` chars) in O(N) time.
-[[nodiscard]] QString StripMarkdownDoubleDelimiterLinear(const QString& input, QChar delim)
+// Strips paired `**...**` or `__...__` spans (without nested `delimiter` chars) in O(N) time.
+[[nodiscard]] QString StripMarkdownDoubleDelimiterLinear(const QString& input, QChar delimiter)
 {
     const qsizetype length = input.size();
     QString out;
@@ -361,22 +363,22 @@ constexpr int64_t kOverallDeadlineMultiplier = 3;
 
     qsizetype pos = 0;
     while (pos < length) {
-        const qsizetype open = input.indexOf(delim, pos);
+        const qsizetype open = input.indexOf(delimiter, pos);
         if (open < 0) {
             out.append(QStringView(input).mid(pos));
             break;
         }
-        if (open + 1 >= length || input[open + 1] != delim) {
+        if (open + 1 >= length || input[open + 1] != delimiter) {
             out.append(QStringView(input).mid(pos, (open + 1) - pos));
             pos = open + 1;
             continue;
         }
-        const qsizetype close = input.indexOf(delim, open + 2);
+        const qsizetype close = input.indexOf(delimiter, open + 2);
         if (close < 0) {
             out.append(QStringView(input).mid(pos));
             break;
         }
-        if (close > open + 2 && close + 1 < length && input[close + 1] == delim) {
+        if (close > open + 2 && close + 1 < length && input[close + 1] == delimiter) {
             out.append(QStringView(input).mid(pos, open - pos));
             out.append(QStringView(input).mid(open + 2, close - (open + 2)));
             pos = close + 2;
@@ -476,13 +478,13 @@ public:
     {
     }
 
+    NetworkWorker(const NetworkWorker&) = delete;
+    NetworkWorker& operator=(const NetworkWorker&) = delete;
+
     ~NetworkWorker() override
     {
         shutdown();
     }
-
-    NetworkWorker(const NetworkWorker&) = delete;
-    NetworkWorker& operator=(const NetworkWorker&) = delete;
 
     // Signals the worker from the owning thread that teardown has begun so
     // pending callbacks skip work and never post back after shutdown starts.
@@ -901,11 +903,11 @@ void AutoUpdater::processReleasePayload(const QByteArray& utf8_json)
         return;
     }
 
-    const int version_cmp = QVersionNumber::compare(
+    const int version_comparison = QVersionNumber::compare(
         new_version.normalized(),
         current_version.normalized());
-    const bool is_newer_release = (version_cmp > 0)
-        || (version_cmp == 0 && current_is_prerelease && !is_prerelease_tag);
+    const bool is_newer_release = (version_comparison > 0)
+        || (version_comparison == 0 && current_is_prerelease && !is_prerelease_tag);
     if (is_prerelease_tag || !is_newer_release) {
         emit upToDate();
         emit updateCheckFinished();

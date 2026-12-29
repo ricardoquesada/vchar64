@@ -197,15 +197,15 @@ C64ScreenBuffer buildC64PreviewColorRam(const State& state) noexcept
     if (use_arbitrary_lut) {
         char_to_tile.fill(-1);
         if (HasValidTileGeometry(tile_properties)) {
-            const int lut_tile_w = tile_properties.size.width();
-            const int lut_tile_h = tile_properties.size.height();
+            const int lut_tile_width = tile_properties.size.width();
+            const int lut_tile_height = tile_properties.size.height();
             const int lut_max_tiles = state.maxTiles();
             for (int tile_index = 0; tile_index < lut_max_tiles; ++tile_index) {
-                for (int sub_y = 0; sub_y < lut_tile_h; ++sub_y) {
-                    for (int sub_x = 0; sub_x < lut_tile_w; ++sub_x) {
-                        const int ch = state.getTileCharIndex(tile_index, sub_x, sub_y);
-                        if (ch >= 0 && ch < 256 && char_to_tile[static_cast<size_t>(ch)] < 0) {
-                            char_to_tile[static_cast<size_t>(ch)] = tile_index;
+                for (int sub_y = 0; sub_y < lut_tile_height; ++sub_y) {
+                    for (int sub_x = 0; sub_x < lut_tile_width; ++sub_x) {
+                        const int char_index = state.getTileCharIndex(tile_index, sub_x, sub_y);
+                        if (char_index >= 0 && char_index < 256 && char_to_tile[static_cast<size_t>(char_index)] < 0) {
+                            char_to_tile[static_cast<size_t>(char_index)] = tile_index;
                         }
                     }
                 }

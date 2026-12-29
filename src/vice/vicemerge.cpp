@@ -22,6 +22,7 @@ limitations under the License.
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -70,15 +71,15 @@ public:
         }
     }
 
+    ScopedUndoMacro(const ScopedUndoMacro&) = delete;
+    ScopedUndoMacro& operator=(const ScopedUndoMacro&) = delete;
+
     ~ScopedUndoMacro()
     {
         if (stack_ != nullptr) {
             stack_->endMacro();
         }
     }
-
-    ScopedUndoMacro(const ScopedUndoMacro&) = delete;
-    ScopedUndoMacro& operator=(const ScopedUndoMacro&) = delete;
 
 private:
     QUndoStack* stack_ = nullptr;

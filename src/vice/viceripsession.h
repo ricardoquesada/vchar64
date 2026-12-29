@@ -74,12 +74,6 @@ enum class RipDirtyStage : uint32_t {
 // previewState()->undoStack().
 class ViceRipSession {
 public:
-    ViceRipSession() = default;
-
-    // Not copyable or movable.
-    ViceRipSession(const ViceRipSession&) = delete;
-    ViceRipSession& operator=(const ViceRipSession&) = delete;
-
     // Builds the default VIC-II ViceRipConfig matching snapshot's live hardware
     // state.
     [[nodiscard]] static ViceRipConfig makeDefaultConfig(const ViceSnapshot& snapshot) noexcept;
@@ -89,6 +83,12 @@ public:
     [[nodiscard]] static QString formatCharsetBankName(
         uint16_t address,
         const QString& prefix = QString());
+
+    ViceRipSession() = default;
+
+    // Not copyable or movable.
+    ViceRipSession(const ViceRipSession&) = delete;
+    ViceRipSession& operator=(const ViceRipSession&) = delete;
 
     // Binds a new immutable snapshot (or nullptr to reset) and marks kAll
     // dirty. Clears any session-only extra charset addresses.

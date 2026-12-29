@@ -28,6 +28,7 @@ limitations under the License.
 #include <QString>
 #include <QThread>
 #include <QUrl>
+#include <QtGlobal>
 
 QT_BEGIN_NAMESPACE
 class QNetworkAccessManager;

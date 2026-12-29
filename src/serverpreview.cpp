@@ -53,6 +53,7 @@ limitations under the License.
 #include <QTcpSocket>
 #include <QTimer>
 #include <QtEndian>
+#include <QtGlobal>
 
 #include "preview/c64previewlayout.h"
 #include "serverprotocol.h"
