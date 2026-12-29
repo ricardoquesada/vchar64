@@ -1983,8 +1983,8 @@ int EntityEditorDialog::selectedEntityIndex() const noexcept
     if (item == nullptr) {
         return -1;
     }
-    const QVariant data = item->data(Qt::UserRole);
-    return data.isValid() ? data.toInt() : -1;
+    const QVariant item_data = item->data(Qt::UserRole);
+    return item_data.isValid() ? item_data.toInt() : -1;
 }
 
 QString EntityEditorDialog::formatTypeListItem(const vchar64::EntityType& entity_type) const

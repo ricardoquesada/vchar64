@@ -3373,8 +3373,8 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
         const bool read_dense_screen_color_maps = v6_has_screen_colors && !v6_per_map_screen_colors;
         const uint64_t screen_colors_bytes = v6_has_screen_colors
             ? (static_cast<uint64_t>(v5_colors_count)
-                  + (read_dense_screen_color_maps ? total_map_cells : 0ULL))
-            : 0ULL;
+                  + (read_dense_screen_color_maps ? total_map_cells : uint64_t { 0U }))
+            : uint64_t { 0U };
 
         // Verify remaining device bytes before allocating staged_tile_table,
         // staged_maps, staged_color_maps, or staged_screen_color_maps so a
@@ -3473,8 +3473,8 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
             staged_map_size = staged_map_sizes[0];
             const uint64_t variable_screen_colors_bytes = v6_has_screen_colors
                 ? (static_cast<uint64_t>(v5_colors_count)
-                      + (read_dense_screen_color_maps ? variable_total_cells : 0ULL))
-                : 0ULL;
+                      + (read_dense_screen_color_maps ? variable_total_cells : uint64_t { 0U }))
+                : uint64_t { 0U };
             const uint64_t required_variable_payload = (static_cast<uint64_t>(v5_map_cell_width) + 1ULL)
                     * variable_total_cells
                 + variable_screen_colors_bytes;
