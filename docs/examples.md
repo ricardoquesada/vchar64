@@ -20,6 +20,7 @@ Every `.vchar64proj` file below ships inside the repository's [`examples/`](http
 | [The Sacred Armour of Antiriad](#the-sacred-armour-of-antiriad) | Room Grid | Multicolor · `4×4` Arbitrary · `7` banks | 50-room world, 39 room palettes, 31 room banks | [`.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_antiriad_underground_multi_charset_4x4_room_grid.vchar64proj) |
 | [Cauldron II](#cauldron-ii) | Room Grid | Multicolor · `4×4` Arbitrary · `11` banks | `9×26` Castle Grid, 44 room palettes, 98 room banks | [`.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_cauldron2_castle_multi_charset_4x4_room_grid.vchar64proj) |
 | [H.E.R.O.](#hero) | Room Grid | ECM · `1×1` · `12` maps | Extended Color Mode, Multi-Map, Room Grid | [`.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_hero_caverns_charset_ecm_multimap_room_grid.vchar64proj) |
+| [Hessian](#hessian) | Room Grid | Multicolor · `4×4` Arbitrary · `16` banks · `16` maps | 16 connected Metroidvania levels, `10×1` Room Grid, 912 room palettes, 407 room banks | [`.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_hessian_multi_charset_4x4_multimap_room_grid.vchar64proj) |
 | [Montezuma's Revenge](#montezumas-revenge) | Room Grid | Multicolor · `1×1` · `9` maps | Multi-Map pyramids, Room Grid, 8 map palettes | [`.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_montezuma_pyramid_charset_multimap_room_grid.vchar64proj) |
 | [Pitfall II: Lost Caverns](#pitfall-ii-lost-caverns) | Room Grid | Multicolor · `1×1` · `320×192` | Connected cavern Room Grid, 8 room palettes | [`.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_pitfall2_caverns_charset_room_grid.vchar64proj) |
 | [Rescuing Orc](#rescuing-orc) | Room Grid | Multicolor · `2×1` Arbitrary | 60-room (`12×5`) Room Grid world | [`.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_rescuing_orc_charset_2x1_room_grid.vchar64proj) |
@@ -168,6 +169,19 @@ All 12 cavern levels of Activision's *H.E.R.O.* in native Extended Color Mode.
 - :material-star-outline: **Features:** Four ECM background banks (`$D021..$D024`), `40×15` Room Grid, `12` variable-size maps, and `9` per-map palette overrides.
 
 [:material-github: Project (.vchar64proj)](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_hero_caverns_charset_ecm_multimap_room_grid.vchar64proj){ .md-button .md-button--primary }
+
+### Hessian
+
+[![Hessian Warehouse and Perimeter Yard thumbnail](assets/examples/game_hessian.png){ width="520" loading=lazy }](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_hessian_multi_charset_4x4_multimap_room_grid.vchar64proj)
+
+/// caption
+All 16 connected Metroidvania levels (212 zones) from Covert Bitops's *Hessian* in one multi-bank project.
+///
+
+- :material-grid: **Mode:** Text Multicolor · **Tiles:** `55`–`192` per bank (`4×4` Arbitrary, `2,613` total) · **Banks:** `16` · **Maps:** `16` (`40×15` up to `250×42` and `210×52`)
+- :material-star-outline: **Features:** `16` named Charset Banks (`BNKS` + `MBNK`), per-char Color RAM (`CHCL`), variable-size multi-map worlds, `10×1`-tile Room Grid, `407` per-zone room bank overrides (`RBNK`), and `912` per-zone VIC-II palette overrides (`RCOL`).
+
+[:material-github: Project (.vchar64proj)](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_hessian_multi_charset_4x4_multimap_room_grid.vchar64proj){ .md-button .md-button--primary }
 
 ### Montezuma's Revenge
 

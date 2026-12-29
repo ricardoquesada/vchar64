@@ -1986,7 +1986,7 @@ void CaptureExampleThumbnailsIfRequested()
     const QDir examples_out_dir(QDir(QString::fromUtf8(dir_env)).filePath(QStringLiteral("examples")));
     QVERIFY(examples_out_dir.mkpath(QStringLiteral(".")));
 
-    constexpr std::array<ExampleThumbnailSpec, 45> kExampleSpecs { {
+    constexpr std::array<ExampleThumbnailSpec, 46> kExampleSpecs { {
         // Feature Showcases & Demos
         { "examples/demo_fortress_materials_entities_anims_room_grid.vchar64proj", "demo_fortress.png", 0, 0, 0, 0, 0, true },
         { "examples/demo_autotiling_edges_dungeon.vchar64proj", "demo_autotiling_edges_dungeon.png", 0, 0, 0, 0, 0, false },
@@ -1998,6 +1998,7 @@ void CaptureExampleThumbnailsIfRequested()
         { "examples/game_antiriad_underground_multi_charset_4x4_room_grid.vchar64proj", "game_antiriad.png", 0, 256, 224, 1024, 672, true },
         { "examples/game_cauldron2_castle_multi_charset_4x4_room_grid.vchar64proj", "game_cauldron2.png", 0, 960, 2560, 960, 640, true },
         { "examples/game_hero_caverns_charset_ecm_multimap_room_grid.vchar64proj", "game_hero.png", 0, 0, 0, 0, 0, true },
+        { "examples/game_hessian_multi_charset_4x4_multimap_room_grid.vchar64proj", "game_hessian.png", 0, 1120, 0, 960, 544, false },
         { "examples/game_montezuma_pyramid_charset_multimap_room_grid.vchar64proj", "game_montezuma.png", 0, 2240, 0, 1280, 750, true },
         { "examples/game_pitfall2_caverns_charset_room_grid.vchar64proj", "game_pitfall2.png", 0, 640, 0, 960, 576, true },
         { "examples/game_rescuing_orc_charset_2x1_room_grid.vchar64proj", "game_rescuing_orc.png", 0, 0, 0, 960, 528, true },
@@ -6150,6 +6151,79 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
         QVERIFY(state.getCharsetBufferForBank(0) != state.getCharsetBufferForBank(2));
         QVERIFY(state.getCharsetBufferForBank(0) != state.getCharsetBufferForBank(5));
         QVERIFY(state.getCharColorsForBank(0) != state.getCharColorsForBank(5));
+    }
+
+    // 30. Hessian (Covert Bitops EasyFlash Metroidvania: 16 Connected Level
+    //     Maps across 212 Zones, 16 Native 256-Char Banks from EasyFlash Files
+    //     $11-$20 via BNKS + MBNK + RBNK, 4x4 Arbitrary Metatiles, Per-Char
+    //     CHCL Colors from $E700, 10x1-Tile Room Grid, and Per-Map MCOL +
+    //     Per-Zone RCOL VIC-II Palette Overrides)
+    {
+        const QString project_path = examples_dir
+            + QStringLiteral("/game_hessian_multi_charset_4x4_multimap_room_grid.vchar64proj");
+        QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
+        State state;
+        const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, project_path);
+        QVERIFY2(load_result.isOk(), qPrintable(load_result.errorMessage()));
+        QCOMPARE(state.characterMode(), State::CHARACTER_MODE_MULTICOLOR);
+        QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_CHAR_DEF);
+        QCOMPARE(state.activeCharCount(), 256);
+        QCOMPARE(state.tileProperties().layoutMode, State::TILE_LAYOUT_ARBITRARY);
+        QCOMPARE(state.tileProperties().size, QSize(4, 4));
+        QCOMPARE(state.maxTiles(), 186);
+        QCOMPARE(state.bankCount(), 16);
+        QCOMPARE(state.bankName(0), QStringLiteral("Warehouse"));
+        QCOMPARE(state.bankName(1), QStringLiteral("Perimeter Yard"));
+        QCOMPARE(state.bankName(10), QStringLiteral("Lower Labs"));
+        QCOMPARE(state.bankName(15), QStringLiteral("Bio-Dome Vista"));
+        QCOMPARE(state.getMapCount(), 16);
+        QCOMPARE(state.getMapName(0), QStringLiteral("Warehouse"));
+        QCOMPARE(state.getMapSize(0), QSize(180, 17));
+        QCOMPARE(state.getMapName(2), QStringLiteral("Service Tunnels"));
+        QCOMPARE(state.getMapSize(2), QSize(120, 17));
+        QCOMPARE(state.getMapName(8), QStringLiteral("Lower Labs"));
+        QCOMPARE(state.getMapSize(8), QSize(110, 47));
+        QCOMPARE(state.getMapName(13), QStringLiteral("Robot Factory"));
+        QCOMPARE(state.getMapSize(13), QSize(80, 27));
+        QCOMPARE(state.getMapName(15), QStringLiteral("Jormungandr Core"));
+        QCOMPARE(state.getMapSize(15), QSize(140, 22));
+        QCOMPARE(state.mapBankIndex(0), 0);
+        QCOMPARE(state.mapBankIndex(2), 5);
+        QCOMPARE(state.mapBankIndex(8), 10);
+        QCOMPARE(state.mapBankIndex(13), 7);
+        QCOMPARE(state.basePenColor(State::PEN_BACKGROUND), uint8_t { 0x06U });
+        QCOMPARE(state.basePenColor(State::PEN_MULTICOLOR1), uint8_t { 0x00U });
+        QCOMPARE(state.basePenColor(State::PEN_MULTICOLOR2), uint8_t { 0x0CU });
+        QCOMPARE(state.basePenColor(State::PEN_FOREGROUND), uint8_t { 0x0BU });
+        // Verify 10x1-block Room Grid (40x4 chars per horizontal zone strip) and sparse RBNK/RCOL overrides.
+        QVERIFY(state.roomGrid().enabled);
+        QCOMPARE(state.roomGrid().roomSize, QSize(10, 1));
+        QVERIFY(!state.roomGrid().showRoomIndices);
+        QCOMPARE(static_cast<int>(state.roomBankOverridesForMap(0).size()), 28);
+        QCOMPARE(static_cast<int>(state.roomColorOverridesForMap(0).size()), 114);
+        // Map 0 (Warehouse): room 54 switches to Perimeter Yard (bank 1), while start room keeps bank 0.
+        QCOMPARE(state.effectiveBankForRoom(54, 0), 1);
+        QCOMPARE(state.effectiveBankForRoom(95, 0), 0);
+        // Map 2 (Service Tunnels): room 72 switches to outdoor Bio-Dome Vista (bank 15, BG=$06/MC1=$0B/MC2=$0C).
+        QCOMPARE(state.effectiveBankForRoom(72, 2), 15);
+        QCOMPARE(state.effectivePenColorForRoom(State::PEN_BACKGROUND, 72, 2), uint8_t { 0x06U });
+        QCOMPARE(state.effectivePenColorForRoom(State::PEN_MULTICOLOR1, 72, 2), uint8_t { 0x0BU });
+        QCOMPARE(state.effectivePenColorForRoom(State::PEN_MULTICOLOR2, 72, 2), uint8_t { 0x0CU });
+        // Map 8 (Lower Labs): room 58 switches to Elevator Shafts (bank 12), room 401 overrides BG to Red ($02).
+        QCOMPARE(state.effectiveBankForRoom(58, 8), 12);
+        QCOMPARE(state.effectivePenColorForRoom(State::PEN_BACKGROUND, 401, 8), uint8_t { 0x02U });
+        // Map 13 (Robot Factory): base MCOL is Red/Brown/Gray (BG=$09/MC1=$02/MC2=$0C), room 7 is Furnace (BG=$02/MC1=$08/MC2=$0F).
+        QVERIFY(state.mapColorOverride(13).enabled);
+        QCOMPARE(state.mapColorOverride(13).penColors[State::PEN_BACKGROUND], uint8_t { 0x09U });
+        QCOMPARE(state.mapColorOverride(13).penColors[State::PEN_MULTICOLOR1], uint8_t { 0x02U });
+        QCOMPARE(state.effectivePenColorForRoom(State::PEN_BACKGROUND, 0, 13), uint8_t { 0x09U });
+        QCOMPARE(state.effectivePenColorForRoom(State::PEN_BACKGROUND, 7, 13), uint8_t { 0x02U });
+        QCOMPARE(state.effectivePenColorForRoom(State::PEN_MULTICOLOR1, 7, 13), uint8_t { 0x08U });
+        QCOMPARE(state.effectivePenColorForRoom(State::PEN_MULTICOLOR2, 7, 13), uint8_t { 0x0FU });
+        QVERIFY(state.getCharsetBufferForBank(0) != state.getCharsetBufferForBank(1));
+        QVERIFY(state.getCharsetBufferForBank(0) != state.getCharsetBufferForBank(10));
+        QVERIFY(state.getCharsetBufferForBank(0) != state.getCharsetBufferForBank(15));
+        QVERIFY(state.getCharColorsForBank(0) != state.getCharColorsForBank(10));
     }
 }
 
