@@ -6089,6 +6089,66 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
         QVERIFY(state.getCharsetBufferForBank(0) != state.getCharsetBufferForBank(11));
         QVERIFY(!state.roomGrid().enabled);
     }
+
+    // 29. Sherwood (Full 36-Room 9x4 World: 10 Authentic Dynamic Charset Banks
+    //     from $32B6 + $4D8D-$4DAB via BNKS + RBNK, 161 2x2 Arbitrary Metatiles
+    //     per Bank from $4251, FOREGROUND_COLOR_PER_CHAR_DEF (CHCL) from $4006,
+    //     20x12-Tile Room Grid, and 13 Per-Room RCOL Palette Overrides from $5254)
+    {
+        const QString project_path = examples_dir
+            + QStringLiteral("/game_sherwood_forest_multi_charset_2x2_room_grid.vchar64proj");
+        QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
+        State state;
+        const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, project_path);
+        QVERIFY2(load_result.isOk(), qPrintable(load_result.errorMessage()));
+        QCOMPARE(state.characterMode(), State::CHARACTER_MODE_MULTICOLOR);
+        QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_CHAR_DEF);
+        QCOMPARE(state.activeCharCount(), 256);
+        QCOMPARE(state.tileProperties().layoutMode, State::TILE_LAYOUT_ARBITRARY);
+        QCOMPARE(state.tileProperties().size, QSize(2, 2));
+        QCOMPARE(state.maxTiles(), 161);
+        QCOMPARE(state.bankCount(), 10);
+        QCOMPARE(state.bankName(0), QStringLiteral("Forest Canopy & River"));
+        QCOMPARE(state.bankName(2), QStringLiteral("Castle Battlements"));
+        QCOMPARE(state.bankName(5), QStringLiteral("Sherwood Glade (Start)"));
+        QCOMPARE(state.bankName(7), QStringLiteral("Nottingham Village"));
+        QCOMPARE(state.getMapCount(), 1);
+        QCOMPARE(state.getMapName(0), QStringLiteral("Sherwood (9x4 Rooms, 10 Banks)"));
+        QCOMPARE(state.getMapSize(0), QSize(180, 48));
+        QCOMPARE(state.mapBankIndex(0), 0);
+        QCOMPARE(state.basePenColor(State::PEN_BACKGROUND), uint8_t { 0x00U });
+        QCOMPARE(state.basePenColor(State::PEN_MULTICOLOR1), uint8_t { 0x05U });
+        QCOMPARE(state.basePenColor(State::PEN_MULTICOLOR2), uint8_t { 0x09U });
+        QCOMPARE(state.basePenColor(State::PEN_FOREGROUND), uint8_t { 0x0FU });
+        // Verify 9x4 Room Grid (20x12 metatiles = 40x24 chars per room), 27 RBNK, and 13 RCOL overrides.
+        QVERIFY(state.roomGrid().enabled);
+        QCOMPARE(state.roomGrid().roomSize, QSize(20, 12));
+        QVERIFY(state.roomGrid().showRoomIndices);
+        QCOMPARE(static_cast<int>(state.roomBankOverridesForMap(0).size()), 27);
+        QCOMPARE(static_cast<int>(state.roomColorOverridesForMap(0).size()), 13);
+        // Room 0 (Logo & Trees): bank 6, base forest palette ($05/$09)
+        QCOMPARE(state.effectiveBankForRoom(0, 0), 6);
+        QCOMPARE(state.effectivePenColorForRoom(State::PEN_MULTICOLOR1, 0, 0), uint8_t { 0x05U });
+        QCOMPARE(state.effectivePenColorForRoom(State::PEN_MULTICOLOR2, 0, 0), uint8_t { 0x09U });
+        // Room 14 (River Crossing): bank 0, palette 7 ($D022=$04, $D023=$06)
+        QCOMPARE(state.effectiveBankForRoom(14, 0), 0);
+        QCOMPARE(state.effectivePenColorForRoom(State::PEN_MULTICOLOR1, 14, 0), uint8_t { 0x04U });
+        QCOMPARE(state.effectivePenColorForRoom(State::PEN_MULTICOLOR2, 14, 0), uint8_t { 0x06U });
+        // Room 15 (Nottingham Castle): bank 2, palette 3 ($D022=$0E, $D023=$09)
+        QCOMPARE(state.effectiveBankForRoom(15, 0), 2);
+        QCOMPARE(state.effectivePenColorForRoom(State::PEN_MULTICOLOR1, 15, 0), uint8_t { 0x0EU });
+        QCOMPARE(state.effectivePenColorForRoom(State::PEN_MULTICOLOR2, 15, 0), uint8_t { 0x09U });
+        // Room 26 (Snapshot Start Room): bank 5, base forest palette ($05/$09)
+        QCOMPARE(state.effectiveBankForRoom(26, 0), 5);
+        QCOMPARE(state.effectivePenColorForRoom(State::PEN_MULTICOLOR1, 26, 0), uint8_t { 0x05U });
+        // Room 33 (Deep Caverns): bank 3, palette 4 ($D022=$08, $D023=$06)
+        QCOMPARE(state.effectiveBankForRoom(33, 0), 3);
+        QCOMPARE(state.effectivePenColorForRoom(State::PEN_MULTICOLOR1, 33, 0), uint8_t { 0x08U });
+        QCOMPARE(state.effectivePenColorForRoom(State::PEN_MULTICOLOR2, 33, 0), uint8_t { 0x06U });
+        QVERIFY(state.getCharsetBufferForBank(0) != state.getCharsetBufferForBank(2));
+        QVERIFY(state.getCharsetBufferForBank(0) != state.getCharsetBufferForBank(5));
+        QVERIFY(state.getCharColorsForBank(0) != state.getCharColorsForBank(5));
+    }
 }
 
 void TestGuiWorkflows::testExternalCommandsMacroQuotingAndSafety()
