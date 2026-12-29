@@ -105,6 +105,7 @@ All 20 rooms of Datasoft's 1984 C64 classic *Bruce Lee* on one `5×4` Room Grid.
 - :material-star-outline: **Features:** `40×11` Room Grid (`R0..R19`), `3` named Charset Banks (*Pagoda & Caves*, *Fortress Interior*, *Wizard's Lair*), `16` per-room palettes, and `10` room bank overrides.
 
 [:material-github: Project (.vchar64proj)](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_bruce_lee_world_multi_charset_1x2_room_grid.vchar64proj){ .md-button .md-button--primary }
+[:material-open-in-new: C64-Wiki](https://www.c64-wiki.com/wiki/Bruce_Lee){ .md-button }
 
 ### The Sacred Armour of Antiriad
 
@@ -118,6 +119,7 @@ Fifty connected underground rooms from *The Sacred Armour of Antiriad*.
 - :material-star-outline: **Features:** `4×4` Arbitrary metatiles, `7` shared Charset Banks, `39` per-room VIC-II palettes (`RCOL`), and `31` room bank overrides (`RBNK`).
 
 [:material-github: Project (.vchar64proj)](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_antiriad_underground_multi_charset_4x4_room_grid.vchar64proj){ .md-button .md-button--primary }
+[:material-open-in-new: C64-Wiki](https://www.c64-wiki.com/wiki/The_Sacred_Armour_of_Antiriad){ .md-button }
 
 ### Cauldron II
 
@@ -131,6 +133,7 @@ Full 128-room castle map from *Cauldron II: The Pumpkin Strikes Back*.
 - :material-star-outline: **Features:** `9×26` Room Grid, `11` shared Charset Banks, `44` per-room palettes, and `98` room bank overrides.
 
 [:material-github: Project (.vchar64proj)](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_cauldron2_castle_multi_charset_4x4_room_grid.vchar64proj){ .md-button .md-button--primary }
+[:material-open-in-new: C64-Wiki](https://www.c64-wiki.com/wiki/Cauldron_2){ .md-button }
 
 ### H.E.R.O.
 
@@ -140,10 +143,11 @@ Full 128-room castle map from *Cauldron II: The Pumpkin Strikes Back*.
 All 12 cavern levels of Activision's *H.E.R.O.* in native Extended Color Mode.
 ///
 
-- :material-grid: **Mode:** Extended Color (`ECM`) · **Tiles:** `256` (`1×1` Formulaic) · **Maps:** `12` (`40×30` up to `40×120`)
+- :material-grid: **Mode:** Extended Color (`ECM`) · **Tiles:** `256` (`1×1`) · **Maps:** `12` (`40×30` up to `40×120`)
 - :material-star-outline: **Features:** Four ECM background banks (`$D021..$D024`), `40×15` Room Grid, `12` variable-size maps, and `9` per-map palette overrides.
 
 [:material-github: Project (.vchar64proj)](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_hero_caverns_charset_ecm_multimap_room_grid.vchar64proj){ .md-button .md-button--primary }
+[:material-open-in-new: C64-Wiki](https://www.c64-wiki.com/wiki/H.E.R.O.){ .md-button }
 
 ### Hessian
 
@@ -157,6 +161,7 @@ All 16 connected Metroidvania levels (212 zones) from Covert Bitops's *Hessian* 
 - :material-star-outline: **Features:** `16` named Charset Banks (`BNKS` + `MBNK`), per-char Color RAM (`CHCL`), variable-size multi-map worlds, `10×1`-tile Room Grid, `407` per-zone room bank overrides (`RBNK`), and `912` per-zone VIC-II palette overrides (`RCOL`).
 
 [:material-github: Project (.vchar64proj)](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_hessian_multi_charset_4x4_multimap_room_grid.vchar64proj){ .md-button .md-button--primary }
+[:material-open-in-new: Official Page](https://psytronik.itch.io/hessian){ .md-button }
 
 ### Montezuma's Revenge
 
@@ -166,10 +171,11 @@ All 16 connected Metroidvania levels (212 zones) from Covert Bitops's *Hessian* 
 All 9 pyramid levels of *Montezuma's Revenge* laid out on a full Room Grid.
 ///
 
-- :material-grid: **Mode:** Text Multicolor · **Tiles:** `256` (`1×1` Formulaic) · **Maps:** `9` (`760×250` each)
+- :material-grid: **Mode:** Text Multicolor · **Tiles:** `256` (`1×1`) · **Maps:** `9` (`760×250` each)
 - :material-star-outline: **Features:** Large multi-map Room Grid worlds with `8` per-map VIC-II palette overrides.
 
 [:material-github: Project (.vchar64proj)](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_montezuma_pyramid_charset_multimap_room_grid.vchar64proj){ .md-button .md-button--primary }
+[:material-open-in-new: C64-Wiki](https://www.c64-wiki.com/wiki/Montezuma%27s_Revenge){ .md-button }
 
 ### Pitfall II: Lost Caverns
 
@@ -179,10 +185,11 @@ All 9 pyramid levels of *Montezuma's Revenge* laid out on a full Room Grid.
 Complete connected cavern world of *Pitfall II: Lost Caverns*.
 ///
 
-- :material-grid: **Mode:** Text Multicolor · **Tiles:** `256` (`1×1` Formulaic) · **Map:** `320×192`
+- :material-grid: **Mode:** Text Multicolor · **Tiles:** `256` (`1×1`) · **Map:** `320×192`
 - :material-star-outline: **Features:** Full-world Room Grid (`8×8` rooms) with `8` per-room color overrides.
 
 [:material-github: Project (.vchar64proj)](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_pitfall2_caverns_charset_room_grid.vchar64proj){ .md-button .md-button--primary }
+[:material-open-in-new: C64-Wiki](https://www.c64-wiki.com/wiki/Pitfall_II){ .md-button }
 
 ### Rescuing Orc
 
@@ -196,6 +203,7 @@ Sixty connected rooms from *Rescuing Orc* using `2×1` Arbitrary tiles.
 - :material-star-outline: **Features:** Asymmetric `2×1` Arbitrary tileset and `12×5` Room Grid layout.
 
 [:material-github: Project (.vchar64proj)](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_rescuing_orc_charset_2x1_room_grid.vchar64proj){ .md-button .md-button--primary }
+[:material-open-in-new: Official Site](https://www.usebox.net/jjm/rescuing-orc/){ .md-button }
 
 ### Sherwood
 
@@ -209,6 +217,7 @@ Full 36-room (`9×4`) forest, village, castle, and cavern world from *Sherwood*.
 - :material-star-outline: **Features:** `20×12`-tile Room Grid (`9×4` rooms), `10` shared Charset Banks (`BNKS`), per-char Color RAM (`CHCL`), `13` per-room palettes (`RCOL`), and `27` room bank overrides (`RBNK`).
 
 [:material-github: Project (.vchar64proj)](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_sherwood_forest_multi_charset_2x2_room_grid.vchar64proj){ .md-button .md-button--primary }
+[:material-open-in-new: Official Page](https://psytronik.itch.io/sherwood){ .md-button }
 
 ### Zorro
 
@@ -222,6 +231,7 @@ Full Pueblo, Well, and Catacombs world plus Title Screen from *Zorro*.
 - :material-star-outline: **Features:** Bitmap Multicolor Room Grid, variable map sizes, `9` per-room palettes, and `1` per-map color override.
 
 [:material-github: Project (.vchar64proj)](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_zorro_world_bitmap_multimap_room_grid.vchar64proj){ .md-button .md-button--primary }
+[:material-open-in-new: C64-Wiki](https://www.c64-wiki.com/wiki/Zorro){ .md-button }
 
 ---
 
@@ -235,10 +245,11 @@ Full Pueblo, Well, and Catacombs world plus Title Screen from *Zorro*.
 All 11 playable stage sections (Stages 1–7) plus the Overworld Stage Map from the C64 *Ghosts'n Goblins Arcade* port.
 ///
 
-- :material-grid: **Mode:** Text Multicolor · **Tiles:** `256` (`1×1` Formulaic) · **Banks:** `12` · **Maps:** `12`
+- :material-grid: **Mode:** Text Multicolor · **Tiles:** `256` (`1×1`) · **Banks:** `12` · **Maps:** `12`
 - :material-star-outline: **Features:** `12` variable-size maps (`39×18` up to `108×146`), `12` dedicated Charset Banks (`BNKS` + `MBNK`), per-cell `$D800` Color RAM, and `10` per-map palette overrides (`MCOL`).
 
 [:material-github: Project (.vchar64proj)](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_ghosts_n_goblins_arcade_multi_charset_multimap.vchar64proj){ .md-button .md-button--primary }
+[:material-open-in-new: CSDb](https://csdb.dk/release/?id=139257){ .md-button }
 
 ### Sam's Journey
 
@@ -252,6 +263,7 @@ All 63 gameplay areas (30 World 1–3 levels, 32 door-linked sub-areas, and the 
 - :material-star-outline: **Features:** `14` named Charset Banks (`BNKS` + `MBNK`), per-char Color RAM (`CHCL`), variable-size multi-map worlds across Lowlands, Midlands, and Highlands, and `59` per-map VIC-II palette overrides (`MCOL`).
 
 [:material-github: Project (.vchar64proj)](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_sams_journey_multi_charset_4x4_multimap.vchar64proj){ .md-button .md-button--primary }
+[:material-open-in-new: Official Site](https://www.knightsofbytes.games/samsjourney/c64){ .md-button }
 
 ### Maniac Mansion
 
@@ -261,10 +273,11 @@ All 63 gameplay areas (30 World 1–3 levels, 32 door-linked sub-areas, and the 
 All 52 rooms and cutscenes of Lucasfilm Games' *Maniac Mansion* in one project.
 ///
 
-- :material-grid: **Mode:** Text Multicolor · **Tiles:** `256` (`1×1` Formulaic) · **Banks:** `52` · **Maps:** `52`
+- :material-grid: **Mode:** Text Multicolor · **Tiles:** `256` (`1×1`) · **Banks:** `52` · **Maps:** `52`
 - :material-star-outline: **Features:** `52` named maps with variable widths (`40×17` to `200×17`), `52` shared Charset Banks, and `50` per-map palettes.
 
 [:material-github: Project (.vchar64proj)](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_maniac_mansion_multi_charset_multimap.vchar64proj){ .md-button .md-button--primary }
+[:material-open-in-new: C64-Wiki](https://www.c64-wiki.com/wiki/Maniac_Mansion){ .md-button }
 
 ### Zak McKracken
 
@@ -274,10 +287,11 @@ All 52 rooms and cutscenes of Lucasfilm Games' *Maniac Mansion* in one project.
 All 56 graphical rooms from *Zak McKracken and the Alien Mindbenders*.
 ///
 
-- :material-grid: **Mode:** Text Multicolor · **Tiles:** `256` (`1×1` Formulaic) · **Banks:** `56` · **Maps:** `56`
+- :material-grid: **Mode:** Text Multicolor · **Tiles:** `256` (`1×1`) · **Banks:** `56` · **Maps:** `56`
 - :material-star-outline: **Features:** `56` named maps, `56` shared Charset Banks, and `55` per-map palette overrides.
 
 [:material-github: Project (.vchar64proj)](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_zak_mckracken_multi_charset_multimap.vchar64proj){ .md-button .md-button--primary }
+[:material-open-in-new: C64-Wiki](https://www.c64-wiki.com/wiki/Zak_McKracken_and_the_Alien_Mindbenders){ .md-button }
 
 ### Impossible Mission
 
@@ -287,10 +301,11 @@ All 56 graphical rooms from *Zak McKracken and the Alien Mindbenders*.
 All 32 puzzle rooms, Elevator Corridor, and Pocket Computer HUD from *Impossible Mission*.
 ///
 
-- :material-grid: **Mode:** Text Multicolor · **Tiles:** `256` (`1×1` Formulaic) · **Banks:** `4` · **Maps:** `34`
+- :material-grid: **Mode:** Text Multicolor · **Tiles:** `256` (`1×1`) · **Banks:** `4` · **Maps:** `34`
 - :material-star-outline: **Features:** `34` named maps sharing `4` Charset Banks and `33` per-map color overrides.
 
 [:material-github: Project (.vchar64proj)](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_impossible_mission_multi_charset_multimap.vchar64proj){ .md-button .md-button--primary }
+[:material-open-in-new: C64-Wiki](https://www.c64-wiki.com/wiki/Impossible_Mission){ .md-button }
 
 ### Rick Dangerous
 
@@ -304,6 +319,7 @@ All four worlds of *Rick Dangerous* (South America, Egypt, Castle, and Missile B
 - :material-star-outline: **Features:** `4×4` Arbitrary metatiles across `4` variable-size worlds, `2` Charset Banks, and `3` per-map palettes.
 
 [:material-github: Project (.vchar64proj)](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_rick_dangerous_multi_charset_4x4_multimap.vchar64proj){ .md-button .md-button--primary }
+[:material-open-in-new: C64-Wiki](https://www.c64-wiki.com/wiki/Rick_Dangerous){ .md-button }
 
 ### Commando
 
@@ -313,10 +329,11 @@ All four worlds of *Rick Dangerous* (South America, Egypt, Castle, and Missile B
 Vertical scrolling jungle, fortress, and bridge stages from *Commando* Levels 1–3.
 ///
 
-- :material-grid: **Mode:** Text Multicolor · **Tiles:** `256` (`1×1` Formulaic) · **Banks:** `3` · **Maps:** `3` (`40×200` each)
+- :material-grid: **Mode:** Text Multicolor · **Tiles:** `256` (`1×1`) · **Banks:** `3` · **Maps:** `3` (`40×200` each)
 - :material-star-outline: **Features:** Vertical scroller layout with `3` shared Charset Banks and per-map color overrides.
 
 [:material-github: Project (.vchar64proj)](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_commando_multi_charset_multimap.vchar64proj){ .md-button .md-button--primary }
+[:material-open-in-new: C64-Wiki](https://www.c64-wiki.com/wiki/Commando){ .md-button }
 
 ### Bubble Bobble
 
@@ -326,10 +343,11 @@ Vertical scrolling jungle, fortress, and bridge stages from *Commando* Levels 1�
 All 100 single-screen rounds from *Bubble Bobble* in one project.
 ///
 
-- :material-grid: **Mode:** Text Multicolor · **Tiles:** `256` (`1×1` Formulaic) · **Banks:** `2` · **Maps:** `100` (`32×25` each)
+- :material-grid: **Mode:** Text Multicolor · **Tiles:** `256` (`1×1`) · **Banks:** `2` · **Maps:** `100` (`32×25` each)
 - :material-star-outline: **Features:** `100` named maps sharing `2` Charset Banks and `94` per-map color overrides.
 
 [:material-github: Project (.vchar64proj)](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_bubble_bobble_multi_charset_multimap.vchar64proj){ .md-button .md-button--primary }
+[:material-open-in-new: C64-Wiki](https://www.c64-wiki.com/wiki/Bubble_Bobble){ .md-button }
 
 ### Wonder Boy
 
@@ -339,23 +357,25 @@ All 100 single-screen rounds from *Bubble Bobble* in one project.
 Four themed scrolling areas from *Wonder Boy* (Forest, Ocean, Cave, and Castle).
 ///
 
-- :material-grid: **Mode:** Text Multicolor · **Tiles:** `256` (`1×1` Formulaic) · **Banks:** `4` · **Maps:** `4` (`552×22` each)
+- :material-grid: **Mode:** Text Multicolor · **Tiles:** `256` (`1×1`) · **Banks:** `4` · **Maps:** `4` (`552×22` each)
 - :material-star-outline: **Features:** Wide horizontal scrolling maps with `4` Charset Banks and `3` per-map palettes.
 
 [:material-github: Project (.vchar64proj)](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_wonderboy_multi_charset_multimap.vchar64proj){ .md-button .md-button--primary }
+[:material-open-in-new: C64-Wiki](https://www.c64-wiki.com/wiki/Wonder_Boy){ .md-button }
 
 ### 1943: The Battle of Midway
 
-[![1943 Stage 01 thumbnail](assets/examples/game_1943.png){ width="380" loading=lazy }](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_1943_charset_multimap.vchar64proj)
+[![1943 Carrier 43 thumbnail](assets/examples/game_1943.png){ width="340" loading=lazy }](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_1943_charset_multimap.vchar64proj)
 
 /// caption
 All 17 tall vertical scrolling stages from *1943: The Battle of Midway*.
 ///
 
-- :material-grid: **Mode:** Text Multicolor · **Tiles:** `256` (`1×1` Formulaic) · **Maps:** `17` (`20×303` to `20×439`)
+- :material-grid: **Mode:** Text Multicolor · **Tiles:** `256` (`1×1`) · **Maps:** `17` (`20×303` to `20×439`)
 - :material-star-outline: **Features:** Variable-height multi-map vertical scrollers (`17` stages) with per-map palette override.
 
 [:material-github: Project (.vchar64proj)](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_1943_charset_multimap.vchar64proj){ .md-button .md-button--primary }
+[:material-open-in-new: Lemon64](https://www.lemon64.com/game/1943-the-battle-of-midway){ .md-button }
 
 ### Boulder Dash
 
@@ -369,6 +389,7 @@ All 20 caves (Caves A–P plus Intermissions) from *Boulder Dash*.
 - :material-star-outline: **Features:** Compact 20-tile `2×2` Arbitrary tileset reused across `20` maps with `19` per-map color overrides.
 
 [:material-github: Project (.vchar64proj)](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_boulder_dash_charset_2x2_multimap.vchar64proj){ .md-button .md-button--primary }
+[:material-open-in-new: C64-Wiki](https://www.c64-wiki.com/wiki/Boulder_Dash){ .md-button }
 
 ### The Great Giana Sisters
 
@@ -378,10 +399,11 @@ All 20 caves (Caves A–P plus Intermissions) from *Boulder Dash*.
 All 39 overworld, underground, and bonus stages from *The Great Giana Sisters*.
 ///
 
-- :material-grid: **Mode:** Text Multicolor · **Tiles:** `256` (`1×1` Formulaic) · **Maps:** `39` (`256×20` each)
+- :material-grid: **Mode:** Text Multicolor · **Tiles:** `256` (`1×1`) · **Maps:** `39` (`256×20` each)
 - :material-star-outline: **Features:** `39` horizontal scrolling maps sharing one charset with `21` per-map color overrides.
 
 [:material-github: Project (.vchar64proj)](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_giana_sisters_charset_multimap.vchar64proj){ .md-button .md-button--primary }
+[:material-open-in-new: C64-Wiki](https://www.c64-wiki.com/wiki/The_Great_Giana_Sisters){ .md-button }
 
 ### Super Mario Bros.
 
@@ -395,6 +417,7 @@ All 34 scrolling worlds from the C64 conversion of *Super Mario Bros.*.
 - :material-star-outline: **Features:** `2×2` Arbitrary tileset across `34` variable-width scrolling maps with `19` per-map palettes.
 
 [:material-github: Project (.vchar64proj)](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_super_mario_bros_charset_2x2_multimap.vchar64proj){ .md-button .md-button--primary }
+[:material-open-in-new: C64-Wiki](https://www.c64-wiki.de/wiki/Super_Mario_Bros_64){ .md-button }
 
 ### The Goonies
 
@@ -408,6 +431,7 @@ Ten full-screen multicolor bitmap stages from Datasoft's *The Goonies*.
 - :material-star-outline: **Features:** High-capacity Bitmap Multicolor mode with Screen RAM and `$D800` Color RAM planes across `10` maps.
 
 [:material-github: Project (.vchar64proj)](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_goonies_bitmap_multimap.vchar64proj){ .md-button .md-button--primary }
+[:material-open-in-new: C64-Wiki](https://www.c64-wiki.com/wiki/The_Goonies){ .md-button }
 
 ### Lode Runner
 
@@ -421,6 +445,7 @@ Eighteen multicolor bitmap levels from Brøderbund's *Lode Runner*.
 - :material-star-outline: **Features:** Multi-map Bitmap Multicolor project with `1,244` deduplicated `8×8` cells.
 
 [:material-github: Project (.vchar64proj)](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_lode_runner_bitmap_multimap.vchar64proj){ .md-button .md-button--primary }
+[:material-open-in-new: C64-Wiki](https://www.c64-wiki.com/wiki/Lode_Runner){ .md-button }
 
 ---
 
@@ -434,10 +459,11 @@ Eighteen multicolor bitmap levels from Brøderbund's *Lode Runner*.
 Opening entrance room from *Henry's House* with per-cell `$D800` colors.
 ///
 
-- :material-grid: **Mode:** Text Multicolor · **Tiles:** `256` (`1×1` Formulaic) · **Map:** `40×22`
+- :material-grid: **Mode:** Text Multicolor · **Tiles:** `256` (`1×1`) · **Map:** `40×22`
 - :material-star-outline: **Features:** Single-screen multicolor charset with per-cell Color RAM attributes.
 
 [:material-github: Project (.vchar64proj)](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_henrys_house_entrance_charset.vchar64proj){ .md-button .md-button--primary }
+[:material-open-in-new: C64-Wiki](https://www.c64-wiki.com/wiki/Henry%27s_House){ .md-button }
 
 ### World Cup Carnival
 
@@ -447,10 +473,11 @@ Opening entrance room from *Henry's House* with per-cell `$D800` colors.
 Scrolling stadium pitch and grandstands from *World Cup Carnival*.
 ///
 
-- :material-grid: **Mode:** Text Multicolor · **Tiles:** `256` (`1×1` Formulaic) · **Map:** `128×32`
+- :material-grid: **Mode:** Text Multicolor · **Tiles:** `256` (`1×1`) · **Map:** `128×32`
 - :material-star-outline: **Features:** Wide multicolor scrolling field in a single `2 KiB` charset.
 
 [:material-github: Project (.vchar64proj)](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_world_cup_carnival_charset.vchar64proj){ .md-button .md-button--primary }
+[:material-open-in-new: Lemon64](https://www.lemon64.com/game/world-cup-carnival-mexico-86){ .md-button }
 
 ### PVM Logo & C64 Loader
 
@@ -460,7 +487,7 @@ Scrolling stadium pitch and grandstands from *World Cup Carnival*.
 Multicolor PVM logo paired with a complete 6502 C64 loader and `Makefile`.
 ///
 
-- :material-grid: **Mode:** Text Multicolor · **Tiles:** `256` (`1×1` Formulaic) · **Map:** `40×11`
+- :material-grid: **Mode:** Text Multicolor · **Tiles:** `256` (`1×1`) · **Map:** `40×11`
 - :material-star-outline: **Features:** End-to-end export to 6502 assembly (`logo-charset.s`, `logo-map.s`, `logo-colors.s`) and runnable `loader.prg`.
 
 [:material-github: Project (.vchar64proj)](https://github.com/ricardoquesada/vchar64/blob/main/examples/c64_loader/pvm_logo.vchar64proj){ .md-button .md-button--primary }
@@ -491,7 +518,7 @@ Proportional `2×2` Hi-Res alphanumeric font imported from `Arial Bold.ttf`.
 Atari XL/XE `1×1` font configured with the ANTIC/GTIA hardware profile.
 ///
 
-- :material-grid: **Mode:** Text Hi-Res (`atari`) · **Tiles:** `256` (`1×1` Formulaic) · **Map:** `13×3`
+- :material-grid: **Mode:** Text Hi-Res (`atari`) · **Tiles:** `256` (`1×1`) · **Map:** `13×3`
 - :material-star-outline: **Features:** [Atari 8-bit Hardware Profile](hardware_and_keymaps.md) (`HWP0`) and Atari 8-bit Internal Text Mode Key Map (`KMAP`).
 
 [:material-github: Project (.vchar64proj)](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_atari_profile_keymap.vchar64proj){ .md-button .md-button--primary }

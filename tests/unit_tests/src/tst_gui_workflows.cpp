@@ -2014,7 +2014,7 @@ void CaptureExampleThumbnailsIfRequested()
         { "examples/game_commando_multi_charset_multimap.vchar64proj", "game_commando.png", 0, 0, 1400, 320, 200, false },
         { "examples/game_bubble_bobble_multi_charset_multimap.vchar64proj", "game_bubble_bobble.png", 0, 0, 0, 0, 0, false },
         { "examples/game_wonderboy_multi_charset_multimap.vchar64proj", "game_wonderboy.png", 0, 0, 0, 384, 176, false },
-        { "examples/game_1943_charset_multimap.vchar64proj", "game_1943.png", 0, 0, 2912, 160, 200, false },
+        { "examples/game_1943_charset_multimap.vchar64proj", "game_1943.png", 16, 0, 216, 160, 264, false },
         { "examples/game_boulder_dash_charset_2x2_multimap.vchar64proj", "game_boulder_dash.png", 0, 0, 0, 0, 0, false },
         { "examples/game_giana_sisters_charset_multimap.vchar64proj", "game_giana_sisters.png", 0, 0, 0, 384, 160, false },
         { "examples/game_super_mario_bros_charset_2x2_multimap.vchar64proj", "game_super_mario_bros.png", 0, 0, 0, 416, 208, false },
