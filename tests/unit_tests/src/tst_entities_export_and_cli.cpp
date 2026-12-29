@@ -301,14 +301,15 @@ void TestEntitiesExportAndCli::testVariableMapsColorOverridesRoomGridV6RoundTrip
     QTemporaryDir temp_dir;
     QVERIFY(temp_dir.isValid());
 
-    // 1. Default uniform project stays v5 for backwards compatibility.
+    // 1. Default uniform project writes v6 with zero v6_flags (no variable sizes or chunks).
     {
         State uniform_state;
-        const QString v5_path = temp_dir.filePath(QStringLiteral("uniform.vchar64proj"));
-        QVERIFY(uniform_state.saveProject(v5_path).isOk());
-        const QByteArray raw = ReadWholeFile(v5_path);
-        QVERIFY(raw.size() >= static_cast<qsizetype>(sizeof(StateImport::VChar64Header)));
-        QCOMPARE(static_cast<uint8_t>(raw[5]), uint8_t { 5U });
+        const QString uniform_path = temp_dir.filePath(QStringLiteral("uniform.vchar64proj"));
+        QVERIFY(uniform_state.saveProject(uniform_path).isOk());
+        const QByteArray raw = ReadWholeFile(uniform_path);
+        QVERIFY(raw.size() >= static_cast<qsizetype>(sizeof(StateImport::VChar64Header) + sizeof(StateImport::VChar64V5ExtHeader)));
+        QCOMPARE(static_cast<uint8_t>(raw[5]), uint8_t { 6U });
+        QCOMPARE(static_cast<uint8_t>(raw[45]), uint8_t { 0U });
     }
 
     // 2. Project with variable per-map sizes, per-map $D021-$D024 override, Room Grid,

@@ -53,7 +53,7 @@ flowchart LR
     P5 --> C["Optional Trailing<br/>FourCC Chunks (v6)"]
 ```
 
-### Version History & Automatic v5/v6 Saving
+### Version History & Canonical v6 Saving
 
 | Version | Key Additions |
 | :--- | :--- |
@@ -64,8 +64,8 @@ flowchart LR
 | **v5** | 16-byte `VChar64V5ExtHeader`, `1..255` maps, Arbitrary tile table (`1..1,024` tiles), 16-bit LE maps, per-map `$D800` Color RAM planes. |
 | **v6** | Bitmap Hi-Res and Multicolor (`vic_res = 3..4`), up to `4,096` chars/tiles, and 2D Sheet layout. Also adds `Per Char Def`, 16-bit tile tables, variable map sizes, Screen RAM colors, and FourCC chunks. |
 
-!!! note "Automatic v5 Fallback on Save"
-    VChar64 writes **v5** when a Text/ECM project uses uniform map sizes and `<= 256` characters. It also requires no Screen RAM color planes, no 2D Sheet layout, and no trailing metadata chunks. Whenever any v6 feature or metadata chunk is present, VChar64 writes **v6**. External writers can always emit **v6** directly.
+!!! note "Always Saved as v6"
+    VChar64 **always writes v6** regardless of which features are active, adding zero extra bytes when optional v6 planes and trailing metadata chunks are unused. `StateImport` continues to load legacy **v1–v5** project files transparently. External writers should always emit **v6**.
 
 ---
 
@@ -76,7 +76,7 @@ Located at file offset `0x00` through `0x1F`:
 | Offset | Size | Type | Field | Description |
 | :--- | :--- | :--- | :--- | :--- |
 | `0x00` | `5` | `char[5]` | `id` | ASCII magic `"VChar"` (`56 43 68 61 72`). |
-| `0x05` | `1` | `u8` | `version` | Format version (`6` for v6, `5` for v5). |
+| `0x05` | `1` | `u8` | `version` | Format version (`6` for v6; legacy readers also accept `1..5`). |
 | `0x06` | `4` | `u8[4]` | `colors` | Base VIC-II pen colors (`0..15`): `[0]` BG0 (`$D021`), `[1]` MC1/BG1/VmxHi (`$D022`), `[2]` MC2/BG2/VmxLo (`$D023`), `[3]` Global FG/CmxLo (`$D800`). |
 | `0x0A` | `1` | `u8` | `vic_res` | Video mode: `0` = Hi-Res, `1` = Multicolor, `2` = ECM, `3` = Bitmap Hi-Res *(v6)*, `4` = Bitmap Multicolor *(v6)*. |
 | `0x0B` | `2` | `u16 LE` | `num_chars` | Active character count (`256` typical in Text/ECM, `1..4,096` in Bitmap v6). |

@@ -3719,7 +3719,7 @@ void StateImportTest::testCtm4AndCtm5IntoReusedBitmapStateClearsScreenColorMapsA
             { screen_map }));
     };
 
-    // 1. Load CTM v5 into a reused Bitmap State -> clears _screenColorMaps and saves as v5.
+    // 1. Load CTM v5 into a reused Bitmap State -> clears _screenColorMaps and saves clean non-bitmap v6.
     {
         State state;
         init_bitmap_state(state);
@@ -3757,11 +3757,15 @@ void StateImportTest::testCtm4AndCtm5IntoReusedBitmapStateClearsScreenColorMapsA
         QFile saved_file(saved_path);
         QVERIFY(saved_file.open(QIODevice::ReadOnly));
         StateImport::VChar64Header header { };
+        StateImport::VChar64V5ExtHeader ext_header { };
         QCOMPARE(saved_file.read(reinterpret_cast<char*>(&header), sizeof(header)), static_cast<qint64>(sizeof(header)));
-        QCOMPARE(header.version, uint8_t { 5U });
+        QCOMPARE(saved_file.read(reinterpret_cast<char*>(&ext_header), sizeof(ext_header)), static_cast<qint64>(sizeof(ext_header)));
+        QCOMPARE(header.version, uint8_t { 6U });
+        QCOMPARE(ext_header.reserved[1], uint8_t { 0U });
+        QCOMPARE(ext_header.reserved[4], uint8_t { 0U });
     }
 
-    // 2. Load CTM v4 into a reused Bitmap State -> clears _screenColorMaps and saves as v5.
+    // 2. Load CTM v4 into a reused Bitmap State -> clears _screenColorMaps and saves clean non-bitmap v6.
     {
         State state;
         init_bitmap_state(state);
@@ -3799,8 +3803,12 @@ void StateImportTest::testCtm4AndCtm5IntoReusedBitmapStateClearsScreenColorMapsA
         QFile saved_file(saved_path);
         QVERIFY(saved_file.open(QIODevice::ReadOnly));
         StateImport::VChar64Header header { };
+        StateImport::VChar64V5ExtHeader ext_header { };
         QCOMPARE(saved_file.read(reinterpret_cast<char*>(&header), sizeof(header)), static_cast<qint64>(sizeof(header)));
-        QCOMPARE(header.version, uint8_t { 5U });
+        QCOMPARE(saved_file.read(reinterpret_cast<char*>(&ext_header), sizeof(ext_header)), static_cast<qint64>(sizeof(ext_header)));
+        QCOMPARE(header.version, uint8_t { 6U });
+        QCOMPARE(ext_header.reserved[1], uint8_t { 0U });
+        QCOMPARE(ext_header.reserved[4], uint8_t { 0U });
     }
 }
 

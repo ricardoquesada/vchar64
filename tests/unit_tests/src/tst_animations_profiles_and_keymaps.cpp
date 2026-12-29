@@ -260,15 +260,17 @@ void TestAnimationsProfilesAndKeymaps::testStateUndoRedoAndV6RoundTrip()
     QTemporaryDir temp_dir;
     QVERIFY(temp_dir.isValid());
 
-    // 1. Default project remains v5 for 100% backward compatibility.
+    // 1. Default project writes v6 with zero v6_flags (no trailing metadata chunks).
     State default_state;
-    const QString v5_path = temp_dir.filePath(QStringLiteral("default_v5.vchar64proj"));
-    const vchar64::Result<qint64> v5_save_result = StateExport::saveVChar64(default_state, v5_path);
-    QVERIFY2(v5_save_result.isOk(), qPrintable(v5_save_result.errorMessage()));
-    QFile v5_file(v5_path);
-    QVERIFY(v5_file.open(QIODevice::ReadOnly));
-    const QByteArray v5_header = v5_file.read(6);
-    QCOMPARE(static_cast<uint8_t>(v5_header[5]), uint8_t { 5U });
+    const QString default_path = temp_dir.filePath(QStringLiteral("default_v6.vchar64proj"));
+    const vchar64::Result<qint64> default_save_result = StateExport::saveVChar64(default_state, default_path);
+    QVERIFY2(default_save_result.isOk(), qPrintable(default_save_result.errorMessage()));
+    QFile default_file(default_path);
+    QVERIFY(default_file.open(QIODevice::ReadOnly));
+    const QByteArray default_header = default_file.read(48);
+    QCOMPARE(default_header.size(), 48);
+    QCOMPARE(static_cast<uint8_t>(default_header[5]), uint8_t { 6U });
+    QCOMPARE(static_cast<uint8_t>(default_header[45]), uint8_t { 0U });
 
     // 2. Populate all Tier 3 state models with undo/redo verification.
     State state;

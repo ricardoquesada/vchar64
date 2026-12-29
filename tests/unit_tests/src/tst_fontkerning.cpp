@@ -1897,18 +1897,18 @@ void TestFontKerning::testVChar64V6KernChunkRoundTripAndHardening()
     QTemporaryDir temp_dir;
     QVERIFY(temp_dir.isValid());
 
-    // 1. Zero-byte non-kerning identity (Text v5, Bitmap v6, and post-Disable-Kerning revert to v5).
+    // 1. Zero-byte non-kerning identity (Text v6, Bitmap v6, and post-Disable-Kerning byte-identical v6).
     {
         State text_state;
         SetupDistinctArbitraryOneByOneState(text_state, 4);
-        const QString v5_path = QDir(temp_dir.path()).filePath(QStringLiteral("plain_text.vchar64proj"));
-        const vchar64::Result<qint64> v5_save_result = StateExport::saveVChar64(text_state, v5_path);
-        QVERIFY2(v5_save_result.isOk(), qPrintable(v5_save_result.errorMessage()));
-        const QByteArray v5_raw_bytes = ReadWholeFile(v5_path);
-        QCOMPARE(v5_raw_bytes.size(), static_cast<qsizetype>(v5_save_result.value()));
-        QCOMPARE(static_cast<uint8_t>(v5_raw_bytes.at(5)), uint8_t { 5U });
-        QCOMPARE(static_cast<uint8_t>(v5_raw_bytes.at(32 + 9 + 4)), uint8_t { 0U });
-        QVERIFY(!v5_raw_bytes.contains("KERN"));
+        const QString plain_path = QDir(temp_dir.path()).filePath(QStringLiteral("plain_text.vchar64proj"));
+        const vchar64::Result<qint64> plain_save_result = StateExport::saveVChar64(text_state, plain_path);
+        QVERIFY2(plain_save_result.isOk(), qPrintable(plain_save_result.errorMessage()));
+        const QByteArray plain_raw_bytes = ReadWholeFile(plain_path);
+        QCOMPARE(plain_raw_bytes.size(), static_cast<qsizetype>(plain_save_result.value()));
+        QCOMPARE(static_cast<uint8_t>(plain_raw_bytes.at(5)), uint8_t { 6U });
+        QCOMPARE(static_cast<uint8_t>(plain_raw_bytes.at(32 + 9 + 4)), uint8_t { 0U });
+        QVERIFY(!plain_raw_bytes.contains("KERN"));
 
         // Bitmap Hi-Res without kerning or custom map names: v6, kV6FlagHasMetadataChunks == 0, zero "KERN".
         State plain_bitmap_state;
@@ -1931,7 +1931,7 @@ void TestFontKerning::testVChar64V6KernChunkRoundTripAndHardening()
             uint8_t { 0U });
         QVERIFY(!bitmap_raw_bytes.contains("KERN"));
 
-        // Enable kerning + EXPORT_FEATURE_KERNING + custom addresses[5], then Disable Kerning -> reverts to v5.
+        // Enable kerning + EXPORT_FEATURE_KERNING + custom addresses[5], then Disable Kerning -> omits KERN chunk.
         vchar64::FontKerningTable temporary_kerning;
         temporary_kerning.enabled = true;
         temporary_kerning.glyphs.assign(4U, vchar64::GlyphSpacingMetric { 1, 7U, U'A' });
@@ -1950,10 +1950,10 @@ void TestFontKerning::testVChar64V6KernChunkRoundTripAndHardening()
         const vchar64::Result<qint64> disabled_save_result = StateExport::saveVChar64(text_state, disabled_path);
         QVERIFY(disabled_save_result.isOk());
         const QByteArray disabled_raw_bytes = ReadWholeFile(disabled_path);
-        QCOMPARE(static_cast<uint8_t>(disabled_raw_bytes.at(5)), uint8_t { 5U });
+        QCOMPARE(static_cast<uint8_t>(disabled_raw_bytes.at(5)), uint8_t { 6U });
         QCOMPARE(static_cast<uint8_t>(disabled_raw_bytes.at(32 + 9 + 4)), uint8_t { 0U });
         QVERIFY(!disabled_raw_bytes.contains("KERN"));
-        QCOMPARE(disabled_raw_bytes, v5_raw_bytes);
+        QCOMPARE(disabled_raw_bytes, plain_raw_bytes);
 
         // Undo restores both kerning and export properties in memory.
         text_state.undo();

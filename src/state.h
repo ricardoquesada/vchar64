@@ -783,7 +783,7 @@ public:
     // Auto-detects format by extension (.vchar64proj, .ctm, .prg/.64c, or raw)
     // and loads `filename`.
     vchar64::Result<vchar64::ImportReport> openFile(const QString& filename);
-    // Atomically writes a v5/v6 .vchar64proj project file (1..255 maps, all 5
+    // Atomically writes a v6 .vchar64proj project file (1..255 maps, all 5
     // VIC-II Text/ECM/Bitmap modes) to `filename` and marks _undoStack clean.
     vchar64::Result<void> saveProject(const QString& filename);
     // Exports selected sections (CHARSET, MAP, COLORS, CHAR_COLORS, TILES,

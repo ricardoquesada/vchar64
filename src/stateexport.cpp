@@ -2681,7 +2681,7 @@ vchar64::Result<qint64> StateExport::saveVChar64(
 
     // Always serialize Bank 0 into the primary v6 body regardless of which bank
     // is active in the editor so saved files are canonical and deterministic.
-    // Anchor the primary v5/v6 header, primary buffers, and Bank-0 metadata
+    // Anchor the primary v6 header, primary buffers, and Bank-0 metadata
     // chunks strictly to Bank 0 (never `_activeBankIndex`) so saving while
     // editing Bank 1+ never leaks active-bank state into Bank 0's payload.
     const State::CharacterMode bank0_mode = state.characterModeForBank(0);
@@ -2751,7 +2751,7 @@ vchar64::Result<qint64> StateExport::saveVChar64(
     const State::ExportProperties export_properties = state.exportProperties();
     const bool has_custom_map_names = state.hasCustomMapNames();
     // Gate "KERN" emission on hasFontKerning() so disabled projects omit the
-    // chunk completely and remain byte-identical v5/v6 files.
+    // chunk completely and remain byte-identical v6 files.
     const bool has_kerning_chunk = state.hasFontKerning();
     const State::CharColorsBuffer& bank0_char_colors = state.getCharColorsForBank(0);
     const bool bank0_has_non_default_char_colors = std::any_of(
@@ -2828,19 +2828,11 @@ vchar64::Result<qint64> StateExport::saveVChar64(
         || has_map_banks_chunk
         || has_room_banks_chunk
         || has_mscr_chunk;
-    const bool needs_v6 = any_bank_is_bitmap
-        || (tile_properties.layoutMode == State::TILE_LAYOUT_FORMULA_SHEET)
-        || active_chars > 256
-        || !has_uniform_map_sizes
-        || any_screen_color_map
-        || ((export_properties.features & State::EXPORT_FEATURE_SCREEN_COLORS) != 0U)
-        || (export_properties.addresses[4] != 0x4C00U)
-        || has_metadata_chunks;
-    const uint8_t target_version = needs_v6 ? 6U : 5U;
     const uint8_t map_cell_width = (max_tiles_across_banks > 256) ? 2U : 1U;
-    const uint8_t tile_table_cell_width = (target_version >= 6U && active_chars > 256) ? 2U : 1U;
-    const bool has_screen_colors = (target_version >= 6U)
-        && (use_per_map_screen_colors ? bank0_is_bitmap : (bank0_is_bitmap || any_screen_color_map));
+    const uint8_t tile_table_cell_width = (active_chars > 256) ? 2U : 1U;
+    const bool has_screen_colors = use_per_map_screen_colors
+        ? bank0_is_bitmap
+        : (bank0_is_bitmap || any_screen_color_map);
     const bool write_dense_screen_color_maps = has_screen_colors && !use_per_map_screen_colors;
     const uint16_t colors_count = is_arbitrary
         ? static_cast<uint16_t>(num_tiles)
@@ -2855,11 +2847,11 @@ vchar64::Result<qint64> StateExport::saveVChar64(
     }
 
     // Value-initialize to guarantee zero uninitialized stack-padding leaks.
-    // Emit v5 for standard Text/ECM projects and v6 when Bitmap modes, >256 chars,
-    // or Screen RAM color planes are present.
+    // Always write canonical v6 format (0 extra bytes when optional v6 planes
+    // and metadata chunks are absent).
     StateImport::VChar64Header header { };
     std::memcpy(header.id, "VChar", 5);
-    header.version = target_version;
+    header.version = 6U;
 
     for (int pen = 0; pen < 4; ++pen) {
         header.colors[pen] = static_cast<uint8_t>(state.basePenColor(pen) & 0x0FU);
@@ -2878,10 +2870,8 @@ vchar64::Result<qint64> StateExport::saveVChar64(
     header.address_charset = qToLittleEndian<quint16>(export_properties.addresses[0]);
     header.address_map = qToLittleEndian<quint16>(export_properties.addresses[1]);
     header.address_attribs = qToLittleEndian<quint16>(export_properties.addresses[2]);
-    const uint8_t valid_feature_mask = (target_version >= 6U)
-        ? static_cast<uint8_t>(State::EXPORT_FEATURE_V6_VALID_MASK)
-        : static_cast<uint8_t>(State::EXPORT_FEATURE_V5_VALID_MASK);
-    header.export_features = static_cast<uint8_t>(export_properties.features & valid_feature_mask);
+    header.export_features = static_cast<uint8_t>(
+        export_properties.features & State::EXPORT_FEATURE_V6_VALID_MASK);
     header.export_format = static_cast<uint8_t>(export_properties.format);
     header.keyboard_mapping = static_cast<uint8_t>(state.getKeyboardMapping());
     header.bg_color_3 = static_cast<uint8_t>(state.basePenColor(State::PEN_BACKGROUND3) & 0x0FU);
@@ -2894,19 +2884,17 @@ vchar64::Result<qint64> StateExport::saveVChar64(
     ext_header.colors_count = qToLittleEndian<quint16>(colors_count);
     ext_header.address_tiles = qToLittleEndian<quint16>(export_properties.addresses[3]);
     ext_header.map_export_width = static_cast<uint8_t>(export_properties.mapWidth);
-    if (target_version >= 6U) {
-        ext_header.reserved[0] = tile_table_cell_width;
-        ext_header.reserved[1] = has_screen_colors ? 1U : 0U;
-        qToLittleEndian<quint16>(export_properties.addresses[4], &ext_header.reserved[2]);
-        uint8_t v6_flags = has_metadata_chunks ? StateImport::kV6FlagHasMetadataChunks : 0U;
-        if (!has_uniform_map_sizes) {
-            v6_flags = static_cast<uint8_t>(v6_flags | StateImport::kV6FlagVariableMapSizes);
-        }
-        if (use_per_map_screen_colors) {
-            v6_flags = static_cast<uint8_t>(v6_flags | StateImport::kV6FlagPerMapScreenColors);
-        }
-        ext_header.reserved[4] = v6_flags;
+    ext_header.reserved[0] = tile_table_cell_width;
+    ext_header.reserved[1] = has_screen_colors ? 1U : 0U;
+    qToLittleEndian<quint16>(export_properties.addresses[4], &ext_header.reserved[2]);
+    uint8_t v6_flags = has_metadata_chunks ? StateImport::kV6FlagHasMetadataChunks : 0U;
+    if (!has_uniform_map_sizes) {
+        v6_flags = static_cast<uint8_t>(v6_flags | StateImport::kV6FlagVariableMapSizes);
     }
+    if (use_per_map_screen_colors) {
+        v6_flags = static_cast<uint8_t>(v6_flags | StateImport::kV6FlagPerMapScreenColors);
+    }
+    ext_header.reserved[4] = v6_flags;
 
     const State::TileColorsBuffer& tile_colors = state.getTileColorsForBank(0);
     std::vector<uint8_t> masked_tile_colors(static_cast<size_t>(colors_count), State::TILE_COLORS_DEFAULT);

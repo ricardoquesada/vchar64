@@ -201,7 +201,7 @@ void TestStateExport::testSaveVChar64ZeroedReservedEndiannessAndRoundTrip()
     };
 
     QCOMPARE(raw.left(5), QByteArray("VChar"));
-    QCOMPARE(byte_at(5), static_cast<uint8_t>(5U));
+    QCOMPARE(byte_at(5), static_cast<uint8_t>(6U));
     QCOMPARE(byte_at(6), static_cast<uint8_t>(2U));
     QCOMPARE(byte_at(7), static_cast<uint8_t>(5U));
     QCOMPARE(byte_at(8), static_cast<uint8_t>(8U));
@@ -229,10 +229,12 @@ void TestStateExport::testSaveVChar64ZeroedReservedEndiannessAndRoundTrip()
     QCOMPARE(byte_at(27), static_cast<uint8_t>(State::EXPORT_FEATURE_ALL));
     QCOMPARE(byte_at(28), static_cast<uint8_t>(State::EXPORT_FORMAT_C));
     QCOMPARE(byte_at(29), static_cast<uint8_t>(State::KEYBOARD_MAPPING_ATARI8));
-    // Unconditional v5 writes default PEN_BACKGROUND3 (6U) at byte 30 and num_maps (1U) at byte 31.
+    // Unconditional v6 writes default PEN_BACKGROUND3 (6U) at byte 30 and num_maps (1U) at byte 31.
     QCOMPARE(byte_at(30), static_cast<uint8_t>(6U));
     QCOMPARE(byte_at(31), static_cast<uint8_t>(1U));
-    // Bytes 32..47: VChar64V5ExtHeader (layout=0, width=1, num_tiles=42 LE, colors=256 LE, addr_tiles=0x4800 LE, map_width=0, 7 zero reserved).
+    // Bytes 32..47: VChar64V5ExtHeader (layout=0, width=1, num_tiles=42 LE, colors=256 LE,
+    // addr_tiles=0x4800 LE, map_width=0, tile_table_cell_width=1, has_screen_colors=0,
+    // addr_screen_colors=0x4C00 LE, v6_flags=0, 2 zero reserved).
     QCOMPARE(byte_at(32), static_cast<uint8_t>(0U));
     QCOMPARE(byte_at(33), static_cast<uint8_t>(1U));
     QCOMPARE(byte_at(34), static_cast<uint8_t>(42U));
@@ -242,9 +244,13 @@ void TestStateExport::testSaveVChar64ZeroedReservedEndiannessAndRoundTrip()
     QCOMPARE(byte_at(38), static_cast<uint8_t>(0x00U));
     QCOMPARE(byte_at(39), static_cast<uint8_t>(0x48U));
     QCOMPARE(byte_at(40), static_cast<uint8_t>(0U));
-    for (qsizetype byte_index = 41; byte_index < 48; ++byte_index) {
-        QCOMPARE(byte_at(byte_index), static_cast<uint8_t>(0U));
-    }
+    QCOMPARE(byte_at(41), static_cast<uint8_t>(1U));
+    QCOMPARE(byte_at(42), static_cast<uint8_t>(0U));
+    QCOMPARE(byte_at(43), static_cast<uint8_t>(0x00U));
+    QCOMPARE(byte_at(44), static_cast<uint8_t>(0x4CU));
+    QCOMPARE(byte_at(45), static_cast<uint8_t>(0U));
+    QCOMPARE(byte_at(46), static_cast<uint8_t>(0U));
+    QCOMPARE(byte_at(47), static_cast<uint8_t>(0U));
 
     State reloaded;
     const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(reloaded, path);
@@ -315,7 +321,7 @@ void TestStateExport::testSaveVChar64V4EcmRoundTripAndNonDestructiveCharset()
 
     const QByteArray raw = ReadWholeFile(path);
     QCOMPARE(raw.size(), static_cast<qsizetype>(kExpectedBytes));
-    QCOMPARE(static_cast<uint8_t>(raw.at(5)), static_cast<uint8_t>(5U));
+    QCOMPARE(static_cast<uint8_t>(raw.at(5)), static_cast<uint8_t>(6U));
     QCOMPARE(static_cast<uint8_t>(raw.at(10)), static_cast<uint8_t>(2U));
     QCOMPARE(static_cast<uint8_t>(raw.at(30)), static_cast<uint8_t>(7U));
     QCOMPARE(static_cast<uint8_t>(raw.at(31)), static_cast<uint8_t>(1U));
@@ -351,17 +357,17 @@ void TestStateExport::testSaveVChar64V4EcmRoundTripAndNonDestructiveCharset()
     QVERIFY(StateImport::loadVChar64(reloaded_full_ecm, full_ecm_path).isOk());
     QCOMPARE(reloaded_full_ecm.exportProperties().features, static_cast<uint16_t>(State::EXPORT_FEATURE_V5_VALID_MASK));
 
-    // Switching back to Hi-Res still emits v5, preserving $D024 (7U), num_maps (1U), and bit 3/4 flags.
+    // Switching back to Hi-Res still emits v6, preserving $D024 (7U), num_maps (1U), and bit 3/4 flags.
     state.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
-    const QString v5_hires_path = temp_dir.filePath(QStringLiteral("hires_again.vchar64proj"));
+    const QString hires_path = temp_dir.filePath(QStringLiteral("hires_again.vchar64proj"));
     DirtyCallStack();
-    QVERIFY(StateExport::saveVChar64(state, v5_hires_path).isOk());
-    const QByteArray v5_hires_raw = ReadWholeFile(v5_hires_path);
-    QCOMPARE(static_cast<uint8_t>(v5_hires_raw.at(5)), static_cast<uint8_t>(5U));
-    QCOMPARE(static_cast<uint8_t>(v5_hires_raw.at(10)), static_cast<uint8_t>(0U));
-    QCOMPARE(static_cast<uint8_t>(v5_hires_raw.at(27)), static_cast<uint8_t>(State::EXPORT_FEATURE_V5_VALID_MASK));
-    QCOMPARE(static_cast<uint8_t>(v5_hires_raw.at(30)), static_cast<uint8_t>(7U));
-    QCOMPARE(static_cast<uint8_t>(v5_hires_raw.at(31)), static_cast<uint8_t>(1U));
+    QVERIFY(StateExport::saveVChar64(state, hires_path).isOk());
+    const QByteArray hires_raw = ReadWholeFile(hires_path);
+    QCOMPARE(static_cast<uint8_t>(hires_raw.at(5)), static_cast<uint8_t>(6U));
+    QCOMPARE(static_cast<uint8_t>(hires_raw.at(10)), static_cast<uint8_t>(0U));
+    QCOMPARE(static_cast<uint8_t>(hires_raw.at(27)), static_cast<uint8_t>(State::EXPORT_FEATURE_V5_VALID_MASK));
+    QCOMPARE(static_cast<uint8_t>(hires_raw.at(30)), static_cast<uint8_t>(7U));
+    QCOMPARE(static_cast<uint8_t>(hires_raw.at(31)), static_cast<uint8_t>(1U));
 }
 
 void TestStateExport::testSaveVChar64V5MultiMapRoundTripAndValidation()
@@ -411,7 +417,7 @@ void TestStateExport::testSaveVChar64V5MultiMapRoundTripAndValidation()
 
     const QByteArray raw = ReadWholeFile(path);
     QCOMPARE(raw.size(), static_cast<qsizetype>(kExpectedBytes));
-    QCOMPARE(static_cast<uint8_t>(raw.at(5)), static_cast<uint8_t>(5U));
+    QCOMPARE(static_cast<uint8_t>(raw.at(5)), static_cast<uint8_t>(6U));
     QCOMPARE(static_cast<uint8_t>(raw.at(10)), static_cast<uint8_t>(2U));
     QCOMPARE(static_cast<uint8_t>(raw.at(16)), static_cast<uint8_t>(2U));
     QCOMPARE(static_cast<uint8_t>(raw.at(27)), static_cast<uint8_t>(State::EXPORT_FEATURE_V5_VALID_MASK));
@@ -1782,23 +1788,26 @@ void TestStateExport::testSaveVChar64V6BitmapRoundTripAndV5BackwardsCompat()
     QTemporaryDir temp_dir;
     QVERIFY(temp_dir.isValid());
 
-    // 1. Standard Text/ECM project still emits v5 with zeroed reserved bytes.
+    // 1. Standard Text/ECM project writes canonical v6 with zero optional planes or chunks.
     {
         State text_state;
         text_state.setCharacterModeDirect(State::CHARACTER_MODE_EXTENDED_COLOR);
-        const QString v5_path = temp_dir.filePath(QStringLiteral("compat_v5.vchar64proj"));
-        const vchar64::Result<qint64> save_result = StateExport::saveVChar64(text_state, v5_path);
+        const QString v6_path = temp_dir.filePath(QStringLiteral("plain_ecm_v6.vchar64proj"));
+        const vchar64::Result<qint64> save_result = StateExport::saveVChar64(text_state, v6_path);
         QVERIFY(save_result.isOk());
-        const QByteArray raw = ReadWholeFile(v5_path);
+        const QByteArray raw = ReadWholeFile(v6_path);
         QVERIFY(raw.size() >= static_cast<qsizetype>(sizeof(StateImport::VChar64Header) + sizeof(StateImport::VChar64V5ExtHeader)));
         StateImport::VChar64Header header { };
         StateImport::VChar64V5ExtHeader ext_header { };
         std::memcpy(&header, raw.constData(), sizeof(header));
         std::memcpy(&ext_header, raw.constData() + sizeof(header), sizeof(ext_header));
-        QCOMPARE(header.version, uint8_t { 5U });
-        for (const uint8_t reserved_byte : ext_header.reserved) {
-            QCOMPARE(reserved_byte, uint8_t { 0U });
-        }
+        QCOMPARE(header.version, uint8_t { 6U });
+        QCOMPARE(ext_header.reserved[0], uint8_t { 1U });
+        QCOMPARE(ext_header.reserved[1], uint8_t { 0U });
+        QCOMPARE(qFromLittleEndian<quint16>(&ext_header.reserved[2]), uint16_t { 0x4C00U });
+        QCOMPARE(ext_header.reserved[4], uint8_t { 0U });
+        QCOMPARE(ext_header.reserved[5], uint8_t { 0U });
+        QCOMPARE(ext_header.reserved[6], uint8_t { 0U });
     }
 
     // 2. Bitmap_HR Formulaic 1,000-char round-trip (v6, 16-bit map cells, Screen RAM colors).
@@ -2000,13 +2009,14 @@ void TestStateExport::testSaveVChar64V6MapNamesChunkRoundTripAndUnknownChunkSkip
     QTemporaryDir temp_dir;
     QVERIFY(temp_dir.isValid());
 
-    // Unnamed multi-map project stays v5 with zero metadata chunk overhead.
+    // Unnamed multi-map project writes v6 with zero metadata chunk overhead.
     State unnamed;
     unnamed.mapAdd();
-    const QString v5_path = temp_dir.filePath(QStringLiteral("unnamed.vchar64proj"));
-    QVERIFY(StateExport::saveVChar64(unnamed, v5_path).isOk());
-    const QByteArray v5_bytes = ReadWholeFile(v5_path);
-    QCOMPARE(static_cast<uint8_t>(v5_bytes[5]), uint8_t { 5U });
+    const QString unnamed_path = temp_dir.filePath(QStringLiteral("unnamed.vchar64proj"));
+    QVERIFY(StateExport::saveVChar64(unnamed, unnamed_path).isOk());
+    const QByteArray unnamed_bytes = ReadWholeFile(unnamed_path);
+    QCOMPARE(static_cast<uint8_t>(unnamed_bytes[5]), uint8_t { 6U });
+    QCOMPARE(static_cast<uint8_t>(unnamed_bytes[sizeof(StateImport::VChar64Header) + 13]), uint8_t { 0U });
 
     // Named multi-map project emits v6 with kV6FlagHasMetadataChunks and MNAM chunk.
     State named;
@@ -2202,21 +2212,21 @@ void TestStateExport::testSaveVChar64V6PerCharDefAndMetadataRoundTripAndV5Compat
     QTemporaryDir temp_dir;
     QVERIFY(temp_dir.isValid());
 
-    // 1. Plain Text/ECM project without metadata stays v5 with zeroed reserved[4].
+    // 1. Plain Text/ECM project without metadata writes v6 with zeroed reserved[4] (no chunks).
     {
         State plain_state;
         plain_state.setCharacterModeDirect(State::CHARACTER_MODE_EXTENDED_COLOR);
         plain_state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
-        const QString v5_path = temp_dir.filePath(QStringLiteral("plain_ecm_v5.vchar64proj"));
-        const vchar64::Result<qint64> save_result = StateExport::saveVChar64(plain_state, v5_path);
+        const QString plain_path = temp_dir.filePath(QStringLiteral("plain_ecm_v6.vchar64proj"));
+        const vchar64::Result<qint64> save_result = StateExport::saveVChar64(plain_state, plain_path);
         QVERIFY2(save_result.isOk(), qPrintable(save_result.isOk() ? QString() : save_result.error().detail));
-        const QByteArray raw = ReadWholeFile(v5_path);
+        const QByteArray raw = ReadWholeFile(plain_path);
         QVERIFY(raw.size() >= static_cast<qsizetype>(sizeof(StateImport::VChar64Header) + sizeof(StateImport::VChar64V5ExtHeader)));
         StateImport::VChar64Header header { };
         std::memcpy(&header, raw.constData(), sizeof(header));
         StateImport::VChar64V5ExtHeader ext_header { };
         std::memcpy(&ext_header, raw.constData() + sizeof(header), sizeof(ext_header));
-        QCOMPARE(header.version, uint8_t { 5U });
+        QCOMPARE(header.version, uint8_t { 6U });
         QCOMPARE(ext_header.reserved[4], uint8_t { 0U });
     }
 

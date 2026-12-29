@@ -21,7 +21,7 @@ limitations under the License.
 // - Pixel tools (2x2 batch paint, 4-connected flood fill, reflect H/V, swap pens)
 // - Reference-auto-corrected swapChars, swapTiles, charInsertAt, charDeleteAt
 // - Sparse mapPaintCells, mapFlip H/V, mapScroll, mapCrop, and tile/char usage queries
-// - End-to-end .vchar64proj v5/v6 round-trip persistence
+// - End-to-end .vchar64proj v6 round-trip persistence
 
 #include <array>
 #include <cstddef>
@@ -698,13 +698,14 @@ void TestMaterialsTerrainsAndTools::testProjectV6PersistenceMtnmAndTrrn()
     QTemporaryDir temp_dir;
     QVERIFY(temp_dir.isValid());
 
-    // 1. Default project without custom MaterialPalette or TerrainSets stays v5.
+    // 1. Default project without custom MaterialPalette or TerrainSets writes v6 with no chunks.
     State default_state;
-    const QString v5_path = temp_dir.filePath(QStringLiteral("default.vchar64proj"));
-    QVERIFY(StateExport::saveVChar64(default_state, v5_path).isOk());
-    const QByteArray v5_bytes = ReadWholeFile(v5_path);
-    QVERIFY(v5_bytes.size() >= 6);
-    QCOMPARE(static_cast<uint8_t>(v5_bytes[5]), static_cast<uint8_t>(5U));
+    const QString default_path = temp_dir.filePath(QStringLiteral("default.vchar64proj"));
+    QVERIFY(StateExport::saveVChar64(default_state, default_path).isOk());
+    const QByteArray default_bytes = ReadWholeFile(default_path);
+    QVERIFY(default_bytes.size() >= 48);
+    QCOMPARE(static_cast<uint8_t>(default_bytes[5]), static_cast<uint8_t>(6U));
+    QCOMPARE(static_cast<uint8_t>(default_bytes[45]), static_cast<uint8_t>(0U));
 
     // 2. Setting MaterialPalette and TerrainSets emits signals, supports undo/redo,
     //    upgrades project to v6 with "MTNM" & "TRRN", and reloads cleanly.
