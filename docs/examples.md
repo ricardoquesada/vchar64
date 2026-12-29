@@ -42,9 +42,7 @@ Every `.vchar64proj` file below ships inside the repository's [`examples/`](http
 | [Henry's House](#henrys-house) | Scene | Multicolor · `1×1` · `40×22` | Classic single-screen multicolor charset | [`.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_henrys_house_entrance_charset.vchar64proj) |
 | [World Cup Carnival](#world-cup-carnival) | Scene | Multicolor · `1×1` · `128×32` | Wide scrolling stadium charset | [`.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_world_cup_carnival_charset.vchar64proj) |
 | [PVM Logo & C64 Loader](#pvm-logo-c64-loader) | Scene + ASM | Multicolor · `1×1` · `40×11` | Exported 6502 ASM + working C64 loader PRG | [`.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/c64_loader/pvm_logo.vchar64proj) |
-| [TrueType Font & Kerning](#truetype-font-kerning) | Fonts | Hi-Res · `2×2` Arbitrary | TTF Import, 383 optical kerning pairs | [`.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_ttf_font_kerning_2x2.vchar64proj) |
-| [Atari 8-Bit Profile & Key Map](#atari-8-bit-profile-key-map) | Fonts | Atari ANTIC · `1×1` | Hardware Profile (`atari`), Atari Key Map | [`.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_atari_profile_keymap.vchar64proj) |
-| [Classic & Demoscene Fonts (14)](#classic-demoscene-fonts) | Fonts | Hi-Res & Multicolor · `1×1`–`7×8` | Charset design, multi-char tiles, Atari `.fnt` | [`examples/`](https://github.com/ricardoquesada/vchar64/tree/main/examples) |
+| [Classic & Demoscene Fonts (16)](#classic-demoscene-fonts) | Fonts | Hi-Res & Multicolor · `1×1`–`7×8` | TTF import & kerning, Atari profile/keymap, multi-char tiles | [`examples/`](https://github.com/ricardoquesada/vchar64/tree/main/examples) |
 
 ---
 
@@ -497,38 +495,12 @@ Multicolor PVM logo paired with a complete 6502 C64 loader and `Makefile`.
 
 ## Classic & Demoscene Fonts
 
-### TrueType Font & Kerning
-
-[![TrueType Font and Kerning thumbnail](assets/examples/demo_ttf_font_kerning_2x2.png){ width="520" loading=lazy }](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_ttf_font_kerning_2x2.vchar64proj)
-
-/// caption
-Proportional `2×2` Hi-Res alphanumeric font imported from `Arial Bold.ttf`.
-///
-
-- :material-grid: **Mode:** Text Hi-Res · **Tiles:** `47` (`2×2` Arbitrary) · **Map:** `20×3`
-- :material-star-outline: **Features:** [TrueType Font Importer](import_and_ripper.md#import-truetype-fonts-and-font-kerning), deduplicated charset, and `383` optical kerning pairs (`KERN` chunk).
-
-[:material-github: Project (.vchar64proj)](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_ttf_font_kerning_2x2.vchar64proj){ .md-button .md-button--primary }
-
-### Atari 8-Bit Profile & Key Map
-
-[![Atari 8-Bit Profile and Key Map thumbnail](assets/examples/demo_atari_profile_keymap.png){ width="360" loading=lazy }](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_atari_profile_keymap.vchar64proj)
-
-/// caption
-Atari XL/XE `1×1` font configured with the ANTIC/GTIA hardware profile.
-///
-
-- :material-grid: **Mode:** Text Hi-Res (`atari`) · **Tiles:** `256` (`1×1`) · **Map:** `13×3`
-- :material-star-outline: **Features:** [Atari 8-bit Hardware Profile](hardware_and_keymaps.md) (`HWP0`) and Atari 8-bit Internal Text Mode Key Map (`KMAP`).
-
-[:material-github: Project (.vchar64proj)](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_atari_profile_keymap.vchar64proj){ .md-button .md-button--primary }
-
-### Font Library
-
 Every font project below opens directly in **Charset Design** layout (`View -> Layouts -> Charset Design`) for pixel editing and raw `2 KiB` export:
 
 | Font | Preview | Mode & Tile Size | Project |
 | :--- | :--- | :--- | :--- |
+| **TrueType Font & Kerning** | [![TrueType Font and Kerning](assets/examples/demo_ttf_font_kerning_2x2.png){ width="240" loading=lazy }](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_ttf_font_kerning_2x2.vchar64proj) | Hi-Res · `2×2` Arbitrary (`47` tiles, `383` [kerning](import_and_ripper.md#import-truetype-fonts-and-font-kerning) pairs) | [`demo_ttf_font_kerning_2x2.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_ttf_font_kerning_2x2.vchar64proj) |
+| **Atari 8-Bit Profile & Key Map** | [![Atari 8-Bit Profile and Key Map](assets/examples/demo_atari_profile_keymap.png){ width="240" loading=lazy }](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_atari_profile_keymap.vchar64proj) | Atari ANTIC Hi-Res · `1×1` (`256` tiles, [`atari` profile & key map](hardware_and_keymaps.md)) | [`demo_atari_profile_keymap.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_atari_profile_keymap.vchar64proj) |
 | **Doppel** | [![Doppel 2x2](assets/examples/font_doppel_2x2.png){ width="240" loading=lazy }](https://github.com/ricardoquesada/vchar64/blob/main/examples/font_doppel_2x2.vchar64proj) | Multicolor · `2×2` (`64` tiles) | [`font_doppel_2x2.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/font_doppel_2x2.vchar64proj) |
 | **Astra** | [![Astra 2x2](assets/examples/font_astra_2x2.png){ width="240" loading=lazy }](https://github.com/ricardoquesada/vchar64/blob/main/examples/font_astra_2x2.vchar64proj) | Hi-Res · `2×2` (`64` tiles) | [`font_astra_2x2.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/font_astra_2x2.vchar64proj) |
 | **Boulder Dash** | [![Boulder Dash 1x2](assets/examples/font_boulderdash_1x2.png){ width="240" loading=lazy }](https://github.com/ricardoquesada/vchar64/blob/main/examples/font_boulderdash_1x2.vchar64proj) | Hi-Res · `2×1` (`128` tiles) | [`font_boulderdash_1x2.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/font_boulderdash_1x2.vchar64proj) |
