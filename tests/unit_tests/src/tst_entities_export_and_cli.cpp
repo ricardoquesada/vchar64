@@ -36,11 +36,17 @@ limitations under the License.
 #include <QTemporaryDir>
 #include <QtTest>
 
+#include "core/animation.h"
 #include "core/asmdialect.h"
 #include "core/crtfilter.h"
 #include "core/entitylayer.h"
+#include "core/fontkerning.h"
+#include "core/hardwareprofile.h"
 #include "core/imageconverter.h"
+#include "core/keymap.h"
+#include "core/materialpalette.h"
 #include "core/result.h"
+#include "core/terrainset.h"
 #include "palette.h"
 #include "state.h"
 #include "stateexport.h"
@@ -67,6 +73,7 @@ private slots:
     void testHeadlessCliSectionsAllEcmFullAndBundleFailClosed();
     void testWave3EntityClampCrtNanVplWhitespaceAndCliOutputGuards();
     void testCliPerBankInfoJsonAndExportAllSections();
+    void testCliInfoReportsAllV6Metadata();
 };
 
 void TestEntitiesExportAndCli::testAsmDialectsMapOrderAndRle()
@@ -1407,6 +1414,369 @@ void TestEntitiesExportAndCli::testCliPerBankInfoJsonAndExportAllSections()
         QCOMPARE(static_cast<uint8_t>(map1_screen[0]), uint8_t { 0xB4U });
         QVERIFY(!QFileInfo::exists(temp_dir.filePath(QStringLiteral("cli_mixed-screen-colors01.bin"))));
         QVERIFY(!QFileInfo::exists(temp_dir.filePath(QStringLiteral("cli_mixed-screen-colors03.bin"))));
+    }
+}
+
+void TestEntitiesExportAndCli::testCliInfoReportsAllV6Metadata()
+{
+    const QString cli_path = QStringLiteral(VCHAR64_CLI_PATH);
+    QVERIFY2(QFile::exists(cli_path), qPrintable(QStringLiteral("Missing CLI binary: ") + cli_path));
+
+    QTemporaryDir temp_dir;
+    QVERIFY(temp_dir.isValid());
+
+    State state;
+    state.setHardwarePlatform(vchar64::HardwarePlatform::kC16Plus4Ted);
+
+    vchar64::KeyMapConfig custom_keymap;
+    custom_keymap.preset = vchar64::KeyMapPreset::kUserCustom;
+    custom_keymap.customName = QStringLiteral("CustomKeys");
+    custom_keymap.customTable = vchar64::BuildKeyMapPresetTable(vchar64::KeyMapPreset::kAsciiIdentity);
+    state.setKeyMapConfig(custom_keymap);
+
+    state.setPenColorDirect(State::PEN_BACKGROUND, 0U);
+    state.setPenColorDirect(State::PEN_MULTICOLOR1, 14U);
+    state.setPenColorDirect(State::PEN_MULTICOLOR2, 6U);
+    state.setPenColorDirect(State::PEN_FOREGROUND, 15U);
+    state.setPenColorDirect(State::PEN_BACKGROUND3, 3U);
+
+    state.setCharacterMode(State::CHARACTER_MODE_MULTICOLOR);
+    state.setForegroundColorMode(State::FOREGROUND_COLOR_PER_CHAR_DEF);
+    state.setTileProperties(State::TileProperties { QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 16 });
+    state.setMapSize(QSize(20, 12));
+    state.mapRename(0, QStringLiteral("Overworld"));
+    state.renameCharsetBank(0, QStringLiteral("Gameplay"));
+
+    // Bank 0 metadata: CHCL, CHMT, TLTG, TLNM.
+    state.setCharColorDirect(5, 9U);
+    state.setCharMaterial(5, 1U);
+    state.setCharMaterial(6, 2U);
+    state.setTileTag(1, 42U);
+    state.setTileName(0, QStringLiteral("Empty"));
+    state.setTileName(1, QStringLiteral("Brick"));
+
+    // Custom material palette (MTNM).
+    vchar64::MaterialPalette palette = vchar64::MaterialPalette::makeDefault();
+    palette.entries[6].name = QStringLiteral("Spikes");
+    palette.entries[6].color = QColor(0xAA, 0x22, 0x33, 0xFF);
+    state.setMaterialPalette(palette);
+
+    // Bank 1 (Bitmap Multicolor, 300 chars -> BNKS + MSCR) and Bank 2 (room-bank-compatible -> RBNK).
+    State::CharsetBuffer bitmap_chars = State::makeDefaultCharsetBuffer(300);
+    bitmap_chars[299U * 8U] = 0x55U;
+    const int bank1 = state.addCharsetBank(
+        QStringLiteral("Title"),
+        -1,
+        &bitmap_chars,
+        -1,
+        -1,
+        State::CHARACTER_MODE_BITMAP_MULTICOLOR,
+        State::FOREGROUND_COLOR_PER_CHAR,
+        State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 });
+    QCOMPARE(bank1, 1);
+
+    const int bank2 = state.addCharsetBank(
+        QStringLiteral("Cave"),
+        -1,
+        nullptr,
+        -1,
+        -1,
+        State::CHARACTER_MODE_MULTICOLOR,
+        State::FOREGROUND_COLOR_PER_CHAR_DEF,
+        State::TileProperties { QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 16 });
+    QCOMPARE(bank2, 2);
+
+    // Map 1 with variable map size bound to Bitmap Bank 1 (MBNK + variableMapSizes + MSCR).
+    state.mapAdd();
+    state.setMapIndex(1);
+    state.mapRename(1, QStringLiteral("TitleScreen"));
+    state.setActiveMapSize(QSize(40, 25));
+    state.setMapBankIndex(1, 1);
+    state.screenColorMapPaint(QPoint(0, 0), 0xE2U);
+
+    // Room Grid (ROOM), map color override (MCOL), room color override (RCOL), room bank override (RBNK).
+    state.setMapIndex(0);
+    state.setActiveBankIndex(0);
+    state.setRoomGrid(State::RoomGridConfig { true, QSize(10, 6), false });
+    state.setMapColorOverride(0, State::MapColorOverride { true, { 2U, 4U, 8U, 10U, 12U } });
+    state.setRoomColorOverride(0, 1, State::RoomColorOverride { true, { 6U, 14U, 3U, 1U, 0U } });
+    state.setRoomBankOverride(0, 1, 2);
+
+    // Terrain set (TRRN).
+    vchar64::TerrainSet terrain_set;
+    terrain_set.name = QStringLiteral("Coastal");
+    terrain_set.bankIndex = 0;
+    terrain_set.matchType = vchar64::TerrainMatchType::kCorner4;
+    terrain_set.emptyTile = 0U;
+    terrain_set.terrains.push_back(vchar64::TerrainEntry { QStringLiteral("Sand"), QColor(0xEE, 0xDD, 0x77) });
+    terrain_set.terrains.push_back(vchar64::TerrainEntry { QStringLiteral("Water"), QColor(0x22, 0x66, 0xCC) });
+    terrain_set.tileMasks[1U] = vchar64::TerrainTileMask { 0U, { 1U, 1U, 2U, 2U } };
+    state.setTerrainSets({ terrain_set });
+
+    // Entities & Trigger Zones (ENTY).
+    state.setEntityTypes(vchar64::MakeDefaultEntityTypes());
+    vchar64::MapEntityLayer layer0;
+    layer0.entities.push_back(vchar64::MapEntity { 3U, 4U, 0U, { 1U, 2U, 3U, 4U } });
+    layer0.zones.push_back(vchar64::MapTriggerZone { 1U, 2U, 5U, 3U, 7U, QStringLiteral("Portal") });
+    state.setMapEntityLayer(0, layer0);
+
+    // Font kerning (KERN).
+    vchar64::FontKerningTable kerning;
+    kerning.enabled = true;
+    kerning.defaultTrackingPx = 2U;
+    kerning.glyphs.assign(16U, vchar64::GlyphSpacingMetric { 0, 12U, 0U });
+    kerning.glyphs[0] = vchar64::GlyphSpacingMetric { 1, 10U, U'A' };
+    kerning.glyphs[1] = vchar64::GlyphSpacingMetric { 0, 11U, U'V' };
+    kerning.setPairDelta(0U, 1U, -2);
+    kerning.normalize(16, 16);
+    state.setFontKerning(kerning);
+
+    // Animations (ANIM).
+    vchar64::AnimationSet anims;
+    anims.videoStandard = vchar64::VideoStandard::kNtsc60Hz;
+    vchar64::TileAnimation torch_anim;
+    torch_anim.name = QStringLiteral("Torch");
+    torch_anim.bankIndex = 0;
+    torch_anim.sourceTile = 1U;
+    torch_anim.pingPong = true;
+    torch_anim.frames = {
+        vchar64::TileAnimationFrame { 1U, 6U },
+        vchar64::TileAnimationFrame { 2U, 6U },
+        vchar64::TileAnimationFrame { 3U, 6U },
+    };
+    anims.tileAnimations.push_back(torch_anim);
+    vchar64::CharCycleAnimation water_cycle;
+    water_cycle.name = QStringLiteral("Stream");
+    water_cycle.bankIndex = 0;
+    water_cycle.charIndex = 5U;
+    water_cycle.direction = vchar64::CycleDirection::kRight;
+    water_cycle.intervalFrames = 3U;
+    water_cycle.multicolor = true;
+    anims.charCycles.push_back(water_cycle);
+    state.setAnimationSet(anims);
+
+    // Export configuration (XOPT + custom PRG addresses).
+    State::ExportProperties export_props = state.exportProperties();
+    export_props.format = State::EXPORT_FORMAT_ASM;
+    export_props.asmDialect = vchar64::AsmDialect::kCa65;
+    export_props.mapExportOrder = vchar64::MapExportOrder::kRoomSliced;
+    export_props.mapWidth = State::MapExportWidth::k16Bit;
+    export_props.rleCompressMap = true;
+    export_props.bundleSingleFile = true;
+    export_props.entitySortOrder = vchar64::EntitySortOrder::kByRoom;
+    export_props.features = static_cast<uint16_t>(
+        State::EXPORT_FEATURE_CHARSET
+        | State::EXPORT_FEATURE_MAP
+        | State::EXPORT_FEATURE_TILES
+        | State::EXPORT_FEATURE_KERNING
+        | State::EXPORT_FEATURE_CHAR_MATERIALS
+        | State::EXPORT_FEATURE_TILE_TAGS
+        | State::EXPORT_FEATURE_ENTITIES);
+    export_props.addresses[0] = 0x2000U;
+    export_props.addresses[6] = 0x5420U;
+    export_props.addresses[7] = 0x5820U;
+    export_props.entitiesAddress = 0x6000U;
+    state.setExportProperties(export_props);
+
+    const QString project_path = temp_dir.filePath(QStringLiteral("full_v6_kitchen_sink.vchar64proj"));
+    QVERIFY(state.saveProject(project_path).isOk());
+
+    // 1. Verify `--json` surfaces EVERY v6 container field, chunk, and metadata structure.
+    {
+        QProcess process;
+        process.start(cli_path, { QStringLiteral("info"), project_path, QStringLiteral("--json") });
+        QVERIFY(process.waitForFinished(10000));
+        QCOMPARE(process.exitCode(), 0);
+
+        const QJsonDocument doc = QJsonDocument::fromJson(process.readAllStandardOutput());
+        QVERIFY(doc.isObject());
+        const QJsonObject root = doc.object();
+
+        QCOMPARE(root.value(QStringLiteral("fileSize")).toInteger(), QFileInfo(project_path).size());
+        QCOMPARE(root.value(QStringLiteral("bytesRead")).toInteger(), QFileInfo(project_path).size());
+        QCOMPARE(root.value(QStringLiteral("bankCount")).toInt(), 3);
+        QCOMPARE(root.value(QStringLiteral("mapCount")).toInt(), 2);
+
+        const QJsonObject container = root.value(QStringLiteral("container")).toObject();
+        QCOMPARE(container.value(QStringLiteral("format")).toString(), QStringLiteral("vchar64proj"));
+        QCOMPARE(container.value(QStringLiteral("formatVersion")).toInt(), 6);
+        QCOMPARE(container.value(QStringLiteral("hasVChar64Header")).toBool(), true);
+        QCOMPARE(container.value(QStringLiteral("mapCellWidth")).toInt(), 2);
+        QCOMPARE(container.value(QStringLiteral("variableMapSizes")).toBool(), true);
+        QCOMPARE(container.value(QStringLiteral("perMapScreenColors")).toBool(), true);
+        QCOMPARE(container.value(QStringLiteral("v6Flags")).toInt(), 7);
+        QCOMPARE(container.value(QStringLiteral("v6FlagsHex")).toString(), QStringLiteral("0x07"));
+
+        const QJsonArray chunks = container.value(QStringLiteral("chunks")).toArray();
+        QCOMPARE(chunks.size(), 20);
+        QStringList chunk_ids;
+        for (const QJsonValue& value : chunks) {
+            const QJsonObject chunk_obj = value.toObject();
+            QCOMPARE(chunk_obj.value(QStringLiteral("recognized")).toBool(), true);
+            chunk_ids.append(chunk_obj.value(QStringLiteral("id")).toString());
+        }
+        const QStringList expected_chunks {
+            QStringLiteral("MNAM"),
+            QStringLiteral("KERN"),
+            QStringLiteral("CHCL"),
+            QStringLiteral("CHMT"),
+            QStringLiteral("TLTG"),
+            QStringLiteral("TLNM"),
+            QStringLiteral("MTNM"),
+            QStringLiteral("TRRN"),
+            QStringLiteral("ENTY"),
+            QStringLiteral("MCOL"),
+            QStringLiteral("RCOL"),
+            QStringLiteral("ROOM"),
+            QStringLiteral("XOPT"),
+            QStringLiteral("ANIM"),
+            QStringLiteral("HWP0"),
+            QStringLiteral("KMAP"),
+            QStringLiteral("BNKS"),
+            QStringLiteral("MBNK"),
+            QStringLiteral("RBNK"),
+            QStringLiteral("MSCR"),
+        };
+        QCOMPARE(chunk_ids, expected_chunks);
+
+        const QJsonObject hardware = root.value(QStringLiteral("hardware")).toObject();
+        QCOMPARE(hardware.value(QStringLiteral("cliName")).toString(), QStringLiteral("ted"));
+        QCOMPARE(hardware.value(QStringLiteral("isCustom")).toBool(), true);
+
+        const QJsonObject keymap_obj = root.value(QStringLiteral("keyMapConfig")).toObject();
+        QCOMPARE(keymap_obj.value(QStringLiteral("presetName")).toString(), QStringLiteral("custom"));
+        QCOMPARE(keymap_obj.value(QStringLiteral("customName")).toString(), QStringLiteral("CustomKeys"));
+
+        const QJsonObject colors = root.value(QStringLiteral("baseColors")).toObject();
+        QCOMPARE(colors.value(QStringLiteral("bg0")).toInt(), 0);
+        QCOMPARE(colors.value(QStringLiteral("mc1")).toInt(), 14);
+        QCOMPARE(colors.value(QStringLiteral("mc2")).toInt(), 6);
+        QCOMPARE(colors.value(QStringLiteral("fg")).toInt(), 15);
+        QCOMPARE(colors.value(QStringLiteral("bg3")).toInt(), 3);
+
+        const QJsonObject room_grid = root.value(QStringLiteral("roomGrid")).toObject();
+        QCOMPARE(room_grid.value(QStringLiteral("enabled")).toBool(), true);
+        QCOMPARE(room_grid.value(QStringLiteral("roomWidth")).toInt(), 10);
+        QCOMPARE(room_grid.value(QStringLiteral("roomHeight")).toInt(), 6);
+        QCOMPARE(room_grid.value(QStringLiteral("showRoomIndices")).toBool(), false);
+
+        const QJsonObject export_obj = root.value(QStringLiteral("export")).toObject();
+        QCOMPARE(export_obj.value(QStringLiteral("format")).toString(), QStringLiteral("asm"));
+        QCOMPARE(export_obj.value(QStringLiteral("asmDialect")).toString(), QStringLiteral("ca65"));
+        QCOMPARE(export_obj.value(QStringLiteral("mapExportOrder")).toString(), QStringLiteral("room-sliced"));
+        QCOMPARE(export_obj.value(QStringLiteral("mapWidth")).toString(), QStringLiteral("16"));
+        QCOMPARE(export_obj.value(QStringLiteral("rleCompressMap")).toBool(), true);
+        QCOMPARE(export_obj.value(QStringLiteral("bundleSingleFile")).toBool(), true);
+        QCOMPARE(export_obj.value(QStringLiteral("entitySortOrder")).toString(), QStringLiteral("room"));
+        QCOMPARE(
+            export_obj.value(QStringLiteral("addressesHex")).toObject().value(QStringLiteral("charset")).toString(),
+            QStringLiteral("$2000"));
+        QCOMPARE(
+            export_obj.value(QStringLiteral("addressesHex")).toObject().value(QStringLiteral("entities")).toString(),
+            QStringLiteral("$6000"));
+
+        const QJsonObject kerning_obj = root.value(QStringLiteral("kerning")).toObject();
+        QCOMPARE(kerning_obj.value(QStringLiteral("enabled")).toBool(), true);
+        QCOMPARE(kerning_obj.value(QStringLiteral("defaultTrackingPx")).toInt(), 2);
+        QCOMPARE(kerning_obj.value(QStringLiteral("glyphCount")).toInt(), 300);
+        QCOMPARE(kerning_obj.value(QStringLiteral("labeledGlyphCount")).toInt(), 2);
+        QCOMPARE(kerning_obj.value(QStringLiteral("pairCount")).toInt(), 1);
+        QVERIFY(kerning_obj.value(QStringLiteral("binaryBytes")).toInteger() > 0);
+
+        const QJsonObject mat_obj = root.value(QStringLiteral("materialPalette")).toObject();
+        QCOMPARE(mat_obj.value(QStringLiteral("isCustom")).toBool(), true);
+        QCOMPARE(mat_obj.value(QStringLiteral("assignedChars")).toInt(), 2);
+        const QJsonArray mat_entries = mat_obj.value(QStringLiteral("entries")).toArray();
+        QCOMPARE(mat_entries.size(), 16);
+        QCOMPARE(mat_entries[6].toObject().value(QStringLiteral("name")).toString(), QStringLiteral("Spikes"));
+        QCOMPARE(mat_entries[1].toObject().value(QStringLiteral("assignedChars")).toInt(), 1);
+
+        const QJsonArray terrains = root.value(QStringLiteral("terrainSets")).toArray();
+        QCOMPARE(terrains.size(), 1);
+        QCOMPARE(terrains[0].toObject().value(QStringLiteral("name")).toString(), QStringLiteral("Coastal"));
+        QCOMPARE(terrains[0].toObject().value(QStringLiteral("matchType")).toString(), QStringLiteral("corner4"));
+        QCOMPARE(terrains[0].toObject().value(QStringLiteral("taggedTileCount")).toInt(), 1);
+
+        const QJsonArray ent_types = root.value(QStringLiteral("entityTypes")).toArray();
+        QCOMPARE(ent_types.size(), 4);
+
+        const QJsonObject anims_obj = root.value(QStringLiteral("animations")).toObject();
+        QCOMPARE(anims_obj.value(QStringLiteral("videoStandard")).toString(), QStringLiteral("ntsc"));
+        QCOMPARE(anims_obj.value(QStringLiteral("tileAnimations")).toArray().size(), 1);
+        QCOMPARE(anims_obj.value(QStringLiteral("charCycles")).toArray().size(), 1);
+
+        const QJsonArray banks = root.value(QStringLiteral("banks")).toArray();
+        QCOMPARE(banks.size(), 3);
+        const QJsonObject bank0 = banks[0].toObject();
+        QCOMPARE(bank0.value(QStringLiteral("assignedMaterials")).toInt(), 2);
+        QCOMPARE(bank0.value(QStringLiteral("assignedTileTags")).toInt(), 1);
+        QCOMPARE(bank0.value(QStringLiteral("namedTileCount")).toInt(), 2);
+        QCOMPARE(bank0.value(QStringLiteral("nonDefaultCharColors")).toInt(), 1);
+
+        const QJsonArray maps = root.value(QStringLiteral("maps")).toArray();
+        QCOMPARE(maps.size(), 2);
+        const QJsonObject map0 = maps[0].toObject();
+        QCOMPARE(map0.value(QStringLiteral("colorOverride")).toBool(), true);
+        QCOMPARE(map0.value(QStringLiteral("roomColorOverrides")).toInt(), 1);
+        QCOMPARE(map0.value(QStringLiteral("roomBankOverrides")).toInt(), 1);
+        QCOMPARE(map0.value(QStringLiteral("entities")).toInt(), 1);
+        QCOMPARE(map0.value(QStringLiteral("zones")).toInt(), 1);
+        QCOMPARE(map0.value(QStringLiteral("roomCount")).toInt(), 4);
+        QCOMPARE(maps[1].toObject().value(QStringLiteral("hasScreenColorMap")).toBool(), true);
+    }
+
+    // 2. Verify plain-text `vchar64-cli info` prints all sections cleanly.
+    {
+        QProcess process;
+        process.start(cli_path, { QStringLiteral("info"), project_path });
+        QVERIFY(process.waitForFinished(10000));
+        QCOMPARE(process.exitCode(), 0);
+
+        const QString out = QString::fromUtf8(process.readAllStandardOutput());
+        QVERIFY(out.contains(QStringLiteral("Format:  vchar64proj v6")));
+        QVERIFY(out.contains(QStringLiteral("v6-flags: 0x07")));
+        QVERIFY(out.contains(QStringLiteral("Chunks:  20")));
+        QVERIFY(out.contains(QStringLiteral("MSCR")));
+        QVERIFY(out.contains(QStringLiteral("CustomKeys")));
+        QVERIFY(out.contains(QStringLiteral("BG0($D021)=0, MC1/BG1($D022)=14, MC2/BG2($D023)=6, FG($D800)=15, BG3($D024)=3")));
+        QVERIFY(out.contains(QStringLiteral("Rooms:   enabled (10x6 tiles, show-indices: no)")));
+        QVERIFY(out.contains(QStringLiteral("Export:  format=asm, dialect=ca65, map-order=room-sliced, map-width=16, rle=yes, bundle=yes, entity-sort=room")));
+        QVERIFY(out.contains(QStringLiteral("charset=$2000")));
+        QVERIFY(out.contains(QStringLiteral("entities=$6000")));
+        QVERIFY(out.contains(QStringLiteral("Kerning: enabled (tracking: 2 px, glyphs: 300, labeled: 2, pairs: 1")));
+        QVERIFY(out.contains(QStringLiteral("[6] Spikes (MAT_SPIKES)")));
+        QVERIFY(out.contains(QStringLiteral("[0] Coastal (bank: 0, corner4")));
+        QVERIFY(out.contains(QStringLiteral("Anims:   1 tile, 1 char-cycles (NTSC 60 Hz)")));
+        QVERIFY(out.contains(QStringLiteral("Tile [0] Torch")));
+        QVERIFY(out.contains(QStringLiteral("CharCycle [0] Stream")));
+        QVERIFY(out.contains(QStringLiteral("Banks:   3")));
+        QVERIFY(out.contains(QStringLiteral("[1]=\"Brick\"")));
+        QVERIFY(out.contains(QStringLiteral("Maps:    2 (sizes: variable, total cells: 1240)")));
+        QVERIFY(out.contains(QStringLiteral("room 1->bank 2")));
+        QVERIFY(out.contains(QStringLiteral("zone: \"Portal\" (tag: 7) at (1,2) 5x3")));
+    }
+
+    // 3. Verify single-bank default projects still show `Banks:   1` and JSON `banks` array.
+    {
+        State single_state;
+        const QString single_path = temp_dir.filePath(QStringLiteral("single_bank.vchar64proj"));
+        QVERIFY(single_state.saveProject(single_path).isOk());
+
+        QProcess text_proc;
+        text_proc.start(cli_path, { QStringLiteral("info"), single_path });
+        QVERIFY(text_proc.waitForFinished(10000));
+        QCOMPARE(text_proc.exitCode(), 0);
+        const QString text_out = QString::fromUtf8(text_proc.readAllStandardOutput());
+        QVERIFY(text_out.contains(QStringLiteral("Banks:   1")));
+        QVERIFY(text_out.contains(QStringLiteral("Format:  vchar64proj v6")));
+
+        QProcess json_proc;
+        json_proc.start(cli_path, { QStringLiteral("info"), single_path, QStringLiteral("--json") });
+        QVERIFY(json_proc.waitForFinished(10000));
+        QCOMPARE(json_proc.exitCode(), 0);
+        const QJsonObject root = QJsonDocument::fromJson(json_proc.readAllStandardOutput()).object();
+        QCOMPARE(root.value(QStringLiteral("bankCount")).toInt(), 1);
+        QCOMPARE(root.value(QStringLiteral("banks")).toArray().size(), 1);
     }
 }
 

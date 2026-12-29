@@ -169,7 +169,7 @@ vchar64-cli <info|export> <project> [options]
 
 | Option | Values | Description |
 | :--- | :--- | :--- |
-| `info <project>` | `--json` | Prints project summary (hardware profile, mode, char/tile/animation/bank/map counts and per-map bank/room overrides) as text or JSON. |
+| `info <project>` | `--json` | Prints complete project and v6 container details (format version, header flags, trailing FourCC chunks, hardware profile, key map, base colors, Room Grid, export settings & load addresses, kerning, material palette, terrain sets, entity types, animations, every bank's charset/tileset stats & tile names, and every map's dimensions, color/bank overrides, entities, and zones) as text or JSON. |
 | `export <project>` | `-o`, `--out <path>` | Output base filename or destination directory (required for `export`). |
 | `-f`, `--format` | `raw`, `prg`, `asm`, `c` | Target export format. |
 | `--dialect` | `64tass`, `kickasm`, `ca65`, `acme`, `dasm` | 6502 assembler syntax for `asm` (default: `64tass`). |

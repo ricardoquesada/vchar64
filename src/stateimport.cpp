@@ -2909,6 +2909,7 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadRaw(State& state, QIODev
     // Clear stale kerning so raw and PRG charset loads start cleanly.
     state.setFontKerningDirect({ });
     report.bytesRead = bytes_to_read;
+    report.container.format = QStringLiteral("raw");
     return vchar64::Result<vchar64::ImportReport>::ok(std::move(report));
 }
 
@@ -2956,6 +2957,8 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadPRG(
     if (out_address != nullptr) {
         *out_address = decoded_address;
     }
+    raw_result.value().container.format = QStringLiteral("prg");
+    raw_result.value().container.prgLoadAddress = decoded_address;
     return raw_result;
 }
 
@@ -3000,28 +3003,28 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadCTM(State& state, QIODev
     }
 
     const uint8_t version = prefix[3];
-    if (version == 4U) {
-        return LoadCtm4(state, device);
-    }
-    if (version == 5U) {
-        return LoadCtm5(state, device);
-    }
-    if (version == 6U) {
-        return LoadCtm6(state, device);
-    }
-    if (version == 7U) {
-        return LoadCtm7(state, device);
-    }
-    if (version == 8U || version == kCtm8PrototypeVersion) {
-        return LoadCtm8(state, device);
-    }
-    if (version == 9U) {
-        return LoadCtm9(state, device);
-    }
-
-    return vchar64::Result<vchar64::ImportReport>::err(
+    vchar64::Result<vchar64::ImportReport> ctm_result = vchar64::Result<vchar64::ImportReport>::err(
         vchar64::ErrorCode::UnsupportedVersion,
         QStringLiteral("Unsupported CTM version %1").arg(version));
+    if (version == 4U) {
+        ctm_result = LoadCtm4(state, device);
+    } else if (version == 5U) {
+        ctm_result = LoadCtm5(state, device);
+    } else if (version == 6U) {
+        ctm_result = LoadCtm6(state, device);
+    } else if (version == 7U) {
+        ctm_result = LoadCtm7(state, device);
+    } else if (version == 8U || version == kCtm8PrototypeVersion) {
+        ctm_result = LoadCtm8(state, device);
+    } else if (version == 9U) {
+        ctm_result = LoadCtm9(state, device);
+    }
+
+    if (ctm_result.isOk()) {
+        ctm_result.value().container.format = QStringLiteral("ctm");
+        ctm_result.value().container.formatVersion = version;
+    }
+    return ctm_result;
 }
 
 vchar64::Result<vchar64::ImportReport> StateImport::loadCTM(
@@ -3133,6 +3136,7 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
     uint8_t v5_map_cell_width = 1U;
     uint8_t v6_tile_table_cell_width = 1U;
     bool v6_has_screen_colors = false;
+    uint8_t v6_flags = 0U;
     bool v6_has_metadata_chunks = false;
     bool v6_variable_map_sizes = false;
     bool v6_per_map_screen_colors = false;
@@ -3267,9 +3271,10 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
             v6_tile_table_cell_width = ext_header.reserved[0];
             v6_has_screen_colors = (ext_header.reserved[1] == 1U);
             v6_address_screen_colors = qFromLittleEndian<quint16>(&ext_header.reserved[2]);
-            v6_has_metadata_chunks = (ext_header.reserved[4] & kV6FlagHasMetadataChunks) != 0U;
-            v6_variable_map_sizes = (ext_header.reserved[4] & kV6FlagVariableMapSizes) != 0U;
-            v6_per_map_screen_colors = (ext_header.reserved[4] & kV6FlagPerMapScreenColors) != 0U;
+            v6_flags = ext_header.reserved[4];
+            v6_has_metadata_chunks = (v6_flags & kV6FlagHasMetadataChunks) != 0U;
+            v6_variable_map_sizes = (v6_flags & kV6FlagVariableMapSizes) != 0U;
+            v6_per_map_screen_colors = (v6_flags & kV6FlagPerMapScreenColors) != 0U;
         }
     }
 
@@ -3674,6 +3679,7 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
                     QStringLiteral("Truncated VChar64 v6 metadata chunk payload"));
             }
             bytes_consumed += 8 + static_cast<qint64>(chunk_length);
+            bool chunk_recognized = true;
 
             if (std::memcmp(chunk_header.data(), "MNAM", 4) == 0) {
                 if (!ParseMapNamesChunk(chunk_payload, static_cast<int>(num_maps), &staged_map_names)) {
@@ -3864,8 +3870,14 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
                 }
                 has_staged_mscr_chunk = true;
             } else {
+                chunk_recognized = false;
                 ++unrecognized_chunk_count;
             }
+            report.container.chunks.push_back(vchar64::MetadataChunkInfo {
+                QString::fromLatin1(chunk_header.data(), 4),
+                chunk_length,
+                chunk_recognized,
+            });
         }
         if (unrecognized_chunk_count == 1U) {
             report.warnings.append(
@@ -4258,6 +4270,18 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
     }
 
     report.bytesRead = bytes_consumed;
+    report.container.format = QStringLiteral("vchar64proj");
+    report.container.formatVersion = header.version;
+    report.container.hasVChar64Header = true;
+    report.container.mapCellWidth = v5_map_cell_width;
+    report.container.tileTableCellWidth = v6_tile_table_cell_width;
+    report.container.colorsCount = (header.version >= 2U)
+        ? static_cast<uint16_t>(v5_colors_count)
+        : uint16_t { 0U };
+    report.container.hasScreenColors = v6_has_screen_colors;
+    report.container.v6Flags = v6_flags;
+    report.container.variableMapSizes = v6_variable_map_sizes;
+    report.container.perMapScreenColors = v6_per_map_screen_colors;
     return vchar64::Result<vchar64::ImportReport>::ok(std::move(report));
 }
 

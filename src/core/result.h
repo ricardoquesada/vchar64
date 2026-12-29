@@ -21,8 +21,10 @@ limitations under the License.
 // and `vchar64_net`, avoiding C++ exceptions across Qt signal/slot boundaries
 // and direct UI side effects inside headless parsers, exporters, and codecs.
 
+#include <cstdint>
 #include <utility>
 #include <variant>
+#include <vector>
 
 #include <QString>
 #include <QStringList>
@@ -54,13 +56,41 @@ struct IoError {
     QString detail;
 };
 
-// Non-fatal diagnostics and byte statistics produced by binary importers.
-// `warnings` collects user-visible truncation notices (for example, when a PC
-// CharPad `.ctm` file exceeds 256 C64 hardware glyphs or tiles and is clamped
-// during import).
+// Summary of a single trailing FourCC metadata chunk encountered while parsing
+// a v6 `.vchar64proj` file.
+struct MetadataChunkInfo {
+    QString id;
+    uint32_t payloadBytes = 0U;
+    bool recognized = true;
+};
+
+// Container-level metadata populated by `StateImport` loaders so headless
+// inspectors (`vchar64-cli info`) can surface exact file format versions,
+// binary header flags, cell widths, and trailing FourCC chunks without
+// re-parsing the input file.
+struct ContainerInfo {
+    QString format;
+    uint8_t formatVersion = 0U;
+    bool hasVChar64Header = false;
+    uint8_t mapCellWidth = 1U;
+    uint8_t tileTableCellWidth = 1U;
+    uint16_t colorsCount = 0U;
+    bool hasScreenColors = false;
+    uint8_t v6Flags = 0U;
+    bool variableMapSizes = false;
+    bool perMapScreenColors = false;
+    uint16_t prgLoadAddress = 0U;
+    std::vector<MetadataChunkInfo> chunks;
+};
+
+// Non-fatal diagnostics, byte statistics, and container metadata produced by
+// binary importers. `warnings` collects user-visible truncation notices (for
+// example, when a PC CharPad `.ctm` file exceeds 256 C64 hardware glyphs or
+// tiles and is clamped during import).
 struct ImportReport {
     qint64 bytesRead = 0;
     QStringList warnings;
+    ContainerInfo container;
 };
 
 // Value-semantic, exception-free result wrapper holding either `T` or
