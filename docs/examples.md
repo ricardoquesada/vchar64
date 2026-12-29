@@ -39,9 +39,9 @@ Every `.vchar64proj` file below ships inside the repository's [`examples/`](http
 | [Super Mario Bros.](#super-mario-bros) | Multi-Map | Multicolor · `2×2` Arbitrary · `34` maps | 34 scrolling worlds, 19 per-map palettes | [`.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_super_mario_bros_charset_2x2_multimap.vchar64proj) |
 | [The Goonies](#the-goonies) | Multi-Map | Bitmap Multicolor · `10` maps | 2,585 unique bitmap cells across 10 stages | [`.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_goonies_bitmap_multimap.vchar64proj) |
 | [Lode Runner](#lode-runner) | Multi-Map | Bitmap Multicolor · `18` maps | 1,244 unique bitmap cells across 18 levels | [`.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_lode_runner_bitmap_multimap.vchar64proj) |
-| [Henry's House](#henrys-house) | Scene | Multicolor · `1×1` · `40×22` | Classic single-screen multicolor charset | [`.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_henrys_house_entrance_charset.vchar64proj) |
-| [World Cup Carnival](#world-cup-carnival) | Scene | Multicolor · `1×1` · `128×32` | Wide scrolling stadium charset | [`.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_world_cup_carnival_charset.vchar64proj) |
-| [PVM Logo & C64 Loader](#pvm-logo-c64-loader) | Scene + ASM | Multicolor · `1×1` · `40×11` | Exported 6502 ASM + working C64 loader PRG | [`.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/c64_loader/pvm_logo.vchar64proj) |
+| [Henry's House](#henrys-house) | Multi-Map | Multicolor · `1×1` · `10` banks · `10` maps | 8 rooms, Finale, and Title Screen (`40×22`), 9 map palettes | [`.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_henrys_house_multi_charset_multimap.vchar64proj) |
+| [World Cup Carnival](#world-cup-carnival) | Single-Map | Multicolor · `1×1` · `128×32` | Wide scrolling stadium charset | [`.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_world_cup_carnival_charset.vchar64proj) |
+| [PVM Logo & C64 Loader](#pvm-logo-c64-loader) | Single-Map + ASM | Multicolor · `1×1` · `40×11` | Exported 6502 ASM + working C64 loader PRG | [`.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/c64_loader/pvm_logo.vchar64proj) |
 | [Classic & Demoscene Fonts (16)](#classic-demoscene-fonts) | Fonts | Hi-Res & Multicolor · `1×1`–`7×8` | TTF import & kerning, Atari profile/keymap, multi-char tiles | [`examples/`](https://github.com/ricardoquesada/vchar64/tree/main/examples) |
 
 ---
@@ -445,23 +445,23 @@ Eighteen multicolor bitmap levels from Brøderbund's *Lode Runner*.
 [:material-github: Project (.vchar64proj)](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_lode_runner_bitmap_multimap.vchar64proj){ .md-button .md-button--primary }
 [:material-open-in-new: C64-Wiki](https://www.c64-wiki.com/wiki/Lode_Runner){ .md-button }
 
----
-
-## Single-Screen Scenes & C64 Loader
-
 ### Henry's House
 
-[![Henry's House Entrance thumbnail](assets/examples/game_henrys_house.png){ width="520" loading=lazy }](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_henrys_house_entrance_charset.vchar64proj)
+[![Henry's House Entrance thumbnail](assets/examples/game_henrys_house.png){ width="520" loading=lazy }](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_henrys_house_multi_charset_multimap.vchar64proj)
 
 /// caption
-Opening entrance room from *Henry's House* with per-cell `$D800` colors.
+All 8 house rooms, the Finale, and the Title Screen from English Software's *Henry's House* in one multi-bank project.
 ///
 
-- :material-grid: **Mode:** Text Multicolor · **Tiles:** `256` (`1×1`) · **Map:** `40×22`
-- :material-star-outline: **Features:** Single-screen multicolor charset with per-cell Color RAM attributes.
+- :material-grid: **Mode:** Text Multicolor · **Tiles:** `256` (`1×1`) · **Banks:** `10` · **Maps:** `10` (`40×22` each)
+- :material-star-outline: **Features:** `10` named Charset Banks (`BNKS` + `MBNK`), per-cell `$D800` Color RAM, and `9` per-map VIC-II palette overrides (`MCOL`).
 
-[:material-github: Project (.vchar64proj)](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_henrys_house_entrance_charset.vchar64proj){ .md-button .md-button--primary }
+[:material-github: Project (.vchar64proj)](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_henrys_house_multi_charset_multimap.vchar64proj){ .md-button .md-button--primary }
 [:material-open-in-new: C64-Wiki](https://www.c64-wiki.com/wiki/Henry%27s_House){ .md-button }
+
+---
+
+## Single-Map Examples & C64 Loader
 
 ### World Cup Carnival
 

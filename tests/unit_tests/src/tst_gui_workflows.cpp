@@ -2020,8 +2020,8 @@ void CaptureExampleThumbnailsIfRequested()
         { "examples/game_super_mario_bros_charset_2x2_multimap.vchar64proj", "game_super_mario_bros.png", 0, 0, 0, 416, 208, false },
         { "examples/game_goonies_bitmap_multimap.vchar64proj", "game_goonies.png", 0, 0, 0, 0, 0, false },
         { "examples/game_lode_runner_bitmap_multimap.vchar64proj", "game_lode_runner.png", 0, 0, 0, 0, 0, false },
-        // Single-Screen Scenes & Loader
-        { "examples/game_henrys_house_entrance_charset.vchar64proj", "game_henrys_house.png", 0, 0, 0, 0, 0, false },
+        { "examples/game_henrys_house_multi_charset_multimap.vchar64proj", "game_henrys_house.png", 0, 0, 0, 0, 0, false },
+        // Single-Map Examples & Loader
         { "examples/game_world_cup_carnival_charset.vchar64proj", "game_world_cup_carnival.png", 0, 0, 0, 512, 256, false },
         { "examples/c64_loader/pvm_logo.vchar64proj", "c64_loader_pvm_logo.png", 0, 0, 0, 0, 0, false },
         // Classic & Demoscene Fonts
@@ -5258,9 +5258,13 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
         }
     }
 
-    // 10. Henry's House Room 1: Entrance (Pure Native C64 Text Multicolor, 256 Chars, Mixed Hi-Res/MC)
+    // 10. Henry's House (All 8 Rooms + Finale + Title Screen: Pure Native C64
+    //     Text Multicolor, 10 Banks via BNKS + MBNK from $4000+$0AE0*N + shared
+    //     $3C00-$3FFF Upper Charset, Per-Cell $D800 Color RAM, and 9 Per-Map
+    //     MCOL Palettes from $11C7-$11EE)
     {
-        const QString project_path = examples_dir + QStringLiteral("/game_henrys_house_entrance_charset.vchar64proj");
+        const QString project_path = examples_dir
+            + QStringLiteral("/game_henrys_house_multi_charset_multimap.vchar64proj");
         QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
         State state;
         const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, project_path);
@@ -5268,13 +5272,38 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
         QCOMPARE(state.characterMode(), State::CHARACTER_MODE_MULTICOLOR);
         QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_CHAR);
         QCOMPARE(state.activeCharCount(), 256);
-        QCOMPARE(state.getMapCount(), 1);
+        QCOMPARE(state.bankCount(), 10);
+        QCOMPARE(state.bankName(0), QStringLiteral("Room 1: Entrance"));
+        QCOMPARE(state.bankName(3), QStringLiteral("Room 4: Living Room"));
+        QCOMPARE(state.bankName(7), QStringLiteral("Room 8: Cellar"));
+        QCOMPARE(state.bankName(9), QStringLiteral("Title Screen"));
+        QCOMPARE(state.getMapCount(), 10);
         QCOMPARE(state.getMapSize(0), QSize(40, 22));
         QCOMPARE(state.getMapName(0), QStringLiteral("Room 1: Entrance"));
+        QCOMPARE(state.getMapName(1), QStringLiteral("Room 2: Bathroom"));
+        QCOMPARE(state.getMapName(7), QStringLiteral("Room 8: Cellar"));
+        QCOMPARE(state.getMapName(8), QStringLiteral("Room 9: The Knight"));
+        QCOMPARE(state.getMapName(9), QStringLiteral("Title Screen"));
+        QCOMPARE(state.mapBankIndex(0), 0);
+        QCOMPARE(state.mapBankIndex(3), 3);
+        QCOMPARE(state.mapBankIndex(9), 9);
         QCOMPARE(state.basePenColor(State::PEN_BACKGROUND), uint8_t { 0x00U });
         QCOMPARE(state.basePenColor(State::PEN_MULTICOLOR1), uint8_t { 0x0EU });
         QCOMPARE(state.basePenColor(State::PEN_MULTICOLOR2), uint8_t { 0x02U });
+        QVERIFY(!state.mapColorOverride(0).enabled);
+        QVERIFY(state.mapColorOverride(1).enabled);
+        QCOMPARE(state.mapColorOverride(1).penColors[State::PEN_MULTICOLOR1], uint8_t { 0x02U });
+        QCOMPARE(state.mapColorOverride(1).penColors[State::PEN_MULTICOLOR2], uint8_t { 0x0AU });
+        QVERIFY(state.mapColorOverride(7).enabled);
+        QCOMPARE(state.mapColorOverride(7).penColors[State::PEN_MULTICOLOR1], uint8_t { 0x0CU });
+        QCOMPARE(state.mapColorOverride(7).penColors[State::PEN_MULTICOLOR2], uint8_t { 0x0FU });
+        QVERIFY(state.mapColorOverride(9).enabled);
+        QCOMPARE(state.mapColorOverride(9).penColors[State::PEN_MULTICOLOR1], uint8_t { 0x08U });
+        QCOMPARE(state.mapColorOverride(9).penColors[State::PEN_MULTICOLOR2], uint8_t { 0x09U });
         QVERIFY(!state.roomGrid().enabled);
+        QVERIFY(state.getCharsetBufferForBank(0) != state.getCharsetBufferForBank(1));
+        QVERIFY(state.getCharsetBufferForBank(0) != state.getCharsetBufferForBank(7));
+        QVERIFY(state.getCharsetBufferForBank(0) != state.getCharsetBufferForBank(9));
     }
 
     // 13. The Great Giana Sisters (All 39 Stages, Text Multicolor, Per-Char Def $AB00 Colors,
