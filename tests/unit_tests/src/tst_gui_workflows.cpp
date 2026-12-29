@@ -6017,6 +6017,78 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
         QVERIFY(state.mapColorOverride(3).enabled);
         QVERIFY(!state.roomGrid().enabled);
     }
+
+    // 28. Ghosts'n Goblins Arcade (Nostalgia EasyFlash C64 Port: All 11 Playable
+    //     Stage Sections across Stages 1-7 + Overworld Stage Map, 12 Native
+    //     256-Char Charset Banks via BNKS + MBNK, Pure VIC-II Text Multicolor,
+    //     FOREGROUND_COLOR_PER_CHAR for Row-Striped & Per-Cell Color RAM,
+    //     Per-Stage MCOL Palettes, Variable Map Sizes, No Room Grid)
+    {
+        const QString project_path = examples_dir
+            + QStringLiteral("/game_ghosts_n_goblins_arcade_multi_charset_multimap.vchar64proj");
+        QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
+        State state;
+        const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, project_path);
+        QVERIFY2(load_result.isOk(), qPrintable(load_result.errorMessage()));
+        QCOMPARE(state.characterMode(), State::CHARACTER_MODE_MULTICOLOR);
+        QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_CHAR);
+        QCOMPARE(state.activeCharCount(), 256);
+        QCOMPARE(state.tileProperties().layoutMode, State::TILE_LAYOUT_FORMULA);
+        QCOMPARE(state.tileProperties().size, QSize(1, 1));
+        QCOMPARE(state.bankCount(), 12);
+        QCOMPARE(state.getMapCount(), 12);
+        for (int i = 0; i < 12; ++i) {
+            QCOMPARE(state.mapBankIndex(i), i);
+            QCOMPARE(state.bankName(i), state.getMapName(i));
+        }
+        QCOMPARE(state.getMapName(0), QStringLiteral("Stage 1-1: Graveyard"));
+        QCOMPARE(state.getMapSize(0), QSize(226, 18));
+        QCOMPARE(state.getMapName(1), QStringLiteral("Stage 1-2: Forest"));
+        QCOMPARE(state.getMapSize(1), QSize(226, 18));
+        QCOMPARE(state.getMapName(2), QStringLiteral("Stage 2-1: Ice Palace"));
+        QCOMPARE(state.getMapSize(2), QSize(220, 45));
+        QCOMPARE(state.getMapName(4), QStringLiteral("Stage 3-1: Caves"));
+        QCOMPARE(state.getMapSize(4), QSize(161, 62));
+        QCOMPARE(state.getMapName(7), QStringLiteral("Stage 4-2: Fire Bridge"));
+        QCOMPARE(state.getMapSize(7), QSize(180, 18));
+        QCOMPARE(state.getMapName(8), QStringLiteral("Stage 5: Castle Hall 1"));
+        QCOMPARE(state.getMapSize(8), QSize(108, 146));
+        QCOMPARE(state.getMapName(9), QStringLiteral("Stage 6: Castle Hall 2"));
+        QCOMPARE(state.getMapSize(9), QSize(72, 146));
+        QCOMPARE(state.getMapName(10), QStringLiteral("Stage 7: Satan's Throne Room"));
+        QCOMPARE(state.getMapSize(10), QSize(39, 18));
+        QCOMPARE(state.getMapName(11), QStringLiteral("Overworld Stage Map"));
+        QCOMPARE(state.getMapSize(11), QSize(40, 18));
+        // Base Stage 1 palette ($00/$0F/$09); verify Stage 1-2 shares base, and distinct MCOL palettes elsewhere.
+        QVERIFY(!state.mapColorOverride(0).enabled);
+        QVERIFY(!state.mapColorOverride(1).enabled);
+        QCOMPARE(state.basePenColor(State::PEN_BACKGROUND), uint8_t { 0x00U });
+        QCOMPARE(state.basePenColor(State::PEN_MULTICOLOR1), uint8_t { 0x0FU });
+        QCOMPARE(state.basePenColor(State::PEN_MULTICOLOR2), uint8_t { 0x09U });
+        QVERIFY(state.mapColorOverride(2).enabled);
+        QCOMPARE(state.mapColorOverride(2).penColors[State::PEN_BACKGROUND], uint8_t { 0x0FU });
+        QCOMPARE(state.mapColorOverride(2).penColors[State::PEN_MULTICOLOR1], uint8_t { 0x0EU });
+        QCOMPARE(state.mapColorOverride(2).penColors[State::PEN_MULTICOLOR2], uint8_t { 0x06U });
+        QVERIFY(state.mapColorOverride(7).enabled);
+        QCOMPARE(state.mapColorOverride(7).penColors[State::PEN_BACKGROUND], uint8_t { 0x00U });
+        QCOMPARE(state.mapColorOverride(7).penColors[State::PEN_MULTICOLOR1], uint8_t { 0x0BU });
+        QCOMPARE(state.mapColorOverride(7).penColors[State::PEN_MULTICOLOR2], uint8_t { 0x0CU });
+        QVERIFY(state.mapColorOverride(10).enabled);
+        QCOMPARE(state.mapColorOverride(10).penColors[State::PEN_BACKGROUND], uint8_t { 0x0BU });
+        QCOMPARE(state.mapColorOverride(10).penColors[State::PEN_MULTICOLOR1], uint8_t { 0x0FU });
+        QCOMPARE(state.mapColorOverride(10).penColors[State::PEN_MULTICOLOR2], uint8_t { 0x0CU });
+        QVERIFY(state.mapColorOverride(11).enabled);
+        QCOMPARE(state.mapColorOverride(11).penColors[State::PEN_BACKGROUND], uint8_t { 0x00U });
+        QCOMPARE(state.mapColorOverride(11).penColors[State::PEN_MULTICOLOR1], uint8_t { 0x08U });
+        QCOMPARE(state.mapColorOverride(11).penColors[State::PEN_MULTICOLOR2], uint8_t { 0x0FU });
+        // Verify row-striped Color RAM on Stage 1-1 ($0E row 0, $0D row 1) and per-cell Color RAM on Stage 7.
+        QCOMPARE(state.getColorFromMap(0, QPoint(0, 0)), 0x0E);
+        QCOMPARE(state.getColorFromMap(0, QPoint(0, 1)), 0x0D);
+        QVERIFY(state.getCharsetBufferForBank(0) != state.getCharsetBufferForBank(1));
+        QVERIFY(state.getCharsetBufferForBank(0) != state.getCharsetBufferForBank(10));
+        QVERIFY(state.getCharsetBufferForBank(0) != state.getCharsetBufferForBank(11));
+        QVERIFY(!state.roomGrid().enabled);
+    }
 }
 
 void TestGuiWorkflows::testExternalCommandsMacroQuotingAndSafety()
