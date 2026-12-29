@@ -485,7 +485,7 @@ public:
         , _bankIndex(state.activeBankIndex())
     {
         _maxTiles = std::max(1, state.maxTilesForBank(_bankIndex));
-        const State::TileProperties props = state.getTileProperties();
+        const State::TileProperties props = state.tilePropertiesForBank(_bankIndex);
         _tileWidth = std::max(1, props.size.width());
         _tileHeight = std::max(1, props.size.height());
     }
@@ -498,11 +498,21 @@ public:
         const int next_max_tiles = (!_state.isNull())
             ? std::max(1, _state->maxTilesForBank(clamped_bank))
             : _maxTiles;
-        if (clamped_bank == _bankIndex && next_max_tiles == _maxTiles) {
+        const State::TileProperties next_props = (!_state.isNull())
+            ? _state->tilePropertiesForBank(clamped_bank)
+            : State::TileProperties { QSize(_tileWidth, _tileHeight), 1 };
+        const int next_tile_width = std::max(1, next_props.size.width());
+        const int next_tile_height = std::max(1, next_props.size.height());
+        if (clamped_bank == _bankIndex
+            && next_max_tiles == _maxTiles
+            && next_tile_width == _tileWidth
+            && next_tile_height == _tileHeight) {
             return;
         }
         _bankIndex = clamped_bank;
         _maxTiles = next_max_tiles;
+        _tileWidth = next_tile_width;
+        _tileHeight = next_tile_height;
         _cache.clear();
     }
 

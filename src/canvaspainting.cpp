@@ -159,8 +159,12 @@ namespace {
             && params.state->roomGrid().enabled
             && params.state->hasRoomColorOverrides();
         const bool has_multi_banks = !params.isTilesetGrid && (params.state->bankCount() > 1);
-        const int active_bank = params.state->activeBankIndex();
-        const bool is_bitmap_mode = params.state->isBitmapMode();
+        const int atlas_bank = params.isTilesetGrid
+            ? params.state->activeBankIndex()
+            : params.state->mapBankIndex();
+        const bool is_bitmap_mode = params.isTilesetGrid
+            ? params.state->isBitmapMode()
+            : params.state->isBitmapModeForMap();
         const bool use_micro = allow_micro_thumbnail && params.useMicroThumbnail;
         const int room_scratch_width = use_micro ? params.tileWidth : tile_pixel_width;
         const int room_scratch_height = use_micro ? params.tileHeight : tile_pixel_height;
@@ -182,7 +186,7 @@ namespace {
                 const QPoint cell(col, row);
                 const int cell_bank = has_multi_banks
                     ? params.state->effectiveBankForCell(cell)
-                    : active_bank;
+                    : atlas_bank;
                 const int tile_index = ResolveGridCellTile(params, cell, cell_bank);
                 if (tile_index < 0) {
                     continue;
@@ -196,7 +200,7 @@ namespace {
                 const int room_index = has_room_overrides
                     ? params.state->roomIndexForCell(cell)
                     : -1;
-                const bool needs_scratch = (cell_bank != active_bank)
+                const bool needs_scratch = (cell_bank != atlas_bank)
                     || (has_room_overrides && params.state->roomColorOverride(-1, room_index) != nullptr);
                 if (needs_scratch && room_scratch != nullptr) {
                     const int forced_foreground = params.usePerCharColors
@@ -223,7 +227,9 @@ namespace {
                     if (color_atlases[color_index] == nullptr) {
                         color_atlases[color_index] = &params.atlasCache->atlasImageForColor(
                             *params.state,
-                            static_cast<int>(color_index));
+                            static_cast<int>(color_index),
+                            -1,
+                            atlas_bank);
                     }
                     atlas = color_atlases[color_index];
                 }
@@ -289,10 +295,14 @@ void RenderTileGridToBuffer(
     }
 
     const bool has_multi_banks = !params.isTilesetGrid && (params.state->bankCount() > 1);
-    const int active_bank = params.state->activeBankIndex();
+    const int base_bank = params.isTilesetGrid
+        ? params.state->activeBankIndex()
+        : params.state->mapBankIndex();
 
     if (params.useDirectViewport || params.atlasCache == nullptr) {
-        const bool is_bitmap_mode = params.state->isBitmapMode();
+        const bool is_bitmap_mode = params.isTilesetGrid
+            ? params.state->isBitmapMode()
+            : params.state->isBitmapModeForMap();
         const bool has_room_overrides = !params.isTilesetGrid
             && params.state->roomGrid().enabled
             && params.state->hasRoomColorOverrides();
@@ -301,7 +311,7 @@ void RenderTileGridToBuffer(
                 const QPoint cell(col, row);
                 const int cell_bank = has_multi_banks
                     ? params.state->effectiveBankForCell(cell)
-                    : active_bank;
+                    : base_bank;
                 const int tile_index = ResolveGridCellTile(params, cell, cell_bank);
                 if (tile_index < 0) {
                     continue;
@@ -396,7 +406,9 @@ void PaintTileGridNonCrt(
                 const QPoint cell(col, row);
                 const int cell_bank = (!params.isTilesetGrid && params.state->bankCount() > 1)
                     ? params.state->effectiveBankForCell(cell)
-                    : params.state->activeBankIndex();
+                    : (params.isTilesetGrid
+                              ? params.state->activeBankIndex()
+                              : params.state->mapBankIndex());
                 const int tile_index = ResolveGridCellTile(params, cell, cell_bank);
                 if (tile_index < 0) {
                     scanline[sample_x] = params.backgroundRgb;
@@ -420,7 +432,9 @@ void PaintTileGridNonCrt(
         && params.state->roomGrid().enabled
         && params.state->hasRoomColorOverrides();
     const bool has_multi_banks = !params.isTilesetGrid && (params.state->bankCount() > 1);
-    const int active_bank = params.state->activeBankIndex();
+    const int base_bank = params.isTilesetGrid
+        ? params.state->activeBankIndex()
+        : params.state->mapBankIndex();
 
     if (params.useDirectViewport || params.atlasCache == nullptr) {
         QImage* const scratch_buffer = params.useMicroThumbnail ? buffers.tileMicro : buffers.tile;
@@ -431,7 +445,9 @@ void PaintTileGridNonCrt(
             return;
         }
 
-        const bool is_bitmap_mode = params.state->isBitmapMode();
+        const bool is_bitmap_mode = params.isTilesetGrid
+            ? params.state->isBitmapMode()
+            : params.state->isBitmapModeForMap();
         ScratchTileBlitter blitter {
             scratch_buffer,
             scratch_width,
@@ -445,7 +461,7 @@ void PaintTileGridNonCrt(
                 const QPoint cell(col, row);
                 const int cell_bank = has_multi_banks
                     ? params.state->effectiveBankForCell(cell)
-                    : active_bank;
+                    : base_bank;
                 const int tile_index = ResolveGridCellTile(params, cell, cell_bank);
                 if (tile_index < 0) {
                     continue;

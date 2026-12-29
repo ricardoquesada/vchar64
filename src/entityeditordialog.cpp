@@ -117,7 +117,7 @@ constexpr int kMaxMapPreviewHeightPx = 320;
         return QImage();
     }
 
-    const bool use_per_char_colors = (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR);
+    const bool use_per_char_colors = (state.foregroundColorModeForMap() == State::FOREGROUND_COLOR_PER_CHAR);
     const QRgb background_rgb = Palette::getColor(state.getGlobalColorForPen(State::PEN_BACKGROUND)).rgb();
 
     for (int preview_y = 0; preview_y < preview_height; ++preview_y) {

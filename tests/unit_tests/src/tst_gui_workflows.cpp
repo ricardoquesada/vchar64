@@ -93,6 +93,8 @@ limitations under the License.
 #include <QSlider>
 #include <QSpinBox>
 #include <QStackedWidget>
+#include <QStandardItem>
+#include <QStandardItemModel>
 #include <QStandardPaths>
 #include <QStatusBar>
 #include <QString>
@@ -2154,6 +2156,8 @@ private slots:
     void testPonytailAuditWave5UiAndScaleRegressions();
     void testAuditWave6NavigatorsDialogsAppAndCachePerformance();
     void testPonytailAuditSecurityDialogsCanvasesAndViceRegressions();
+    void testPerBankMapWidgetInspectDecouplingAndScrollbarRefresh();
+    void testPerBankDialogsExportMapPropertiesTilePropertiesBanksAndAnims();
     void testCaptureDocumentationScreenshots();
 
 private:
@@ -11347,24 +11351,21 @@ void TestGuiWorkflows::testWave1DenseRoomGridUiCapAndModalLifetimeGuards()
         QVERIFY(saw_int_input);
         QCOMPARE(state->activeRoomIndex(), 4321);
 
-        // 2. Closing the active multi-bank document tab while `requestCharacterModeChange()`
-        //    is blocked in `QMessageBox::question()` must not cause UAF or crash.
+        // 2. Per-bank mode switching on a multi-bank document executes directly
+        //    without showing the obsolete flatten-to-Bank-0 modal prompt, preserves
+        //    all banks, and tears down cleanly when closing the tab.
         state->clearUndoStack();
         const QPointer<State> guarded_doc(state);
         QAction* const bitmap_hires_action = main_window->findChild<QAction*>(QStringLiteral("actionMode_BitmapHiRes"));
         QVERIFY(bitmap_hires_action != nullptr);
-        bool saw_question_box = false;
-        {
-            ScopedModalDriver<QMessageBox> mode_driver([&](QMessageBox* msg_box) {
-                saw_question_box = true;
-                main_window->closeDocument(doc_tab_bar->currentIndex());
-                msg_box->done(QMessageBox::Cancel);
-            });
-            bitmap_hires_action->trigger();
-            QApplication::processEvents();
-            QVERIFY(mode_driver.handled() && !mode_driver.timedOut());
-        }
-        QVERIFY(saw_question_box);
+        bitmap_hires_action->trigger();
+        QApplication::processEvents();
+        QVERIFY(!guarded_doc.isNull());
+        QCOMPARE(state->bankCount(), 2);
+        QCOMPARE(state->characterMode(), State::CHARACTER_MODE_BITMAP_HIRES);
+        state->clearUndoStack();
+        main_window->closeDocument(doc_tab_bar->currentIndex());
+        QApplication::processEvents();
         QVERIFY(guarded_doc.isNull());
     }
 
@@ -12996,6 +12997,672 @@ void TestGuiWorkflows::testPonytailAuditSecurityDialogsCanvasesAndViceRegression
         std::unique_ptr<State> imported = dialog.takeImportedState();
         QVERIFY(imported != nullptr);
         QVERIFY(imported->getMapSize().width() >= 1);
+    }
+}
+
+void TestGuiWorkflows::testPerBankMapWidgetInspectDecouplingAndScrollbarRefresh()
+{
+    MainWindow* const main_window = MainWindow::getInstance();
+    main_window->resize(1280, 800);
+    main_window->show();
+    QApplication::processEvents();
+
+    // 3-Bank Heterogeneous Fixture:
+    //   Bank 0 (Map 0, 40x25): Bitmap MC, PER_CHAR, 1x1 Formulaic, 600 chars
+    //   Bank 1 (Map 1, 16x10): Text MC, PER_CHAR_DEF, 2x2 Arbitrary, 120 metatiles
+    //   Bank 2 (Map 2, 40x25): Text Hi-Res, GLOBAL, 1x1 Formulaic, 256 chars
+    auto document = std::make_unique<State>(QString(), QSize(40, 25));
+    State* const state = document.get();
+    QVERIFY(state->assignImportedBuffers(
+        State::makeDefaultCharsetBuffer(600),
+        State::makeDefaultTileColorsBuffer(600),
+        QSize(40, 25),
+        { State::MapBuffer(40U * 25U, uint16_t { 0U }) },
+        { State::ColorMapBuffer(40U * 25U, uint8_t { 14U }) },
+        State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 600 },
+        { },
+        State::CHARACTER_MODE_BITMAP_MULTICOLOR,
+        State::makeDefaultTileScreenColorsBuffer(600),
+        { State::ScreenColorMapBuffer(40U * 25U, State::packScreenColor(5U, 7U)) }));
+    state->setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR);
+    state->renameCharsetBank(0, QStringLiteral("TitleScreen"));
+
+    state->mapAdd();
+    state->setActiveMapSize(QSize(16, 10));
+    const int bank1 = state->addCharsetBank(
+        QStringLiteral("Gameplay"),
+        -1,
+        nullptr,
+        1,
+        -1,
+        State::CHARACTER_MODE_MULTICOLOR,
+        State::FOREGROUND_COLOR_PER_CHAR_DEF,
+        State::TileProperties { QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 120 });
+    QCOMPARE(bank1, 1);
+
+    state->mapAdd();
+    state->setActiveMapSize(QSize(40, 25));
+    const int bank2 = state->addCharsetBank(
+        QStringLiteral("HUD"),
+        -1,
+        nullptr,
+        2,
+        -1,
+        State::CHARACTER_MODE_HIRES,
+        State::FOREGROUND_COLOR_GLOBAL,
+        State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 });
+    QCOMPARE(bank2, 2);
+
+    state->setMapIndex(1);
+    state->clearUndoStack();
+
+    main_window->adoptDocument(std::move(document));
+    QApplication::processEvents();
+
+    MapWidget* const map_widget = main_window->findChild<MapWidget*>();
+    QVERIFY(map_widget != nullptr);
+    QCOMPARE(state->getMapIndex(), 1);
+    QCOMPARE(state->mapBankIndex(1), 1);
+    map_widget->zoomToFit();
+    QApplication::processEvents();
+    // Map 1 (16x10 @ 2x2 = 256x160 px): centered camera viewCenter == (128, 80).
+    QCOMPARE(map_widget->cameraState().viewCenter, QPointF(128.0, 80.0));
+
+    // Enter Inspect mode: inspect Bank 0 (1x1 Bitmap MC) while viewing Map 1 (2x2 Text MC)!
+    state->setActiveBankIndex(0);
+    QApplication::processEvents();
+    QCOMPARE(state->activeBankIndex(), 0);
+    QCOMPARE(state->mapBankIndex(1), 1);
+
+    // MapWidget must retain Map 1's 2x2 geometry (256x160, center 128,80), NOT shrink to Bank 0's 1x1 (128x80, center 64,40)!
+    map_widget->zoomToFit();
+    QApplication::processEvents();
+    QCOMPARE(map_widget->cameraState().viewCenter, QPointF(128.0, 80.0));
+    map_widget->repaint();
+    QApplication::processEvents();
+
+    // setActiveStamp must clamp against Map 1's bank (120 tiles), NOT Bank 0's 600 tiles!
+    map_widget->setActiveStamp(vchar64::TileStamp::fromSingleTile(500U));
+    QCOMPARE(map_widget->activeStamp().tiles[0], uint16_t { 119U });
+
+    // Painting on Map 1 while inspecting incompatible Bank 0 must sync activeBankIndex to Bank 1.
+    map_widget->setMode(MapWidget::PAINT_MODE);
+    QApplication::processEvents();
+    const QPointF widget_pos(
+        static_cast<qreal>(map_widget->width()) * 0.5,
+        static_cast<qreal>(map_widget->height()) * 0.5);
+    QMouseEvent press(
+        QEvent::MouseButtonPress,
+        widget_pos,
+        map_widget->mapToGlobal(widget_pos),
+        Qt::LeftButton,
+        Qt::LeftButton,
+        Qt::NoModifier);
+    QCoreApplication::sendEvent(map_widget, &press);
+    QMouseEvent release(
+        QEvent::MouseButtonRelease,
+        widget_pos,
+        map_widget->mapToGlobal(widget_pos),
+        Qt::LeftButton,
+        Qt::NoButton,
+        Qt::NoModifier);
+    QCoreApplication::sendEvent(map_widget, &release);
+    QApplication::processEvents();
+    QCOMPARE(state->activeBankIndex(), 1);
+    QCOMPARE(state->screenColorMapAt(1), nullptr);
+
+    // Switching to Map 0 (40x25 @ 1x1 Bitmap MC = 320x200 px) updates MapWidget tile size immediately!
+    state->setMapIndex(0);
+    map_widget->zoomToFit();
+    QApplication::processEvents();
+    QCOMPARE(map_widget->cameraState().viewCenter, QPointF(160.0, 100.0));
+    map_widget->repaint();
+    QApplication::processEvents();
+
+    // Regression 1 (M3 Review): Left-click in SELECT_MODE while inspecting incompatible Bank 1
+    // must NOT push Map 0's tile 500 into Bank 1, while right-click eyedropper MUST sync to
+    // Bank 0 and preserve _activeStamp == 500 without clamping to Bank 1's 119!
+    state->mapFillRect(QRect(19, 11, 3, 3), 500);
+    QCOMPARE(state->getTileIndexFromMap(0, QPoint(20, 12)), 500);
+
+    state->setActiveBankIndex(1); // Inspect Text MC Bank 1 (120 tiles, PER_CHAR_DEF)
+    state->setTileIndex(7);
+    state->setColorForPenForChar(State::PEN_FOREGROUND, 3, 0);
+    const int bank1_char0_color_before = state->getColorForCharInBank(1, 0);
+    map_widget->setMode(MapWidget::SELECT_MODE);
+    map_widget->setFocus();
+    QApplication::processEvents();
+
+    const QPointF map0_center(
+        static_cast<qreal>(map_widget->width()) * 0.5,
+        static_cast<qreal>(map_widget->height()) * 0.5);
+    {
+        QMouseEvent left_press(
+            QEvent::MouseButtonPress,
+            map0_center,
+            map_widget->mapToGlobal(map0_center),
+            Qt::LeftButton,
+            Qt::LeftButton,
+            Qt::NoModifier);
+        QCoreApplication::sendEvent(map_widget, &left_press);
+        QMouseEvent left_release(
+            QEvent::MouseButtonRelease,
+            map0_center,
+            map_widget->mapToGlobal(map0_center),
+            Qt::LeftButton,
+            Qt::NoButton,
+            Qt::NoModifier);
+        QCoreApplication::sendEvent(map_widget, &left_release);
+        QApplication::processEvents();
+    }
+    // Left-click in SELECT_MODE keeps Bank 1 inspected and preserves Bank 1's selected tile (7).
+    QCOMPARE(state->activeBankIndex(), 1);
+    QCOMPARE(state->getTileIndex(), 7);
+    const QPoint selected_cell = map_widget->getCursorCoord();
+    QCOMPARE(state->getTileIndexFromMap(0, selected_cell), 500);
+
+    // Regression 2 (M3 Review): applyPaletteColor in Map SELECT_MODE while inspecting incompatible
+    // Bank 1 (Text PER_CHAR_DEF) must recolor Map 0's Bitmap PER_CHAR cell (both Color RAM and
+    // Screen RAM nibbles) without mutating Bank 1's char colors!
+    main_window->applyPaletteColor(State::PEN_FOREGROUND, 12);
+    main_window->applyPaletteColor(State::PEN_MULTICOLOR1, 9);
+    QCOMPARE(state->getColorFromMap(0, selected_cell), 12);
+    QCOMPARE((state->getScreenColorFromMap(0, selected_cell) >> 4) & 0x0F, 9);
+    QCOMPARE(state->getColorForCharInBank(1, 0), bank1_char0_color_before);
+
+    // Conversely, viewing a Text PER_CHAR map while inspecting Bitmap PER_CHAR Bank 0 must NOT
+    // call screenColorMapPaint on the Text map when applying PEN_MULTICOLOR1 ($D022).
+    state->setMapIndex(2);
+    state->setActiveBankIndex(2);
+    state->setForegroundColorMode(State::FOREGROUND_COLOR_PER_CHAR);
+    state->setActiveBankIndex(0); // Inspect Bitmap MC PER_CHAR Bank 0 while viewing Text Hi-Res PER_CHAR Map 2!
+    map_widget->setMode(MapWidget::SELECT_MODE);
+    map_widget->setFocus();
+    QApplication::processEvents();
+    main_window->applyPaletteColor(State::PEN_MULTICOLOR1, 4);
+    QCOMPARE(state->screenColorMapAt(2), nullptr);
+    QCOMPARE(state->getGlobalColorForPen(State::PEN_MULTICOLOR1), 4);
+
+    // Right-click eyedropper on Map 0's tile 500 while inspecting Bank 1 (120 tiles) must sync
+    // activeBankIndex to Bank 0 and preserve _activeStamp == 500 without clamping to 119!
+    state->setMapIndex(0);
+    state->setActiveBankIndex(1);
+    map_widget->setMode(MapWidget::PAINT_MODE);
+    map_widget->zoomToFit();
+    QApplication::processEvents();
+    {
+        QMouseEvent right_press(
+            QEvent::MouseButtonPress,
+            map0_center,
+            map_widget->mapToGlobal(map0_center),
+            Qt::RightButton,
+            Qt::RightButton,
+            Qt::NoModifier);
+        QCoreApplication::sendEvent(map_widget, &right_press);
+        QMouseEvent right_release(
+            QEvent::MouseButtonRelease,
+            map0_center,
+            map_widget->mapToGlobal(map0_center),
+            Qt::RightButton,
+            Qt::NoButton,
+            Qt::NoModifier);
+        QCoreApplication::sendEvent(map_widget, &right_release);
+        QApplication::processEvents();
+    }
+    QCOMPARE(state->activeBankIndex(), 0);
+    QCOMPARE(map_widget->activeStamp().tiles[0], uint16_t { 500U });
+    QCOMPARE(state->getTileIndex(), 500);
+
+    // Regression 3 (Round 1 Finding #3): Right-click eyedropper + single-tile paint of tile 180
+    // on a map while inspecting a room-compatible smaller bank (50 tiles) MUST switch to the
+    // map's bank and paint tile 180 unclamped (NOT clamp to 49).
+    const int bank3_large = state->addCharsetBank(
+        QStringLiteral("CompatLarge"),
+        -1,
+        nullptr,
+        1,
+        -1,
+        State::CHARACTER_MODE_MULTICOLOR,
+        State::FOREGROUND_COLOR_PER_CHAR_DEF,
+        State::TileProperties { QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 200 });
+    const int bank4_small = state->addCharsetBank(
+        QStringLiteral("CompatSmall"),
+        -1,
+        nullptr,
+        -1,
+        -1,
+        State::CHARACTER_MODE_MULTICOLOR,
+        State::FOREGROUND_COLOR_PER_CHAR_DEF,
+        State::TileProperties { QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 50 });
+    QVERIFY(state->isRoomBankCompatible(1, bank4_small));
+
+    state->setMapIndex(1);
+    state->setActiveBankIndex(bank3_large);
+    state->mapFillRect(QRect(0, 0, 16, 10), 0);
+    state->mapFillRect(QRect(7, 4, 2, 2), 180);
+    map_widget->setMode(MapWidget::PAINT_MODE);
+    map_widget->zoomToFit();
+    QApplication::processEvents();
+
+    // Inspect the room-compatible 50-tile bank while viewing Map 1 (200-tile bank3_large).
+    state->setActiveBankIndex(bank4_small);
+    QCOMPARE(state->activeBankIndex(), bank4_small);
+    QCOMPARE(state->maxTiles(), 50);
+
+    const QPointF map1_center(
+        static_cast<qreal>(map_widget->width()) * 0.5,
+        static_cast<qreal>(map_widget->height()) * 0.5);
+    {
+        QMouseEvent right_press(
+            QEvent::MouseButtonPress,
+            map1_center,
+            map_widget->mapToGlobal(map1_center),
+            Qt::RightButton,
+            Qt::RightButton,
+            Qt::NoModifier);
+        QCoreApplication::sendEvent(map_widget, &right_press);
+        QMouseEvent right_release(
+            QEvent::MouseButtonRelease,
+            map1_center,
+            map_widget->mapToGlobal(map1_center),
+            Qt::RightButton,
+            Qt::NoButton,
+            Qt::NoModifier);
+        QCoreApplication::sendEvent(map_widget, &right_release);
+        QApplication::processEvents();
+    }
+    QCOMPARE(state->activeBankIndex(), bank3_large);
+    QCOMPARE(map_widget->activeStamp().tiles[0], uint16_t { 180U });
+    QCOMPARE(state->getTileIndex(), 180);
+
+    // Paint the eyedropped tile 180 onto an empty cell near the top-left of Map 1.
+    const QPointF paint_pos(
+        static_cast<qreal>(map_widget->width()) * 0.35,
+        static_cast<qreal>(map_widget->height()) * 0.35);
+    {
+        QMouseEvent left_press(
+            QEvent::MouseButtonPress,
+            paint_pos,
+            map_widget->mapToGlobal(paint_pos),
+            Qt::LeftButton,
+            Qt::LeftButton,
+            Qt::NoModifier);
+        QCoreApplication::sendEvent(map_widget, &left_press);
+        QMouseEvent left_release(
+            QEvent::MouseButtonRelease,
+            paint_pos,
+            map_widget->mapToGlobal(paint_pos),
+            Qt::LeftButton,
+            Qt::NoButton,
+            Qt::NoModifier);
+        QCoreApplication::sendEvent(map_widget, &left_release);
+        QApplication::processEvents();
+    }
+    const QPoint painted_cell = map_widget->getCursorCoord();
+    QVERIFY(painted_cell != QPoint(7, 4) && painted_cell != QPoint(8, 5));
+    QCOMPARE(state->getTileIndexFromMap(1, painted_cell), 180);
+}
+
+void TestGuiWorkflows::testPerBankDialogsExportMapPropertiesTilePropertiesBanksAndAnims()
+{
+    MainWindow* const main_window = MainWindow::getInstance();
+    main_window->resize(1280, 800);
+    main_window->show();
+    QApplication::processEvents();
+
+    // Build 3-bank project:
+    //   Bank 0 (Map 0): Bitmap MC, PER_CHAR, 1x1 Formulaic, 600 chars
+    //   Bank 1 (Map 1): Text MC, PER_CHAR_DEF, 2x2 Arbitrary, 120 metatiles
+    //   Bank 2 (Map 2): Extended Color (ECM), GLOBAL, 1x1 Formulaic, 256 logical chars
+    auto document = std::make_unique<State>(QString(), QSize(16, 10));
+    State* const state = document.get();
+    State::MapBuffer map0(16U * 10U, uint16_t { 0U });
+    map0[0] = 500U;
+    QVERIFY(state->assignImportedBuffers(
+        State::makeDefaultCharsetBuffer(600),
+        State::makeDefaultTileColorsBuffer(600),
+        QSize(16, 10),
+        { map0 },
+        { State::ColorMapBuffer(16U * 10U, uint8_t { 14U }) },
+        State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 600 },
+        { },
+        State::CHARACTER_MODE_BITMAP_MULTICOLOR,
+        State::makeDefaultTileScreenColorsBuffer(600),
+        { State::ScreenColorMapBuffer(16U * 10U, State::packScreenColor(5U, 7U)) }));
+    state->setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR);
+    state->renameCharsetBank(0, QStringLiteral("TitleBmp"));
+
+    state->mapAdd();
+    const int bank1 = state->addCharsetBank(
+        QStringLiteral("LevelTextMC"),
+        -1,
+        nullptr,
+        1,
+        -1,
+        State::CHARACTER_MODE_MULTICOLOR,
+        State::FOREGROUND_COLOR_PER_CHAR_DEF,
+        State::TileProperties { QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 120 });
+    QCOMPARE(bank1, 1);
+
+    state->mapAdd();
+    const int bank2 = state->addCharsetBank(
+        QStringLiteral("HudEcm"),
+        -1,
+        nullptr,
+        2,
+        -1,
+        State::CHARACTER_MODE_EXTENDED_COLOR,
+        State::FOREGROUND_COLOR_GLOBAL,
+        State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 });
+    QCOMPARE(bank2, 2);
+
+    // Add compatible Bank 3 matching Bank 1 (Text MC, PER_CHAR_DEF, 2x2).
+    const int bank3_compat = state->addCharsetBank(
+        QStringLiteral("LevelTextMCAlt"),
+        -1,
+        nullptr,
+        -1,
+        -1,
+        State::CHARACTER_MODE_MULTICOLOR,
+        State::FOREGROUND_COLOR_PER_CHAR_DEF,
+        State::TileProperties { QSize(2, 2), 1, State::TILE_LAYOUT_FORMULA, 0 });
+    QCOMPARE(bank3_compat, 3);
+
+    State::RoomGridConfig grid;
+    grid.enabled = true;
+    grid.roomSize = QSize(8, 10); // 2 rooms
+    state->setRoomGridDirect(grid);
+    state->setRoomBankOverride(1, 1, bank3_compat);
+
+    // Set Map 1 active (Text MC Bank 1).
+    state->setMapIndex(1);
+    state->setActiveBankIndex(bank1);
+    state->clearUndoStack();
+    main_window->adoptDocument(std::move(document));
+    QApplication::processEvents();
+
+    // 1. MainWindow dock bank selector & Room Bank menu filter incompatible banks when a room is active.
+    state->setActiveRoomIndex(0);
+    QApplication::processEvents();
+    auto* const charset_bank_combo = main_window->findChild<QComboBox*>(QStringLiteral("comboBoxCharsetBank"));
+    QVERIFY(charset_bank_combo != nullptr);
+    QCOMPARE(charset_bank_combo->count(), 4);
+    auto* const combo_model = qobject_cast<QStandardItemModel*>(charset_bank_combo->model());
+    QVERIFY(combo_model != nullptr);
+    QVERIFY(!combo_model->item(0)->isEnabled()); // Bitmap MC incompatible with Text MC Map 1
+    QVERIFY(combo_model->item(1)->isEnabled()); // Bank 1 compatible
+    QVERIFY(!combo_model->item(2)->isEnabled()); // ECM incompatible
+    QVERIFY(combo_model->item(3)->isEnabled()); // Bank 3 compatible
+    QVERIFY2(
+        charset_bank_combo->itemText(0).contains(QStringLiteral("Bitmap MC")),
+        qPrintable(charset_bank_combo->itemText(0)));
+
+    // 2. MainWindow mode switch action executes directly without flattening extra banks.
+    state->setActiveBankIndex(bank2);
+    auto* const bitmap_hires_action = main_window->findChild<QAction*>(QStringLiteral("actionMode_BitmapHiRes"));
+    QVERIFY(bitmap_hires_action != nullptr);
+    bitmap_hires_action->trigger();
+    QApplication::processEvents();
+    QCOMPARE(state->bankCount(), 4);
+    QCOMPARE(state->characterModeForBank(bank2), State::CHARACTER_MODE_BITMAP_HIRES);
+    state->undo();
+    QCOMPARE(state->characterModeForBank(bank2), State::CHARACTER_MODE_EXTENDED_COLOR);
+    state->setActiveBankIndex(bank1);
+
+    // 3. TilePropertiesDialog: active Bank 1 (120 tiles) must ignore Map 0's tile 500 (on Bank 0)!
+    {
+        TilePropertiesDialog tile_dialog(state, main_window);
+        QVERIFY2(
+            tile_dialog.windowTitle().contains(QStringLiteral("LevelTextMC")),
+            qPrintable(tile_dialog.windowTitle()));
+        auto* const warning_label = tile_dialog.findChild<QLabel*>(QStringLiteral("labelClampWarning"));
+        QVERIFY(warning_label != nullptr);
+        QVERIFY2(warning_label->text().isEmpty(), qPrintable(warning_label->text()));
+    }
+
+    // 4. ExportDialog (Landmine #27): while Text Bank 1 is active, Screen Colors & ECM options
+    //    must be visible (anyBankIsBitmapMode / anyBankIsExtendedColorMode), byte totals sum across banks,
+    //    and ASM preview tooltip lists `-map_bank_modes.asm`.
+    {
+        QTemporaryDir temp_dir;
+        QVERIFY(temp_dir.isValid());
+        ExportDialog export_dialog(state, main_window);
+        auto* const screen_colors_check = export_dialog.findChild<QCheckBox*>(QStringLiteral("checkBox_screenColors"));
+        auto* const ecm_widget = export_dialog.findChild<QWidget*>(QStringLiteral("widget_ecmCharsetSize"));
+        auto* const charset_size_label = export_dialog.findChild<QLabel*>(QStringLiteral("label_charsetSize"));
+        auto* const asm_radio = export_dialog.findChild<QRadioButton*>(QStringLiteral("radioButton_asm"));
+        auto* const folder_edit = export_dialog.findChild<QLineEdit*>(QStringLiteral("editFolder"));
+        auto* const summary_label = export_dialog.findChild<QLabel*>(QStringLiteral("labelSummary"));
+        QVERIFY(screen_colors_check != nullptr);
+        QVERIFY(ecm_widget != nullptr);
+        QVERIFY(charset_size_label != nullptr);
+        QVERIFY(asm_radio != nullptr);
+        QVERIFY(folder_edit != nullptr);
+        QVERIFY(summary_label != nullptr);
+        QVERIFY(!screen_colors_check->isHidden());
+        QVERIFY(!ecm_widget->isHidden());
+        // Heterogeneous charset sizes (600*8 + 256*8 + 64*8 + 256*8 = 9,408 B across 4 files).
+        QVERIFY2(
+            charset_size_label->text().contains(QStringLiteral("4 files")),
+            qPrintable(charset_size_label->text()));
+
+        auto* const map_check = export_dialog.findChild<QCheckBox*>(QStringLiteral("checkBox_map"));
+        QVERIFY(map_check != nullptr);
+        folder_edit->setText(temp_dir.path());
+        map_check->setChecked(true);
+        asm_radio->setChecked(true);
+        QApplication::processEvents();
+        QVERIFY2(
+            summary_label->toolTip().contains(QStringLiteral("_bank_modes.s")),
+            qPrintable(summary_label->toolTip()));
+
+        // While viewing Text Map 1 with "Current Map Only" selected, checking ONLY Screen Colors
+        // must keep widget_mapExportScope enabled so the user can switch to "All Maps" to export
+        // Bitmap Map 0's per-map Screen Colors.
+        auto* const scope_widget = export_dialog.findChild<QWidget*>(QStringLiteral("widget_mapExportScope"));
+        auto* const current_map_radio = export_dialog.findChild<QRadioButton*>(QStringLiteral("radioButton_exportCurrentMap"));
+        auto* const all_maps_radio = export_dialog.findChild<QRadioButton*>(QStringLiteral("radioButton_exportAllMaps"));
+        auto* const screen_colors_size_label = export_dialog.findChild<QLabel*>(QStringLiteral("label_screenColorsSize"));
+        QVERIFY(scope_widget != nullptr);
+        QVERIFY(current_map_radio != nullptr);
+        QVERIFY(all_maps_radio != nullptr);
+        QVERIFY(screen_colors_size_label != nullptr);
+
+        for (QCheckBox* const cb : export_dialog.findChildren<QCheckBox*>()) {
+            cb->setChecked(cb == screen_colors_check);
+        }
+        current_map_radio->setChecked(true);
+        QApplication::processEvents();
+        QVERIFY(scope_widget->isEnabled());
+
+        all_maps_radio->setChecked(true);
+        QApplication::processEvents();
+        QCOMPARE(screen_colors_size_label->text(), QStringLiteral("160 B"));
+        QVERIFY2(
+            summary_label->text().contains(QStringLiteral("1 file")),
+            qPrintable(summary_label->text()));
+    }
+
+    // 5. MapPropertiesDialog: bank group visible in Bitmap mode, room bank combo filters incompatible banks,
+    //    changing staged map bank clears incompatible room overrides and updates pen labels dynamically.
+    {
+        MapPropertiesDialog mp_dialog(state, main_window, /*initialRoomIndex=*/1);
+        auto* const map_bank_combo = mp_dialog.findChild<QComboBox*>(QStringLiteral("mapBankCombo"));
+        auto* const room_bank_combo = mp_dialog.findChild<QComboBox*>(QStringLiteral("roomBankCombo"));
+        auto* const map_pen1_label = mp_dialog.findChild<QLabel*>(QStringLiteral("mapPenLabel_1"));
+        auto* const room_pen1_label = mp_dialog.findChild<QLabel*>(QStringLiteral("roomPenLabel_1"));
+        QVERIFY(map_bank_combo != nullptr);
+        QVERIFY(room_bank_combo != nullptr);
+        QVERIFY(map_pen1_label != nullptr);
+        QVERIFY(room_pen1_label != nullptr);
+
+        // Initially on Text MC Map 1: room combo has Inherit + Bank 1 + Bank 3 (NOT Bitmap Bank 0 or ECM Bank 2).
+        QCOMPARE(room_bank_combo->count(), 3);
+        QCOMPARE(room_bank_combo->findData(0), -1);
+        QCOMPARE(room_bank_combo->findData(2), -1);
+        QVERIFY(room_bank_combo->findData(1) >= 0);
+        QVERIFY(room_bank_combo->findData(3) >= 0);
+        QVERIFY2(map_pen1_label->text().contains(QStringLiteral("$D022")), qPrintable(map_pen1_label->text()));
+        QVERIFY2(room_pen1_label->text().contains(QStringLiteral("$D022")), qPrintable(room_pen1_label->text()));
+
+        // Switch staged map bank to Bitmap Bank 0: pen labels flip to Bitmap ("Screen Hi") and
+        // incompatible Room 1 override (Bank 3) is cleared!
+        map_bank_combo->setCurrentIndex(0);
+        QApplication::processEvents();
+        QVERIFY2(map_pen1_label->text().contains(QStringLiteral("Screen Hi")), qPrintable(map_pen1_label->text()));
+        QVERIFY2(room_pen1_label->text().contains(QStringLiteral("Screen Hi")), qPrintable(room_pen1_label->text()));
+        QCOMPARE(room_bank_combo->count(), 2); // Inherit + Bank 0 only
+        QCOMPARE(room_bank_combo->currentData().toInt(), -1);
+    }
+
+    // 6. CharsetBanksDialog: shows per-bank mode/size summary, New Blank honors selected mode,
+    //    and importCharsetFileAsBank while Bitmap bank is active creates a Text 1x1 bank (not Bitmap!).
+    {
+        state->setActiveBankIndex(0); // Bitmap MC active
+        CharsetBanksDialog banks_dialog(state, main_window);
+        auto* const bank_list = banks_dialog.findChild<QListWidget*>(QStringLiteral("bankListWidget"));
+        auto* const mode_combo = banks_dialog.findChild<QComboBox*>(QStringLiteral("comboNewBankMode"));
+        auto* const btn_new_blank = banks_dialog.findChild<QPushButton*>(QStringLiteral("btnNewBlankBank"));
+        QVERIFY(bank_list != nullptr);
+        QVERIFY(mode_combo != nullptr);
+        QVERIFY(btn_new_blank != nullptr);
+        QVERIFY2(
+            bank_list->item(0)->text().contains(QStringLiteral("Bitmap MC")),
+            qPrintable(bank_list->item(0)->text()));
+        QVERIFY2(
+            bank_list->item(1)->text().contains(QStringLiteral("2x2")),
+            qPrintable(bank_list->item(1)->text()));
+
+        const int hires_bmp_idx = mode_combo->findData(static_cast<int>(State::CHARACTER_MODE_BITMAP_HIRES));
+        QVERIFY(hires_bmp_idx >= 0);
+        mode_combo->setCurrentIndex(hires_bmp_idx);
+        btn_new_blank->click();
+        QApplication::processEvents();
+        QCOMPARE(state->bankCount(), 5);
+        QCOMPARE(state->characterModeForBank(4), State::CHARACTER_MODE_BITMAP_HIRES);
+        state->undo();
+        QCOMPARE(state->bankCount(), 4);
+
+        QTemporaryDir temp_dir;
+        QVERIFY(temp_dir.isValid());
+        const QString raw_charset_path = temp_dir.filePath(QStringLiteral("font_import.raw"));
+        QFile raw_file(raw_charset_path);
+        QVERIFY(raw_file.open(QIODevice::WriteOnly));
+        raw_file.write(QByteArray(2048, static_cast<char>(0x55)));
+        raw_file.close();
+
+        state->setActiveBankIndex(0); // Bitmap MC active!
+        const int imported_bank = CharsetBanksDialog::importCharsetFileAsBank(state, raw_charset_path, main_window);
+        QCOMPARE(imported_bank, 4);
+        QCOMPARE(state->characterModeForBank(imported_bank), State::CHARACTER_MODE_HIRES);
+        QCOMPARE(state->tilePropertiesForBank(imported_bank).size, QSize(1, 1));
+        state->undo();
+        QCOMPARE(state->bankCount(), 4);
+
+        // Importing onto a Bitmap Room Grid room must add the Text bank cleanly without
+        // overwriting the Bitmap map bank or setting an incompatible room override.
+        const int imported_room_bank = CharsetBanksDialog::importCharsetFileAsBank(
+            state,
+            raw_charset_path,
+            main_window,
+            /*assignToMap=*/0,
+            /*assignToRoom=*/0);
+        QCOMPARE(imported_room_bank, 4);
+        QCOMPARE(state->characterModeForBank(imported_room_bank), State::CHARACTER_MODE_HIRES);
+        QCOMPARE(state->mapBankIndex(0), 0);
+        QCOMPARE(state->roomBankOverride(0, 0), -1);
+        state->undo();
+        QCOMPARE(state->bankCount(), 4);
+        QCOMPARE(state->mapBankIndex(0), 0);
+        QCOMPARE(state->roomBankOverride(0, 0), -1);
+    }
+
+    // 7. TerrainEditorDialog & AnimationEditorDialog (Landmine #28):
+    //    Open on a Bank 1 (2x2 Text) terrain/animation while Bank 0 (1x1 Bitmap, 600 chars) is active!
+    {
+        vchar64::TerrainSet terrain_set;
+        terrain_set.name = QStringLiteral("WallsBank1");
+        terrain_set.bankIndex = bank1;
+        terrain_set.terrains.push_back(vchar64::TerrainEntry { QStringLiteral("Stone"), QColor(128, 128, 128) });
+        terrain_set.tileMasks[10U] = vchar64::TerrainTileMask { 1U, { 1U, 1U, 1U, 1U } };
+        state->setTerrainSetsDirect({ terrain_set });
+
+        vchar64::AnimationSet anim_set;
+        vchar64::TileAnimation tile_anim;
+        tile_anim.name = QStringLiteral("WaterBank1");
+        tile_anim.bankIndex = bank1;
+        tile_anim.sourceTile = 5U;
+        tile_anim.frames.push_back(vchar64::TileAnimationFrame { 5U, 8U });
+        tile_anim.frames.push_back(vchar64::TileAnimationFrame { 6U, 8U });
+        anim_set.tileAnimations.push_back(tile_anim);
+
+        vchar64::CharCycleAnimation bmp_cycle;
+        bmp_cycle.name = QStringLiteral("BmpChar500");
+        bmp_cycle.bankIndex = 0;
+        bmp_cycle.charIndex = 500U;
+        bmp_cycle.direction = vchar64::CycleDirection::kDown;
+        bmp_cycle.intervalFrames = 4U;
+        anim_set.charCycles.push_back(bmp_cycle);
+        state->setAnimationSetDirect(anim_set);
+
+        state->setActiveBankIndex(0); // 1x1 Bitmap active while Bank 1 is 2x2 Text!
+        TerrainEditorDialog terrain_dialog(*state, main_window);
+        terrain_dialog.show();
+        QApplication::processEvents();
+        QCOMPARE(terrain_dialog.resultTerrainSets().size(), size_t { 1U });
+        QCOMPARE(terrain_dialog.resultTerrainSets()[0].bankIndex, bank1);
+
+        AnimationEditorDialog anim_dialog(state, main_window);
+        anim_dialog.show();
+        QApplication::processEvents();
+        QCOMPARE(anim_dialog.animationSet().tileAnimations.size(), size_t { 1U });
+        QCOMPARE(anim_dialog.animationSet().charCycles.size(), size_t { 1U });
+        QCOMPARE(anim_dialog.animationSet().charCycles[0].charIndex, uint16_t { 500U });
+    }
+
+    // 8. EntityEditorDialog::mapSnapshot() (Round 1 Finding #2):
+    //    BuildBoundedMapPreview() must read foregroundColorModeForMap(), not active-bank
+    //    getForegroundColorMode(), so inspecting a different-mode bank never alters preview colors.
+    {
+        // Fill Bank 0 char 500 with solid color-11 (Color RAM) bits and give Bank 0's tile 500
+        // a contrasting tile color (1) versus Map 0 cell (0,0)'s per-char Color RAM (14).
+        state->setMapIndex(0);
+        state->setActiveBankIndex(0);
+        State::CharsetBuffer bmp_charset = state->charset();
+        std::fill_n(bmp_charset.data() + 500U * 8U, 8U, uint8_t { 0xFFU });
+        state->setCharsetBytes(bmp_charset.data(), bmp_charset.size());
+        state->setColorForPen(State::PEN_FOREGROUND, 1);
+        QCOMPARE(state->getColorFromMap(0, QPoint(0, 0)), 14);
+
+        EntityEditorDialog baseline_dialog(state, main_window);
+        const QImage baseline_snapshot = baseline_dialog.mapSnapshot();
+        QCOMPARE(baseline_snapshot.pixel(0, 0), Palette::getColor(14).rgba());
+
+        // Inspect Bank 1 (Text MC, PER_CHAR_DEF) while viewing Map 0 (Bitmap MC, PER_CHAR).
+        state->setActiveBankIndex(bank1);
+        EntityEditorDialog inspect_dialog(state, main_window);
+        QCOMPARE(inspect_dialog.mapSnapshot(), baseline_snapshot);
+        QCOMPARE(inspect_dialog.mapSnapshot().pixel(0, 0), Palette::getColor(14).rgba());
+
+        // Reverse direction: view Map 1 (Text MC, PER_CHAR_DEF) while inspecting Bank 0 (PER_CHAR).
+        state->setMapIndex(1);
+        state->setActiveBankIndex(bank1);
+        State::CharsetBuffer text_charset = state->charset();
+        std::fill_n(text_charset.data() + 1U * 8U, 8U, uint8_t { 0xFFU });
+        state->setCharsetBytes(text_charset.data(), text_charset.size());
+        state->setTileCharIndex(1, 0, 0, 1, false);
+        state->setTileCharIndex(1, 1, 0, 1, false);
+        state->setTileCharIndex(1, 0, 1, 1, false);
+        state->setTileCharIndex(1, 1, 1, 1, false);
+        state->setColorForPenForChar(State::PEN_FOREGROUND, 10, 1); // MC fg = 10 -> color 2 (red)
+        state->mapPaint(QPoint(0, 0), 1, false);
+        state->colorMapPaint(QPoint(0, 0), 13); // Contrasting Map 1 Color RAM = 13 -> color 5
+
+        EntityEditorDialog map1_baseline_dialog(state, main_window);
+        const QImage map1_baseline_snapshot = map1_baseline_dialog.mapSnapshot();
+        state->setActiveBankIndex(0); // Inspect Bitmap PER_CHAR Bank 0 while viewing Map 1!
+        EntityEditorDialog map1_inspect_dialog(state, main_window);
+        QCOMPARE(map1_inspect_dialog.mapSnapshot(), map1_baseline_snapshot);
     }
 }
 

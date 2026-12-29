@@ -19,6 +19,7 @@ limitations under the License.
 #include <algorithm>
 
 #include <QAbstractItemView>
+#include <QComboBox>
 #include <QDialogButtonBox>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -50,6 +51,40 @@ limitations under the License.
 
 namespace {
 
+// Returns a short display name for `mode` in bank manager rows and selectors.
+[[nodiscard]] QString CharacterModeLabel(State::CharacterMode mode)
+{
+    switch (mode) {
+    case State::CHARACTER_MODE_HIRES:
+        return CharsetBanksDialog::tr("Hi-Res");
+    case State::CHARACTER_MODE_MULTICOLOR:
+        return CharsetBanksDialog::tr("Text MC");
+    case State::CHARACTER_MODE_EXTENDED_COLOR:
+        return CharsetBanksDialog::tr("ECM");
+    case State::CHARACTER_MODE_BITMAP_HIRES:
+        return CharsetBanksDialog::tr("Bitmap Hi-Res");
+    case State::CHARACTER_MODE_BITMAP_MULTICOLOR:
+        return CharsetBanksDialog::tr("Bitmap MC");
+    }
+    return CharsetBanksDialog::tr("Hi-Res");
+}
+
+// Returns a short display name for `fg_mode` in bank manager rows.
+[[nodiscard]] QString ForegroundModeLabel(State::ForegroundColorMode fg_mode)
+{
+    switch (fg_mode) {
+    case State::FOREGROUND_COLOR_GLOBAL:
+        return CharsetBanksDialog::tr("Global");
+    case State::FOREGROUND_COLOR_PER_TILE:
+        return CharsetBanksDialog::tr("Per-Tile");
+    case State::FOREGROUND_COLOR_PER_CHAR:
+        return CharsetBanksDialog::tr("Per-Char");
+    case State::FOREGROUND_COLOR_PER_CHAR_DEF:
+        return CharsetBanksDialog::tr("Per-Glyph");
+    }
+    return CharsetBanksDialog::tr("Global");
+}
+
 // Renders a compact 48x16 thumbnail showing up to three preview tiles from
 // `bank_index` so users can distinguish charset banks visually in the manager.
 [[nodiscard]] QIcon RenderBankPreviewIcon(const State& state, int bank_index)
@@ -59,7 +94,7 @@ namespace {
     QImage strip(kIconWidth, kIconHeight, QImage::Format_ARGB32);
     strip.fill(Palette::getColor(state.getGlobalColorForPen(State::PEN_BACKGROUND)).rgba());
 
-    const State::TileProperties props = state.getTileProperties();
+    const State::TileProperties props = state.tilePropertiesForBank(bank_index);
     const int tile_width = std::clamp(props.size.width(), 1, State::MAX_TILE_WIDTH);
     const int tile_height = std::clamp(props.size.height(), 1, State::MAX_TILE_HEIGHT);
     const int max_tiles = std::max(1, state.maxTilesForBank(bank_index));
@@ -129,6 +164,22 @@ CharsetBanksDialog::CharsetBanksDialog(State* state, QWidget* parent)
     _btnDuplicate = new QPushButton(tr("Duplicate"), this);
     _btnDuplicate->setObjectName(QStringLiteral("btnDuplicateBank"));
     button_col->addWidget(_btnDuplicate);
+
+    _newBankModeCombo = new QComboBox(this);
+    _newBankModeCombo->setObjectName(QStringLiteral("comboNewBankMode"));
+    _newBankModeCombo->setToolTip(tr("Graphics mode used when creating a New Blank bank"));
+    _newBankModeCombo->addItem(tr("Hi-Res"), static_cast<int>(State::CHARACTER_MODE_HIRES));
+    _newBankModeCombo->addItem(tr("Text Multicolor"), static_cast<int>(State::CHARACTER_MODE_MULTICOLOR));
+    _newBankModeCombo->addItem(tr("Extended Color (ECM)"), static_cast<int>(State::CHARACTER_MODE_EXTENDED_COLOR));
+    _newBankModeCombo->addItem(tr("Bitmap Hi-Res"), static_cast<int>(State::CHARACTER_MODE_BITMAP_HIRES));
+    _newBankModeCombo->addItem(tr("Bitmap Multicolor"), static_cast<int>(State::CHARACTER_MODE_BITMAP_MULTICOLOR));
+    if (!_state.isNull()) {
+        const int initial_mode_idx = _newBankModeCombo->findData(static_cast<int>(_state->characterMode()));
+        if (initial_mode_idx >= 0) {
+            _newBankModeCombo->setCurrentIndex(initial_mode_idx);
+        }
+    }
+    button_col->addWidget(_newBankModeCombo);
 
     _btnNewBlank = new QPushButton(tr("New Blank"), this);
     _btnNewBlank->setObjectName(QStringLiteral("btnNewBlankBank"));
@@ -215,6 +266,35 @@ int CharsetBanksDialog::importCharsetAsBank(
         return -1;
     }
 
+    return importCharsetFileAsBank(
+        guarded_state.data(),
+        filename,
+        parent,
+        assign_to_map,
+        assign_to_room);
+}
+
+int CharsetBanksDialog::importCharsetFileAsBank(
+    State* state,
+    const QString& filename,
+    QWidget* parent,
+    int assign_to_map,
+    int assign_to_room)
+{
+    const QPointer<State> guarded_state(state);
+    if (guarded_state.isNull()
+        || !guarded_state->supportsCharsetBanks()
+        || filename.isEmpty()) {
+        return -1;
+    }
+    if (guarded_state->bankCount() >= State::kMaxCharsetBanks) {
+        QMessageBox::warning(
+            parent,
+            tr("Import Charset as Bank"),
+            tr("Maximum of %1 charset banks reached.").arg(State::kMaxCharsetBanks));
+        return -1;
+    }
+
     State scratch_state;
     const QString suffix = QFileInfo(filename).suffix().toLower();
     vchar64::Result<vchar64::ImportReport> import_result = (suffix == QStringLiteral("64c") || suffix == QStringLiteral("prg"))
@@ -237,12 +317,37 @@ int CharsetBanksDialog::importCharsetAsBank(
 
     const QString bank_name = QFileInfo(filename).completeBaseName().left(State::kMaxBankNameLength);
     const State::CharsetBuffer& imported_charset = scratch_state.charset();
+    // Raw 8x8 charset files always import as Text banks. Clear any Bitmap Room
+    // Grid assignment target so the new Text bank is added cleanly instead of
+    // being silently dropped by `isRoomBankCompatible()`.
+    const bool is_bitmap_room_target = (assign_to_map >= 0)
+        && (assign_to_room >= 0)
+        && guarded_state->isBitmapModeForMap(assign_to_map);
+    const int effective_assign_map = is_bitmap_room_target ? -1 : assign_to_map;
+    const int effective_assign_room = is_bitmap_room_target ? -1 : assign_to_room;
+    const bool room_target_is_text = (effective_assign_map >= 0) && (effective_assign_room >= 0);
+    const State::CharacterMode import_mode = room_target_is_text
+        ? guarded_state->characterModeForMap(effective_assign_map)
+        : ((guarded_state->characterMode() == State::CHARACTER_MODE_MULTICOLOR)
+                  ? State::CHARACTER_MODE_MULTICOLOR
+                  : State::CHARACTER_MODE_HIRES);
+    const State::ForegroundColorMode import_fg = room_target_is_text
+        ? guarded_state->foregroundColorModeForMap(effective_assign_map)
+        : (guarded_state->isBitmapMode()
+                  ? State::FOREGROUND_COLOR_GLOBAL
+                  : guarded_state->getForegroundColorMode());
+    const State::TileProperties import_tile_props = room_target_is_text
+        ? guarded_state->tilePropertiesForMap(effective_assign_map)
+        : State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 };
     return guarded_state->addCharsetBank(
         bank_name,
         /*duplicateFromBank=*/-1,
         &imported_charset,
-        assign_to_map,
-        assign_to_room);
+        effective_assign_map,
+        effective_assign_room,
+        import_mode,
+        import_fg,
+        import_tile_props);
 }
 
 void CharsetBanksDialog::rebuildBankList(int select_row)
@@ -265,11 +370,18 @@ void CharsetBanksDialog::rebuildBankList(int select_row)
         const QString title = custom_name.isEmpty()
             ? tr("Bank %1").arg(bank_index)
             : tr("Bank %1: %2").arg(bank_index).arg(custom_name);
+        const State::CharacterMode bank_mode = _state->characterModeForBank(bank_index);
+        const State::ForegroundColorMode bank_fg = _state->foregroundColorModeForBank(bank_index);
+        const QSize tile_size = _state->tilePropertiesForBank(bank_index).size;
+        const int chars = _state->activeCharCountForBank(bank_index);
         const int tiles = _state->maxTilesForBank(bank_index);
         const int refs = _state->bankReferenceCount(bank_index);
         const QString active_tag = (bank_index == active_bank) ? tr(" [Active]") : QString();
-        const QString label = tr("%1%2 — %3 tiles · %4 ref(s)")
-                                  .arg(title, active_tag)
+        const QString label = tr("%1%2 — %3 · %4 · %5x%6 · %7 chars · %8 tiles · %9 ref(s)")
+                                  .arg(title, active_tag, CharacterModeLabel(bank_mode), ForegroundModeLabel(bank_fg))
+                                  .arg(tile_size.width())
+                                  .arg(tile_size.height())
+                                  .arg(chars)
                                   .arg(tiles)
                                   .arg(refs);
         auto* const item = new QListWidgetItem(RenderBankPreviewIcon(*_state, bank_index), label);
@@ -307,6 +419,9 @@ void CharsetBanksDialog::updateButtonStates()
 
     _btnInspect->setEnabled(valid_row && row != _state->activeBankIndex());
     _btnDuplicate->setEnabled(valid_row && can_add);
+    if (_newBankModeCombo != nullptr) {
+        _newBankModeCombo->setEnabled(can_add);
+    }
     _btnNewBlank->setEnabled(can_add);
     _btnImport->setEnabled(can_add);
     _btnRename->setEnabled(valid_row);
@@ -352,7 +467,29 @@ void CharsetBanksDialog::onNewBlank()
     if (_state.isNull() || _state->bankCount() >= State::kMaxCharsetBanks) {
         return;
     }
-    const int created = _state->addCharsetBank();
+    const State::CharacterMode chosen_mode = (_newBankModeCombo != nullptr)
+        ? static_cast<State::CharacterMode>(_newBankModeCombo->currentData().toInt())
+        : _state->characterMode();
+    std::optional<State::ForegroundColorMode> chosen_fg;
+    std::optional<State::TileProperties> chosen_tile_props;
+    if (State::isBitmapMode(chosen_mode)) {
+        chosen_fg = State::FOREGROUND_COLOR_PER_CHAR;
+        chosen_tile_props = State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 };
+    } else if (chosen_mode != _state->characterMode()) {
+        chosen_fg = _state->isBitmapMode()
+            ? State::FOREGROUND_COLOR_GLOBAL
+            : _state->getForegroundColorMode();
+        chosen_tile_props = State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 };
+    }
+    const int created = _state->addCharsetBank(
+        QString(),
+        /*duplicateFromBank=*/-1,
+        nullptr,
+        /*assignToMap=*/-1,
+        /*assignToRoom=*/-1,
+        chosen_mode,
+        chosen_fg,
+        chosen_tile_props);
     if (created >= 0) {
         rebuildBankList(created);
     }

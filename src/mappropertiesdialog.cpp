@@ -63,9 +63,9 @@ void PopulateColorCombo(QComboBox* combo)
 
 // Returns mode-appropriate labels for the 5 VIC-II pen slots so Bitmap and
 // Character/ECM modes both present clear hardware register names.
-[[nodiscard]] std::array<QString, State::PEN_MAX> BuildPenLabels(const State& state)
+[[nodiscard]] std::array<QString, State::PEN_MAX> BuildPenLabels(bool is_bitmap_mode)
 {
-    if (state.isBitmapMode()) {
+    if (is_bitmap_mode) {
         return {
             MapPropertiesDialog::tr("$D021 (BG 0):"),
             MapPropertiesDialog::tr("Screen Hi (MC1 / Ink):"),
@@ -128,6 +128,14 @@ MapPropertiesDialog::MapPropertiesDialog(State* state, QWidget* parent, int init
                     return;
                 }
                 _stagedMapBankIndex = _mapBankCombo->itemData(index).toInt();
+                for (auto it = _stagedRoomBankOverrides.begin(); it != _stagedRoomBankOverrides.end();) {
+                    if (!isVirtualBankCompatibleWithStagedMap(it->second)) {
+                        it = _stagedRoomBankOverrides.erase(it);
+                    } else {
+                        ++it;
+                    }
+                }
+                updatePenLabels();
                 populateBankCombos();
                 syncRoomColorControls();
             });
@@ -138,13 +146,15 @@ MapPropertiesDialog::MapPropertiesDialog(State* state, QWidget* parent, int init
                 const int created_virtual = totalVirtualBankCount();
                 _pendingBankDuplicateSources.push_back(_stagedMapBankIndex);
                 _stagedMapBankIndex = created_virtual;
+                updatePenLabels();
                 populateBankCombos();
                 syncRoomColorControls();
             });
             root_layout->insertWidget(next_insert_index++, bank_group);
         }
 
-        const std::array<QString, State::PEN_MAX> pen_labels = BuildPenLabels(*state);
+        const std::array<QString, State::PEN_MAX> pen_labels = BuildPenLabels(
+            state->isBitmapModeForBank(_stagedMapBankIndex));
 
         // Per-map VIC-II color overrides (BG, MC1, MC2, FG, BG3).
         QGroupBox* const color_group = new QGroupBox(tr("Per-Map VIC-II Color Override"), this);
@@ -156,6 +166,9 @@ MapPropertiesDialog::MapPropertiesDialog(State* state, QWidget* parent, int init
         color_form->addRow(_colorOverrideCheck);
 
         for (size_t i = 0U; i < kOverridePenIds.size(); ++i) {
+            QLabel* const pen_label = new QLabel(pen_labels[i], color_group);
+            pen_label->setObjectName(QStringLiteral("mapPenLabel_%1").arg(kOverridePenIds[i]));
+            _overridePenLabels[i] = pen_label;
             QComboBox* const combo = new QComboBox(color_group);
             combo->setObjectName(QStringLiteral("mapPenCombo_%1").arg(kOverridePenIds[i]));
             PopulateColorCombo(combo);
@@ -165,7 +178,7 @@ MapPropertiesDialog::MapPropertiesDialog(State* state, QWidget* parent, int init
             combo->setCurrentIndex(static_cast<int>(current_color & 0x0FU));
             combo->setEnabled(color_override.enabled);
             _overridePenCombos[i] = combo;
-            color_form->addRow(pen_labels[i], combo);
+            color_form->addRow(pen_label, combo);
             connect(combo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
                 syncRoomColorControls();
             });
@@ -279,11 +292,14 @@ MapPropertiesDialog::MapPropertiesDialog(State* state, QWidget* parent, int init
         _roomColorOverrideCheck->setObjectName(QStringLiteral("roomColorOverrideCheck"));
         room_grid_form->addRow(_roomColorOverrideCheck);
         for (size_t i = 0U; i < kOverridePenIds.size(); ++i) {
+            QLabel* const pen_label = new QLabel(pen_labels[i], room_grid_group);
+            pen_label->setObjectName(QStringLiteral("roomPenLabel_%1").arg(kOverridePenIds[i]));
+            _roomPenLabels[i] = pen_label;
             QComboBox* const combo = new QComboBox(room_grid_group);
             combo->setObjectName(QStringLiteral("roomPenCombo_%1").arg(kOverridePenIds[i]));
             PopulateColorCombo(combo);
             _roomPenCombos[i] = combo;
-            room_grid_form->addRow(pen_labels[i], combo);
+            room_grid_form->addRow(pen_label, combo);
             connect(combo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
                 commitCurrentRoomControlValues();
             });
@@ -420,11 +436,13 @@ void MapPropertiesDialog::syncRoomColorControls()
     }
     if (_roomBankCombo != nullptr) {
         const State::RoomBankMap::const_iterator bank_it = _stagedRoomBankOverrides.find(room_index);
-        const int target_combo_index = (bank_it != _stagedRoomBankOverrides.end()
-                                           && bank_it->second >= 0
-                                           && bank_it->second < totalVirtualBankCount())
-            ? (bank_it->second + 1)
-            : 0;
+        int target_combo_index = 0;
+        if (bank_it != _stagedRoomBankOverrides.end() && bank_it->second >= 0) {
+            const int found_index = _roomBankCombo->findData(bank_it->second);
+            if (found_index >= 0) {
+                target_combo_index = found_index;
+            }
+        }
         _roomBankCombo->setCurrentIndex(target_combo_index);
         _roomBankCombo->setEnabled(grid_enabled);
     }
@@ -461,9 +479,61 @@ void MapPropertiesDialog::populateBankCombos()
             tr("Inherit Map Default (%1)").arg(default_bank_name),
             -1);
         for (int bank_index = 0; bank_index < total_banks; ++bank_index) {
+            if (!isVirtualBankCompatibleWithStagedMap(bank_index)) {
+                continue;
+            }
             _roomBankCombo->addItem(virtualBankLabel(bank_index), bank_index);
         }
     }
+}
+
+void MapPropertiesDialog::updatePenLabels()
+{
+    if (_state.isNull()) {
+        return;
+    }
+    const int source_bank = resolveVirtualBankSource(_stagedMapBankIndex);
+    const std::array<QString, State::PEN_MAX> labels = BuildPenLabels(
+        _state->isBitmapModeForBank(source_bank));
+    for (size_t i = 0U; i < kOverridePenIds.size(); ++i) {
+        if (_overridePenLabels[i] != nullptr) {
+            _overridePenLabels[i]->setText(labels[i]);
+        }
+        if (_roomPenLabels[i] != nullptr) {
+            _roomPenLabels[i]->setText(labels[i]);
+        }
+    }
+}
+
+int MapPropertiesDialog::resolveVirtualBankSource(int bank_index) const noexcept
+{
+    if (_state.isNull()) {
+        return 0;
+    }
+    const int real_count = _state->bankCount();
+    int resolved = bank_index;
+    int guard = 0;
+    while (resolved >= real_count && guard <= static_cast<int>(_pendingBankDuplicateSources.size())) {
+        const size_t pending_offset = static_cast<size_t>(resolved - real_count);
+        if (pending_offset >= _pendingBankDuplicateSources.size()) {
+            return 0;
+        }
+        resolved = _pendingBankDuplicateSources[pending_offset];
+        ++guard;
+    }
+    return (resolved >= 0 && resolved < real_count) ? resolved : 0;
+}
+
+bool MapPropertiesDialog::isVirtualBankCompatibleWithStagedMap(int bank_index) const noexcept
+{
+    if (_state.isNull()) {
+        return false;
+    }
+    const int map_source = resolveVirtualBankSource(_stagedMapBankIndex);
+    const int candidate_source = resolveVirtualBankSource(bank_index);
+    return (_state->characterModeForBank(candidate_source) == _state->characterModeForBank(map_source))
+        && (_state->foregroundColorModeForBank(candidate_source) == _state->foregroundColorModeForBank(map_source))
+        && (_state->tilePropertiesForBank(candidate_source).size == _state->tilePropertiesForBank(map_source).size);
 }
 
 int MapPropertiesDialog::totalVirtualBankCount() const noexcept

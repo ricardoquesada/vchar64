@@ -228,9 +228,36 @@ struct AssetRowPreview {
     bool row_visible = true;
     bool per_map_multi_file = false;
     bool per_bank_multi_file = false;
+    bool total_bytes_summed = false;
     size_t payload_bytes = 0U;
     QString extra_address_tooltip;
 };
+
+// Summarizes per-bank byte totals, noting whether every bank produces the exact
+// same payload size so homogeneous projects keep "N × X B" formatting while
+// heterogeneous projects show the exact summed byte total across all banks.
+struct BankByteTotals {
+    size_t first_bank_bytes = 0U;
+    size_t total_bytes = 0U;
+    bool all_banks_uniform = true;
+};
+
+template <typename SizeForBankFn>
+[[nodiscard]] BankByteTotals ComputeBankByteTotals(int bank_count, SizeForBankFn&& size_for_bank)
+{
+    BankByteTotals totals;
+    const int safe_banks = std::max(1, bank_count);
+    for (int bank_index = 0; bank_index < safe_banks; ++bank_index) {
+        const size_t bank_bytes = size_for_bank(bank_index);
+        if (bank_index == 0) {
+            totals.first_bank_bytes = bank_bytes;
+        } else if (bank_bytes != totals.first_bank_bytes) {
+            totals.all_banks_uniform = false;
+        }
+        totals.total_bytes += bank_bytes;
+    }
+    return totals;
+}
 
 // Accumulates total output file count, existing overwrite count, and tooltip lines.
 struct OutputSummary {
@@ -288,7 +315,14 @@ void UpdateAssetRow(
     row.file_label->setText(metrics.elidedText(display_filename, Qt::ElideMiddle, kMaxFilenameDisplayPx));
     row.file_label->setEnabled(is_checked);
 
-    row.size_label->setText(FormatAssetSizeText(row.payload_bytes, file_count));
+    if (row.total_bytes_summed && file_count > 1) {
+        row.size_label->setText(
+            ExportDialog::tr("%1 (%2 files)")
+                .arg(FormatByteCount(row.payload_bytes))
+                .arg(file_count));
+    } else {
+        row.size_label->setText(FormatAssetSizeText(row.payload_bytes, file_count));
+    }
     row.size_label->setEnabled(is_checked);
 
     const uint16_t load_address = static_cast<uint16_t>(row.address_spin->value());
@@ -422,14 +456,14 @@ ExportDialog::ExportDialog(State* state, QWidget* parent)
     ui->editBaseName->setText(initial_base_name);
 
     const State::ExportProperties export_properties = _state->getExportProperties();
-    const bool is_bitmap_mode = _state->isBitmapMode();
+    const bool has_bitmap_bank = _state->anyBankIsBitmapMode();
     const bool has_kerning = _state->hasFontKerning();
-    const bool is_ecm = _state->isExtendedColorMode();
+    const bool has_ecm_bank = _state->anyBankIsExtendedColorMode();
     const bool has_multiple_maps = _state->getMapCount() > 1;
 
     uint16_t initial_features = static_cast<uint16_t>(
         export_properties.features & State::EXPORT_FEATURE_SELECTABLE_MASK);
-    if (!is_bitmap_mode) {
+    if (!has_bitmap_bank) {
         initial_features = static_cast<uint16_t>(initial_features & ~State::EXPORT_FEATURE_SCREEN_COLORS);
     }
     if (!has_kerning) {
@@ -442,7 +476,7 @@ ExportDialog::ExportDialog(State* state, QWidget* parent)
     ui->checkBox_charColors->setChecked((initial_features & State::EXPORT_FEATURE_CHAR_COLORS) != 0U);
     ui->checkBox_tiles->setChecked((initial_features & State::EXPORT_FEATURE_TILES) != 0U);
     ui->checkBox_screenColors->setChecked(
-        is_bitmap_mode && ((initial_features & State::EXPORT_FEATURE_SCREEN_COLORS) != 0U));
+        has_bitmap_bank && ((initial_features & State::EXPORT_FEATURE_SCREEN_COLORS) != 0U));
     ui->checkBox_kerning->setChecked(
         has_kerning && ((initial_features & State::EXPORT_FEATURE_KERNING) != 0U));
     ui->checkBox_charMaterials->setChecked((initial_features & State::EXPORT_FEATURE_CHAR_MATERIALS) != 0U);
@@ -470,9 +504,9 @@ ExportDialog::ExportDialog(State* state, QWidget* parent)
     ui->checkBox_tileTags->setToolTip(tr("Per-tile 8-bit tag bytes (0–255)"));
 
     // Hide inapplicable rows so every conditional option follows one visibility rule.
-    ui->checkBox_screenColors->setVisible(is_bitmap_mode);
-    ui->label_screenColorsFile->setVisible(is_bitmap_mode);
-    ui->label_screenColorsSize->setVisible(is_bitmap_mode);
+    ui->checkBox_screenColors->setVisible(has_bitmap_bank);
+    ui->label_screenColorsFile->setVisible(has_bitmap_bank);
+    ui->label_screenColorsSize->setVisible(has_bitmap_bank);
     ui->checkBox_kerning->setVisible(has_kerning);
     ui->label_kerningFile->setVisible(has_kerning);
     ui->label_kerningSize->setVisible(has_kerning);
@@ -491,7 +525,7 @@ ExportDialog::ExportDialog(State* state, QWidget* parent)
     }
 
     const bool export_full_ecm_charset = (export_properties.features & State::EXPORT_FEATURE_ECM_FULL_CHARSET) != 0U;
-    ui->widget_ecmCharsetSize->setVisible(is_ecm);
+    ui->widget_ecmCharsetSize->setVisible(has_ecm_bank);
     ui->radioButton_ecm256Chars->setChecked(export_full_ecm_charset);
     ui->radioButton_ecm64Chars->setChecked(!export_full_ecm_charset);
 
@@ -741,7 +775,7 @@ void ExportDialog::accept()
     if (ui->checkBox_tiles->isChecked()) {
         feature_mask = static_cast<uint16_t>(feature_mask | State::EXPORT_FEATURE_TILES);
     }
-    if (_state->isBitmapMode() && ui->checkBox_screenColors->isChecked()) {
+    if (_state->anyBankIsBitmapMode() && ui->checkBox_screenColors->isChecked()) {
         feature_mask = static_cast<uint16_t>(feature_mask | State::EXPORT_FEATURE_SCREEN_COLORS);
     }
     if (_state->hasFontKerning() && ui->checkBox_kerning->isChecked()) {
@@ -777,7 +811,7 @@ void ExportDialog::accept()
         properties.entitiesAddress = static_cast<uint16_t>(_entitiesAddressSpin->value());
     }
 
-    const bool keep_full_ecm_charset = _state->isExtendedColorMode()
+    const bool keep_full_ecm_charset = _state->anyBankIsExtendedColorMode()
         ? ui->radioButton_ecm256Chars->isChecked()
         : ((properties.features & State::EXPORT_FEATURE_ECM_FULL_CHARSET) != 0U);
     if (keep_full_ecm_charset) {
@@ -865,7 +899,7 @@ void ExportDialog::updateAddressColumnVisibility(bool adjust_dialog_size)
         return;
     }
     const bool is_prg = ui->radioButton_prg->isChecked();
-    const bool is_bitmap_mode = _state->isBitmapMode();
+    const bool has_bitmap_bank = _state->anyBankIsBitmapMode();
     const bool has_kerning = _state->hasFontKerning();
 
     ui->labelHeaderAddress->setVisible(is_prg);
@@ -874,7 +908,7 @@ void ExportDialog::updateAddressColumnVisibility(bool adjust_dialog_size)
     ui->spinBox_attribAddress->setVisible(is_prg);
     ui->spinBox_charColorsAddress->setVisible(is_prg);
     ui->spinBox_tilesAddress->setVisible(is_prg);
-    ui->spinBox_screenColorsAddress->setVisible(is_prg && is_bitmap_mode);
+    ui->spinBox_screenColorsAddress->setVisible(is_prg && has_bitmap_bank);
     ui->spinBox_kerningAddress->setVisible(is_prg && has_kerning);
     ui->spinBox_charMaterialsAddress->setVisible(is_prg);
     ui->spinBox_tileTagsAddress->setVisible(is_prg);
@@ -913,13 +947,14 @@ void ExportDialog::updatePreview()
         ? QDir(resolved_folder).filePath(base_name + QLatin1Char('.') + extension)
         : QString();
 
-    const bool is_bitmap_mode = _state->isBitmapMode();
+    const bool has_bitmap_bank = _state->anyBankIsBitmapMode();
+    const bool has_ecm_bank = _state->anyBankIsExtendedColorMode();
     const bool has_kerning = _state->hasFontKerning();
     const int map_count = _state->getMapCount();
     const bool export_all_maps = (map_count > 1) && ui->radioButton_exportAllMaps->isChecked();
 
     State::ExportProperties preview_properties = _state->getExportProperties();
-    if (_state->isExtendedColorMode()) {
+    if (has_ecm_bank) {
         if (ui->radioButton_ecm256Chars->isChecked()) {
             preview_properties.features = static_cast<uint16_t>(
                 preview_properties.features | State::EXPORT_FEATURE_ECM_FULL_CHARSET);
@@ -933,15 +968,90 @@ void ExportDialog::updatePreview()
         || (map_width == State::MapExportWidth::kAuto && _state->maxTilesAcrossBanks() > 256);
     const int bank_count = _state->supportsCharsetBanks() ? _state->bankCount() : 1;
 
-    const bool is_per_char_def = (_state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF);
-    const size_t colors_payload_bytes = is_per_char_def
-        ? static_cast<size_t>(_state->activeCharCount())
-        : _state->exportTileColorsByteCount();
+    const BankByteTotals charset_totals = ComputeBankByteTotals(
+        bank_count,
+        [this, &preview_properties](int bank_index) {
+            return _state->exportCharsetByteCountForBank(bank_index, preview_properties);
+        });
+    const BankByteTotals colors_totals = ComputeBankByteTotals(
+        bank_count,
+        [this](int bank_index) {
+            return (_state->foregroundColorModeForBank(bank_index) == State::FOREGROUND_COLOR_PER_CHAR_DEF)
+                ? static_cast<size_t>(_state->activeCharCountForBank(bank_index))
+                : _state->exportTileColorsByteCountForBank(bank_index);
+        });
+    const BankByteTotals tiles_totals = ComputeBankByteTotals(
+        bank_count,
+        [this](int bank_index) {
+            return _state->exportTilesByteCountForBank(bank_index);
+        });
+    const BankByteTotals char_materials_totals = ComputeBankByteTotals(
+        bank_count,
+        [this](int bank_index) {
+            return static_cast<size_t>(_state->activeCharCountForBank(bank_index));
+        });
+    const BankByteTotals tile_tags_totals = ComputeBankByteTotals(
+        bank_count,
+        [this](int bank_index) {
+            return static_cast<size_t>(_state->maxTilesForBank(bank_index));
+        });
 
-    const bool screen_colors_per_map = is_bitmap_mode
-        && (_state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR)
-        && !_state->screenColorMaps().empty();
-    const size_t screen_colors_bytes = _state->exportScreenColorsByteCount();
+    bool any_bitmap_per_char_map = false;
+    size_t multi_bank_screen_color_bytes = 0U;
+    std::vector<QString> multi_bank_screen_color_paths;
+    if (has_bitmap_bank && bank_count > 1) {
+        const QString effective_base = has_valid_destination ? actual_base_path : preview_base_path;
+        const QString base_screen_path = State::filenameFixSuffix(effective_base, State::EXPORT_FEATURE_SCREEN_COLORS);
+        for (int bank_index = 0; bank_index < bank_count; ++bank_index) {
+            if (!_state->isBitmapModeForBank(bank_index)) {
+                continue;
+            }
+            const State::ForegroundColorMode bank_fg = _state->foregroundColorModeForBank(bank_index);
+            if (bank_fg == State::FOREGROUND_COLOR_PER_CHAR) {
+                continue;
+            }
+            multi_bank_screen_color_bytes += (bank_fg == State::FOREGROUND_COLOR_PER_CHAR_DEF)
+                ? static_cast<size_t>(_state->activeCharCountForBank(bank_index))
+                : _state->exportTileColorsByteCountForBank(bank_index);
+            multi_bank_screen_color_paths.push_back(
+                FileUtils::appendSuffixBeforeExtension(
+                    base_screen_path,
+                    QStringLiteral("_b%1").arg(bank_index)));
+        }
+        // Scan all project maps for `any_bitmap_per_char_map` so viewing a Text
+        // map in "Current Map Only" mode never disables the "All Maps" toggle
+        // when another map is Bitmap `PER_CHAR`, while accumulating byte/file
+        // totals strictly for `[first_map, last_map]`.
+        const int first_map = export_all_maps ? 0 : _state->getMapIndex();
+        const int last_map = export_all_maps ? (map_count - 1) : _state->getMapIndex();
+        for (int map_index = 0; map_index < map_count; ++map_index) {
+            if (!_state->isBitmapModeForMap(map_index)
+                || _state->foregroundColorModeForMap(map_index) != State::FOREGROUND_COLOR_PER_CHAR) {
+                continue;
+            }
+            if (const State::ScreenColorMapBuffer* const plane = _state->screenColorMapAt(map_index)) {
+                any_bitmap_per_char_map = true;
+                if (map_index >= first_map && map_index <= last_map) {
+                    multi_bank_screen_color_bytes += plane->size();
+                    multi_bank_screen_color_paths.push_back(
+                        export_all_maps
+                            ? State::mapFilenameFixSuffix(effective_base, map_index, map_count, State::EXPORT_FEATURE_SCREEN_COLORS)
+                            : base_screen_path);
+                }
+            }
+        }
+    }
+
+    const bool single_bank_screen_colors_per_map = (bank_count == 1)
+        && has_bitmap_bank
+        && (_state->foregroundColorModeForBank(0) == State::FOREGROUND_COLOR_PER_CHAR)
+        && _state->hasAnyScreenColorMap();
+    const bool screen_colors_per_map = (bank_count > 1)
+        ? any_bitmap_per_char_map
+        : single_bank_screen_colors_per_map;
+    const size_t screen_colors_bytes = (bank_count > 1)
+        ? multi_bank_screen_color_bytes
+        : _state->exportScreenColorsByteCount();
 
     const QString shared_color_note = tr("Shared with Tile Colors / Char Colors in .vchar64proj");
     const std::array<AssetRowPreview, 9> rows = { {
@@ -954,7 +1064,8 @@ void ExportDialog::updatePreview()
             true,
             false,
             true,
-            _state->exportCharsetByteCount(preview_properties),
+            !charset_totals.all_banks_uniform,
+            charset_totals.all_banks_uniform ? charset_totals.first_bank_bytes : charset_totals.total_bytes,
             QString(),
         },
         {
@@ -965,6 +1076,7 @@ void ExportDialog::updatePreview()
             State::EXPORT_FEATURE_MAP,
             true,
             true,
+            false,
             false,
             _state->map().size() * (use_16bit_map ? 2U : 1U),
             QString(),
@@ -978,7 +1090,8 @@ void ExportDialog::updatePreview()
             true,
             false,
             true,
-            colors_payload_bytes,
+            !colors_totals.all_banks_uniform,
+            colors_totals.all_banks_uniform ? colors_totals.first_bank_bytes : colors_totals.total_bytes,
             shared_color_note,
         },
         {
@@ -989,6 +1102,7 @@ void ExportDialog::updatePreview()
             State::EXPORT_FEATURE_CHAR_COLORS,
             true,
             true,
+            false,
             false,
             _state->colorMap().size(),
             shared_color_note,
@@ -1002,7 +1116,8 @@ void ExportDialog::updatePreview()
             true,
             false,
             true,
-            _state->exportTilesByteCount(),
+            !tiles_totals.all_banks_uniform,
+            tiles_totals.all_banks_uniform ? tiles_totals.first_bank_bytes : tiles_totals.total_bytes,
             QString(),
         },
         {
@@ -1011,8 +1126,9 @@ void ExportDialog::updatePreview()
             ui->label_screenColorsSize,
             ui->spinBox_screenColorsAddress,
             State::EXPORT_FEATURE_SCREEN_COLORS,
-            is_bitmap_mode,
-            screen_colors_per_map,
+            has_bitmap_bank && (bank_count == 1),
+            single_bank_screen_colors_per_map,
+            false,
             false,
             screen_colors_bytes,
             QString(),
@@ -1024,6 +1140,7 @@ void ExportDialog::updatePreview()
             ui->spinBox_kerningAddress,
             State::EXPORT_FEATURE_KERNING,
             has_kerning,
+            false,
             false,
             false,
             _kerningPayloadBytes,
@@ -1038,7 +1155,8 @@ void ExportDialog::updatePreview()
             true,
             false,
             true,
-            static_cast<size_t>(_state->activeCharCount()),
+            !char_materials_totals.all_banks_uniform,
+            char_materials_totals.all_banks_uniform ? char_materials_totals.first_bank_bytes : char_materials_totals.total_bytes,
             QString(),
         },
         {
@@ -1050,7 +1168,8 @@ void ExportDialog::updatePreview()
             true,
             false,
             true,
-            static_cast<size_t>(_state->maxTiles()),
+            !tile_tags_totals.all_banks_uniform,
+            tile_tags_totals.all_banks_uniform ? tile_tags_totals.first_bank_bytes : tile_tags_totals.total_bytes,
             QString(),
         },
     } };
@@ -1070,6 +1189,31 @@ void ExportDialog::updatePreview()
             export_all_maps,
             bank_count,
             summary);
+    }
+
+    if (has_bitmap_bank && bank_count > 1) {
+        const bool is_checked = ui->checkBox_screenColors->isChecked();
+        const int sc_files = static_cast<int>(multi_bank_screen_color_paths.size());
+        const QString display_name = (sc_files == 1)
+            ? QFileInfo(multi_bank_screen_color_paths.front()).fileName()
+            : ((sc_files > 1)
+                      ? tr("%1 (+%2)").arg(QFileInfo(multi_bank_screen_color_paths.front()).fileName()).arg(sc_files - 1)
+                      : QFileInfo(State::filenameFixSuffix(preview_base_path, State::EXPORT_FEATURE_SCREEN_COLORS)).fileName());
+        const QFontMetrics metrics(ui->label_screenColorsFile->font());
+        ui->label_screenColorsFile->setText(metrics.elidedText(display_name, Qt::ElideMiddle, kMaxFilenameDisplayPx));
+        ui->label_screenColorsFile->setEnabled(is_checked);
+        ui->label_screenColorsFile->setToolTip(display_name);
+        ui->label_screenColorsSize->setText(
+            (sc_files > 1)
+                ? tr("%1 (%2 files)").arg(FormatByteCount(multi_bank_screen_color_bytes)).arg(sc_files)
+                : FormatByteCount(multi_bank_screen_color_bytes));
+        ui->label_screenColorsSize->setEnabled(is_checked);
+        ui->spinBox_screenColorsAddress->setEnabled(is_prg && is_checked);
+        if (is_checked) {
+            for (const QString& target_path : multi_bank_screen_color_paths) {
+                RecordOutputFile(target_path, has_valid_destination, summary);
+            }
+        }
     }
 
     const bool entities_checked = (_entitiesCheck != nullptr) && _entitiesCheck->isChecked();
@@ -1106,13 +1250,20 @@ void ExportDialog::updatePreview()
         const QString effective_base = has_valid_destination ? actual_base_path : preview_base_path;
         if (ui->checkBox_map->isChecked()
             && bank_count > 1
-            && _state->hasNonDefaultMapBanks()
             && supports_bundle) {
             const QString base_map_path = State::filenameFixSuffix(effective_base, State::EXPORT_FEATURE_MAP);
-            RecordOutputFile(
-                FileUtils::appendSuffixBeforeExtension(base_map_path, QStringLiteral("_banks")),
-                has_valid_destination,
-                summary);
+            if (_state->hasNonDefaultMapBanks()) {
+                RecordOutputFile(
+                    FileUtils::appendSuffixBeforeExtension(base_map_path, QStringLiteral("_banks")),
+                    has_valid_destination,
+                    summary);
+            }
+            if (_state->hasHeterogeneousBankModes()) {
+                RecordOutputFile(
+                    FileUtils::appendSuffixBeforeExtension(base_map_path, QStringLiteral("_bank_modes")),
+                    has_valid_destination,
+                    summary);
+            }
         }
         if (entities_checked) {
             if (export_all_maps) {

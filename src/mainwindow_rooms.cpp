@@ -158,8 +158,12 @@ void MainWindow::updateRoomActions()
                 },
                 Qt::QueuedConnection);
             _menuRoomBank->addSeparator();
+            const int active_map = state->getMapIndex();
             const int total_banks = state->bankCount();
             for (int bank_index = 0; bank_index < total_banks; ++bank_index) {
+                if (!state->isRoomBankCompatible(active_map, bank_index)) {
+                    continue;
+                }
                 const QString custom = state->rawBankName(bank_index);
                 const QString label = custom.isEmpty()
                     ? tr("Bank %1").arg(bank_index)

@@ -721,25 +721,29 @@ void MainWindow::applyPaletteColor(int pen, int color)
     }
 
     // Only recolor map cells when clicking a per-cell pen swatch while MapWidget
-    // is the active editor in selection mode under `One Per Char`.
-    const bool is_bitmap_screen_pen = state->isBitmapMode()
-        && (pen == State::PEN_MULTICOLOR1 || pen == State::PEN_MULTICOLOR2);
-    const State::ForegroundColorMode foreground_mode = state->getForegroundColorMode();
-    if (foreground_mode == State::FOREGROUND_COLOR_PER_CHAR_DEF
-        && (pen == State::PEN_FOREGROUND || is_bitmap_screen_pen)) {
-        const int char_index = state->getCharIndex();
-        if (state->getColorForPenForChar(pen, char_index) != masked_color) {
-            state->setColorForPenForChar(pen, masked_color, char_index);
-        }
-        return;
-    }
-
-    const bool can_recolor_map_cells = (pen == State::PEN_FOREGROUND || is_bitmap_screen_pen)
-        && (foreground_mode == State::FOREGROUND_COLOR_PER_CHAR)
-        && (_lastFocusedEditorWidget == _ui->mapWidget)
+    // is the active editor in selection mode under `One Per Char`. Evaluate the
+    // active map's own bank mode first so Inspect-mode decoupling never routes
+    // map cell recoloring into an inspected bank or calls `screenColorMapPaint`
+    // on a Text map.
+    const bool map_select_active = (_lastFocusedEditorWidget == _ui->mapWidget)
         && (_ui->mapWidget->getMode() == MapWidget::SELECT_MODE);
+    const bool map_is_bitmap_screen_pen = state->isBitmapModeForMap()
+        && (pen == State::PEN_MULTICOLOR1 || pen == State::PEN_MULTICOLOR2);
+    const bool can_recolor_map_cells = map_select_active
+        && (state->foregroundColorModeForMap() == State::FOREGROUND_COLOR_PER_CHAR)
+        && (pen == State::PEN_FOREGROUND || map_is_bitmap_screen_pen);
 
     if (!can_recolor_map_cells) {
+        const bool active_is_bitmap_screen_pen = state->isBitmapMode()
+            && (pen == State::PEN_MULTICOLOR1 || pen == State::PEN_MULTICOLOR2);
+        if (state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF
+            && (pen == State::PEN_FOREGROUND || active_is_bitmap_screen_pen)) {
+            const int char_index = state->getCharIndex();
+            if (state->getColorForPenForChar(pen, char_index) != masked_color) {
+                state->setColorForPenForChar(pen, masked_color, char_index);
+            }
+            return;
+        }
         const int tile_index = state->getTileIndex();
         if (state->getColorForPen(pen, tile_index) != masked_color) {
             state->setColorForPen(pen, masked_color, tile_index);
@@ -750,13 +754,17 @@ void MainWindow::applyPaletteColor(int pen, int color)
     const QRect rect = _ui->mapWidget->selectedCellRect();
     const QRect map_bounds(0, 0, state->getMapSize().width(), state->getMapSize().height());
     const QRect clipped = rect.normalized().intersected(map_bounds);
-    const bool pen_changed = (state->getGlobalColorForPen(pen) != masked_color);
+    const bool active_bank_compatible = state->isRoomBankCompatible(
+        state->getMapIndex(),
+        state->activeBankIndex());
+    const bool pen_changed = active_bank_compatible
+        && (state->getGlobalColorForPen(pen) != masked_color);
 
     bool any_cell_differs = false;
     for (int y = clipped.top(); y <= clipped.bottom() && !any_cell_differs; ++y) {
         for (int x = clipped.left(); x <= clipped.right(); ++x) {
             const QPoint cell(x, y);
-            if (is_bitmap_screen_pen) {
+            if (map_is_bitmap_screen_pen) {
                 const uint8_t current_screen = static_cast<uint8_t>(state->getScreenColorFromMap(cell));
                 const int current_nibble = (pen == State::PEN_MULTICOLOR1)
                     ? static_cast<int>((current_screen >> 4U) & 0x0FU)
@@ -786,7 +794,7 @@ void MainWindow::applyPaletteColor(int pen, int color)
         state->setColorForPen(pen, masked_color);
     }
     if (any_cell_differs) {
-        if (is_bitmap_screen_pen) {
+        if (map_is_bitmap_screen_pen) {
             const uint8_t nibble_mask = (pen == State::PEN_MULTICOLOR1) ? 0xF0U : 0x0FU;
             const uint8_t masked_value = (pen == State::PEN_MULTICOLOR1)
                 ? static_cast<uint8_t>(static_cast<unsigned int>(masked_color) << 4U)

@@ -25,6 +25,7 @@ limitations under the License.
 #include <QDialogButtonBox>
 #include <QLabel>
 #include <QLatin1Char>
+#include <QPoint>
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QSize>
@@ -36,21 +37,53 @@ limitations under the License.
 
 namespace {
 
-// Returns the highest tile index referenced in any project map, or 0 if empty.
+// Returns the highest tile index referenced by any map cell belonging to
+// `state->activeBankIndex()`, or 0 if no cell references that bank.
 [[nodiscard]] int ComputeMaxMapTileIndex(const State* state) noexcept
 {
     if (state == nullptr) {
         return 0;
     }
 
+    const int active_bank = state->activeBankIndex();
     const uint16_t max_allowed_index = static_cast<uint16_t>(std::max(1, state->maxAllowedTiles()) - 1);
     uint16_t max_tile = 0U;
-    for (const State::MapBuffer& map_plane : state->maps()) {
-        for (const uint16_t cell : map_plane) {
-            if (cell > max_tile) {
-                max_tile = cell;
-                if (max_tile >= max_allowed_index) {
-                    return static_cast<int>(max_tile);
+    const int map_count = state->getMapCount();
+    for (int map_index = 0; map_index < map_count; ++map_index) {
+        const State::MapBuffer& map_plane = state->mapAt(map_index);
+        if (!state->hasRoomBankOverrides(map_index)) {
+            if (state->mapBankIndex(map_index) != active_bank) {
+                continue;
+            }
+            for (const uint16_t cell : map_plane) {
+                if (cell > max_tile) {
+                    max_tile = cell;
+                    if (max_tile >= max_allowed_index) {
+                        return static_cast<int>(max_tile);
+                    }
+                }
+            }
+            continue;
+        }
+        const QSize map_size = state->getMapSize(map_index);
+        const int map_width = map_size.width();
+        const int map_height = map_size.height();
+        for (int y = 0; y < map_height; ++y) {
+            const size_t row_base = static_cast<size_t>(y) * static_cast<size_t>(map_width);
+            for (int x = 0; x < map_width; ++x) {
+                const size_t linear = row_base + static_cast<size_t>(x);
+                if (linear >= map_plane.size()) {
+                    continue;
+                }
+                if (state->effectiveBankForCell(QPoint(x, y), map_index) != active_bank) {
+                    continue;
+                }
+                const uint16_t cell = map_plane[linear];
+                if (cell > max_tile) {
+                    max_tile = cell;
+                    if (max_tile >= max_allowed_index) {
+                        return static_cast<int>(max_tile);
+                    }
                 }
             }
         }
@@ -81,6 +114,10 @@ TilePropertiesDialog::TilePropertiesDialog(State* state, QWidget* parent)
     , _maxUsedMapTile(ComputeMaxMapTileIndex(state))
 {
     ui->setupUi(this);
+    if (_state != nullptr && _state->bankCount() > 1) {
+        setWindowTitle(
+            tr("Tile Properties — %1").arg(_state->bankName(_state->activeBankIndex())));
+    }
 
     ui->comboBoxLayoutMode->addItem(
         tr("Formulaic (Linear / Interleaved)"),

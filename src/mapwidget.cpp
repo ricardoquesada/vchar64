@@ -160,7 +160,7 @@ constexpr qreal kMinRoomBadgeHeightScreenPx = 24.0;
         prefix += FormatBankLabelForStatus(state, cell_bank) + QStringLiteral(" | ");
     }
     if (include_screen_coords) {
-        const QSize tile_size = state.getTileProperties().size;
+        const QSize tile_size = state.tilePropertiesForBank(cell_bank).size;
         const int char_x = cell.x() * std::max(1, tile_size.width());
         const int char_y = cell.y() * std::max(1, tile_size.height());
         prefix += MapWidget::tr("Screen (%1, %2) | ").arg(char_x / 40).arg(char_y / 25);
@@ -202,34 +202,35 @@ constexpr qreal kMinRoomBadgeHeightScreenPx = 24.0;
         }
     }
 
-    if (state.isBitmapMode()) {
+    const State::CharacterMode cell_mode = state.characterModeForBank(cell_bank);
+    const State::ForegroundColorMode foreground_mode = state.foregroundColorModeForBank(cell_bank);
+    if (State::isBitmapMode(cell_mode)) {
         int vmx_hi = 0;
         int vmx_lo = 0;
         int cmx_lo = 0;
-        const State::ForegroundColorMode foreground_mode = state.getForegroundColorMode();
         if (foreground_mode == State::FOREGROUND_COLOR_PER_CHAR) {
             const int screen_color = state.getScreenColorFromMap(cell);
             vmx_hi = static_cast<int>((static_cast<unsigned int>(screen_color) >> 4U) & 0x0FU);
             vmx_lo = static_cast<int>(static_cast<unsigned int>(screen_color) & 0x0FU);
             cmx_lo = state.getColorFromMap(cell);
         } else if (foreground_mode == State::FOREGROUND_COLOR_PER_TILE) {
-            const uint8_t screen_color = state.getScreenColorForTile(tile_index);
+            const uint8_t screen_color = state.getScreenColorForTileInBank(cell_bank, tile_index);
             vmx_hi = static_cast<int>((static_cast<unsigned int>(screen_color) >> 4U) & 0x0FU);
             vmx_lo = static_cast<int>(static_cast<unsigned int>(screen_color) & 0x0FU);
-            cmx_lo = state.getColorForPen(State::PEN_FOREGROUND, tile_index);
+            cmx_lo = state.getColorForTileInBank(cell_bank, tile_index);
         } else if (foreground_mode == State::FOREGROUND_COLOR_PER_CHAR_DEF) {
-            const int lead_char = state.getCharIndexFromTileIndex(tile_index);
-            const uint8_t screen_color = state.getScreenColorForChar(lead_char);
+            const int lead_char = std::max(0, state.getTileCharIndexForBank(cell_bank, tile_index, 0, 0));
+            const uint8_t screen_color = state.getScreenColorForCharInBank(cell_bank, lead_char);
             vmx_hi = static_cast<int>((static_cast<unsigned int>(screen_color) >> 4U) & 0x0FU);
             vmx_lo = static_cast<int>(static_cast<unsigned int>(screen_color) & 0x0FU);
-            cmx_lo = state.getColorForPenForChar(State::PEN_FOREGROUND, lead_char);
+            cmx_lo = state.getColorForCharInBank(cell_bank, lead_char);
         } else {
-            vmx_hi = state.getColorForPen(State::PEN_MULTICOLOR1);
-            vmx_lo = state.getColorForPen(State::PEN_MULTICOLOR2);
-            cmx_lo = state.getColorForPen(State::PEN_FOREGROUND);
+            vmx_hi = state.getGlobalColorForPen(State::PEN_MULTICOLOR1);
+            vmx_lo = state.getGlobalColorForPen(State::PEN_MULTICOLOR2);
+            cmx_lo = state.getGlobalColorForPen(State::PEN_FOREGROUND);
         }
 
-        if (state.isBitmapMulticolorMode()) {
+        if (cell_mode == State::CHARACTER_MODE_BITMAP_MULTICOLOR) {
             return prefix
                 + MapWidget::tr("x: %1, y: %2 | Tile: %3 | VmxHi: %4, VmxLo: %5, CmxLo: %6")
                       .arg(cell.x())
@@ -251,7 +252,7 @@ constexpr qreal kMinRoomBadgeHeightScreenPx = 24.0;
             + tag_suffix;
     }
 
-    if (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR) {
+    if (foreground_mode == State::FOREGROUND_COLOR_PER_CHAR) {
         const int cell_color = state.getColorFromMap(cell);
         return prefix
             + MapWidget::tr("x: %1, y: %2 | Tile: %3 | Color: %4")
@@ -275,17 +276,32 @@ constexpr qreal kMinRoomBadgeHeightScreenPx = 24.0;
 // folding uppercase C64 screen codes (65..90) onto 1..26 for compact <= 64-tile fonts.
 [[nodiscard]] quint8 ResolveTypedMapScreenCode(const State& state, quint8 ascii_code)
 {
+    const int map_bank = state.mapBankIndex();
     quint8 screen_code = utilsAsciiToScreenCode(&state, ascii_code);
-    if (state.isExtendedColorMode()) {
-        const int bank_source = state.isArbitraryTileLayout() ? state.getCharIndex() : state.getTileIndex();
+    if (state.characterModeForBank(map_bank) == State::CHARACTER_MODE_EXTENDED_COLOR) {
+        const int bank_source = state.isArbitraryTileLayoutForBank(map_bank)
+            ? state.getCharIndex()
+            : state.getTileIndex();
         const quint8 background_bank_bits = static_cast<quint8>(static_cast<unsigned int>(bank_source) & 0xC0U);
         screen_code = static_cast<quint8>((screen_code & 0x3FU) | background_bank_bits);
     } else if (state.getKeyboardMapping() == State::KEYBOARD_MAPPING_C64
-        && state.maxTiles() <= 64
+        && state.maxTilesForBank(map_bank) <= 64
         && screen_code >= 65U && screen_code <= 90U) {
         screen_code = static_cast<quint8>(screen_code - 64U);
     }
     return screen_code;
+}
+
+// Ensures the active editing bank matches `cell`'s effective bank on the active
+// map before interactive map editing or right-click eyedropper picking. This
+// keeps active tile selection, tile-count limits, and Tileset/BigChar docks in
+// sync with the edited cell whenever the user was inspecting any different bank.
+void SyncActiveBankForMapCell(State& state, const QPoint& cell)
+{
+    const int target_bank = state.effectiveBankForCell(cell);
+    if (state.activeBankIndex() != target_bank) {
+        state.setActiveBankIndex(target_bank);
+    }
 }
 
 // Per-frame cache key for rendered 8x8 pixel-cycled character glyphs in
@@ -327,13 +343,13 @@ struct CycledGlyphCacheKeyHash {
     State::MapCellEdit edit;
     edit.coord = coord;
     edit.tile = tile_index;
-    const bool per_char = (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR);
+    const bool per_char = (state.foregroundColorModeForMap() == State::FOREGROUND_COLOR_PER_CHAR);
     if (per_char) {
         edit.applyColor = true;
         edit.color = stamp_color.has_value()
             ? static_cast<uint8_t>(*stamp_color & 0x0FU)
             : static_cast<uint8_t>(state.getGlobalColorForPen(State::PEN_FOREGROUND) & 0x0F);
-        if (state.isBitmapMode()) {
+        if (state.isBitmapModeForMap()) {
             edit.applyScreenColor = true;
             if (stamp_screen_color.has_value()) {
                 edit.screenColor = *stamp_screen_color;
@@ -459,7 +475,7 @@ void MapWidget::setActiveStamp(const vchar64::TileStamp& stamp)
     }
     _activeStamp = stamp;
     if (State* const state = _activeState.data()) {
-        _activeStamp.clampTiles(state->maxTiles());
+        _activeStamp.clampTiles(state->maxTilesForBank(state->mapBankIndex()));
         if (!_activeStamp.tiles.empty() && state->getTileIndex() != static_cast<int>(_activeStamp.tiles[0])) {
             _syncingTileFromStamp = true;
             state->setTileIndex(static_cast<int>(_activeStamp.tiles[0]));
@@ -678,7 +694,7 @@ void MapWidget::setActiveState(State* state)
         : vchar64::TileStamp::fromSingleTile(0U);
 
     if (state != nullptr) {
-        _tileSize = state->getTileProperties().size;
+        _tileSize = state->tilePropertiesForMap().size;
         _mapSize = state->getMapSize();
         _cursorPos = QPoint(
             std::clamp(_cursorPos.x(), 0, std::max(0, _mapSize.width() - 1)),
@@ -710,7 +726,7 @@ void MapWidget::onTilePropertiesUpdated()
         return;
     }
 
-    _tileSize = state->getTileProperties().size;
+    _tileSize = state->tilePropertiesForMap().size;
     _atlasCache.markAllDirty();
     _minimapDirty = true;
     notifyContentSizeChanged();
@@ -719,10 +735,13 @@ void MapWidget::onTilePropertiesUpdated()
 
 void MapWidget::onTileCompositionUpdated(int tile_index)
 {
-    if (tile_index < 0) {
-        _atlasCache.markAllDirty();
-    } else {
-        _atlasCache.markTileDirty(tile_index);
+    const State* const state = _activeState.data();
+    if (state == nullptr || state->activeBankIndex() == state->mapBankIndex()) {
+        if (tile_index < 0) {
+            _atlasCache.markAllDirty();
+        } else {
+            _atlasCache.markTileDirty(tile_index);
+        }
     }
     _minimapDirty = true;
     update();
@@ -749,8 +768,8 @@ void MapWidget::onMapSizeUpdated()
 void MapWidget::onMapIndexUpdated(int map_index)
 {
     Q_UNUSED(map_index)
-    // Reset transient drag/selection state on map switch. TileAtlasCache::sync()
-    // automatically invalidates when the active bank or map color override changes.
+    // Reset transient drag/selection state on map switch and refresh map-bank
+    // tile geometry so scrollbars immediately match heterogeneous map banks.
     _draggingContent = false;
     _capturingStamp = false;
     _draggingRect = false;
@@ -761,6 +780,14 @@ void MapWidget::onMapIndexUpdated(int map_index)
     _commandMergeable = false;
     _altValue = -1;
     _selection.clear();
+    if (const State* const state = _activeState.data()) {
+        _mapSize = state->getMapSize();
+        _tileSize = state->tilePropertiesForMap().size;
+        _cursorPos = QPoint(
+            std::clamp(_cursorPos.x(), 0, std::max(0, _mapSize.width() - 1)),
+            std::clamp(_cursorPos.y(), 0, std::max(0, _mapSize.height() - 1)));
+        notifyContentSizeChanged();
+    }
     _minimapDirty = true;
     reportSelectionSize();
     update();
@@ -794,7 +821,7 @@ void MapWidget::onColorPropertiesUpdated(int pen)
     // In `One Per Char` mode, the 16 per-color map sheets ignore `PEN_FOREGROUND`,
     // so picking a new foreground brush color only needs a repaint.
     if (pen == State::PEN_FOREGROUND && state != nullptr
-        && state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR) {
+        && state->foregroundColorModeForMap() == State::FOREGROUND_COLOR_PER_CHAR) {
         update();
         return;
     }
@@ -802,10 +829,10 @@ void MapWidget::onColorPropertiesUpdated(int pen)
     // targeted `tileColorUpdated()` / `charColorUpdated()` signals; skip full
     // atlas thrashing when tile/char selection refreshes the Color Dock.
     if (state != nullptr
-        && (state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_TILE
-            || state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF)
+        && (state->foregroundColorModeForMap() == State::FOREGROUND_COLOR_PER_TILE
+            || state->foregroundColorModeForMap() == State::FOREGROUND_COLOR_PER_CHAR_DEF)
         && (pen == State::PEN_FOREGROUND
-            || (state->isBitmapMode()
+            || (state->isBitmapModeForMap()
                 && (pen == State::PEN_MULTICOLOR1 || pen == State::PEN_MULTICOLOR2)))) {
         update();
         return;
@@ -818,10 +845,13 @@ void MapWidget::onColorPropertiesUpdated(int pen)
 
 void MapWidget::onTileColorUpdated(int tile_index)
 {
-    if (tile_index < 0) {
-        _atlasCache.markAllDirty();
-    } else {
-        _atlasCache.markTileDirty(tile_index);
+    const State* const state = _activeState.data();
+    if (state == nullptr || state->activeBankIndex() == state->mapBankIndex()) {
+        if (tile_index < 0) {
+            _atlasCache.markAllDirty();
+        } else {
+            _atlasCache.markTileDirty(tile_index);
+        }
     }
     _minimapDirty = true;
     update();
@@ -834,10 +864,12 @@ void MapWidget::onCharColorUpdated(int char_index)
         return;
     }
 
-    if (char_index < 0) {
-        _atlasCache.markAllDirty();
-    } else {
-        _atlasCache.markTilesDirtyForChars(char_index, 1, *state);
+    if (state->activeBankIndex() == state->mapBankIndex()) {
+        if (char_index < 0) {
+            _atlasCache.markAllDirty();
+        } else {
+            _atlasCache.markTilesDirtyForChars(char_index, 1, *state);
+        }
     }
     _minimapDirty = true;
     update();
@@ -874,6 +906,13 @@ void MapWidget::onRoomColorOverridesUpdated(int map_index)
 
 void MapWidget::onCharsetBanksUpdated()
 {
+    if (const State* const state = _activeState.data()) {
+        const QSize next_tile_size = state->tilePropertiesForMap().size;
+        if (_tileSize != next_tile_size) {
+            _tileSize = next_tile_size;
+            notifyContentSizeChanged();
+        }
+    }
     _atlasCache.markAllDirty();
     _minimapDirty = true;
     update();
@@ -881,7 +920,13 @@ void MapWidget::onCharsetBanksUpdated()
 
 void MapWidget::onActiveBankChanged(int /*bank_index*/)
 {
-    _atlasCache.markAllDirty();
+    if (const State* const state = _activeState.data()) {
+        const QSize next_tile_size = state->tilePropertiesForMap().size;
+        if (_tileSize != next_tile_size) {
+            _tileSize = next_tile_size;
+            notifyContentSizeChanged();
+        }
+    }
     _minimapDirty = true;
     update();
 }
@@ -902,7 +947,10 @@ void MapWidget::onAnimationsUpdated()
 
 void MapWidget::onTileUpdated(int tile_index)
 {
-    _atlasCache.markTileDirty(tile_index);
+    const State* const state = _activeState.data();
+    if (state == nullptr || state->activeBankIndex() == state->mapBankIndex()) {
+        _atlasCache.markTileDirty(tile_index);
+    }
     _minimapDirty = true;
     update();
 }
@@ -925,10 +973,12 @@ void MapWidget::onBytesUpdated(int pos, int count)
         return;
     }
 
-    const int max_char = std::max(0, state->activeCharCount() - 1);
-    const int first_char = std::clamp(pos / 8, 0, max_char);
-    const int last_char = std::clamp((pos + count - 1) / 8, 0, max_char);
-    _atlasCache.markTilesDirtyForChars(first_char, last_char - first_char + 1, *state);
+    if (state->activeBankIndex() == state->mapBankIndex()) {
+        const int max_char = std::max(0, state->activeCharCount() - 1);
+        const int first_char = std::clamp(pos / 8, 0, max_char);
+        const int last_char = std::clamp((pos + count - 1) / 8, 0, max_char);
+        _atlasCache.markTilesDirtyForChars(first_char, last_char - first_char + 1, *state);
+    }
     _minimapDirty = true;
     update();
 }
@@ -960,12 +1010,13 @@ void MapWidget::paintEvent(QPaintEvent* event)
         return;
     }
 
-    const bool use_per_char_colors = (state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR);
-    const bool use_bitmap_per_char = state->isBitmapMode() && use_per_char_colors;
+    const int map_bank = state->mapBankIndex();
+    const bool use_per_char_colors = (state->foregroundColorModeForMap() == State::FOREGROUND_COLOR_PER_CHAR);
+    const bool use_bitmap_per_char = state->isBitmapModeForMap() && use_per_char_colors;
     bool use_direct_viewport = use_bitmap_per_char
-        || !TileAtlasCache::canCacheAtlas(*state, use_per_char_colors);
+        || !TileAtlasCache::canCacheAtlas(*state, use_per_char_colors, map_bank);
     if (!use_direct_viewport) {
-        _atlasCache.sync(*state);
+        _atlasCache.sync(*state, -1, map_bank);
         if (_atlasCache.atlasImage().isNull()) {
             use_direct_viewport = true;
         }
@@ -977,8 +1028,11 @@ void MapWidget::paintEvent(QPaintEvent* event)
     const QSize map_size = state->getMapSize();
     _mapSize = map_size;
 
-    const State::TileProperties tile_properties = state->getTileProperties();
-    _tileSize = tile_properties.size;
+    const State::TileProperties tile_properties = state->tilePropertiesForMap();
+    if (_tileSize != tile_properties.size) {
+        _tileSize = tile_properties.size;
+        notifyContentSizeChanged();
+    }
     const int tile_width = std::max(1, _tileSize.width());
     const int tile_height = std::max(1, _tileSize.height());
     const int tile_pixel_width = tile_width * 8;
@@ -1024,7 +1078,7 @@ void MapWidget::paintEvent(QPaintEvent* event)
         && crt_region_width > 0 && crt_region_width <= 2048
         && crt_region_height > 0 && crt_region_height <= 2048;
 
-    const int max_tiles = std::max(1, state->maxTiles());
+    const int max_tiles = std::max(1, state->maxTilesForBank(map_bank));
     const int total_banks = std::max(1, state->bankCount());
     const bool has_tile_animations = _animationPlaying && !state->animationSet().tileAnimations.empty();
     std::vector<std::vector<uint16_t>> animated_tile_luts_by_bank;
@@ -1463,8 +1517,9 @@ void MapWidget::paintEvent(QPaintEvent* event)
             if (_activeTerrainSetIndex >= 0
                 && static_cast<size_t>(_activeTerrainSetIndex) < sets.size()) {
                 const vchar64::TerrainSet& terrain_set = sets[static_cast<size_t>(_activeTerrainSetIndex)];
+                const int hovered_bank = state->effectiveBankForCell(*_hoverCell);
                 const bool bank_matches = (state->bankCount() <= 1)
-                    || (terrain_set.bankIndex == state->activeBankIndex());
+                    || (terrain_set.bankIndex == hovered_bank);
                 if (bank_matches
                     && _activeTerrainId > 0U
                     && static_cast<size_t>(_activeTerrainId) <= terrain_set.terrains.size()) {
@@ -1670,6 +1725,7 @@ void MapWidget::mousePressEvent(QMouseEvent* event)
         const bool is_stamp_capture = (event->button() == Qt::RightButton)
             && (_mode == PAINT_MODE || _mode == RECT_MODE || _mode == FILL_MODE);
         if (is_stamp_capture) {
+            SyncActiveBankForMapCell(*state, cell);
             _capturingStamp = true;
             _stampCaptureStart = cell;
             _selection.clear();
@@ -1677,19 +1733,32 @@ void MapWidget::mousePressEvent(QMouseEvent* event)
             const int picked_tile = state->getTileIndexFromMap(_cursorPos);
             _activeStamp = vchar64::TileStamp::fromSingleTile(
                 static_cast<uint16_t>(std::max(0, picked_tile)));
+            _syncingTileFromStamp = true;
             state->setTileIndex(picked_tile);
+            _syncingTileFromStamp = false;
         } else if ((QGuiApplication::keyboardModifiers() & Qt::ShiftModifier) != 0) {
             _selection.dragTo(_cursorPos, cell, _mapSize.width(), _mapSize.height());
         } else {
             _selection.clear();
             _cursorPos = cell;
-            if (_mode != TEXT_MODE || event->button() == Qt::RightButton) {
+            if (event->button() == Qt::RightButton) {
+                // Right-click eyedropper switches to the cell's bank first and
+                // guards `setTileIndex` with `_syncingTileFromStamp` so tile
+                // indices above a previously inspected bank's limit never clamp.
+                SyncActiveBankForMapCell(*state, cell);
                 const int picked_tile = state->getTileIndexFromMap(_cursorPos);
-                if (event->button() == Qt::RightButton) {
-                    _activeStamp = vchar64::TileStamp::fromSingleTile(
-                        static_cast<uint16_t>(std::max(0, picked_tile)));
-                }
+                _activeStamp = vchar64::TileStamp::fromSingleTile(
+                    static_cast<uint16_t>(std::max(0, picked_tile)));
+                _syncingTileFromStamp = true;
                 state->setTileIndex(picked_tile);
+                _syncingTileFromStamp = false;
+            } else if (_mode != TEXT_MODE) {
+                // Keep Inspect-mode decoupling intact: only push the clicked
+                // cell's tile into the Tileset dock when inspecting its bank.
+                const int picked_tile = state->getTileIndexFromMap(_cursorPos);
+                if (state->activeBankIndex() == state->effectiveBankForCell(_cursorPos)) {
+                    state->setTileIndex(picked_tile);
+                }
             }
         }
         reportSelectionSize();
@@ -1912,6 +1981,8 @@ void MapWidget::mouseReleaseEvent(QMouseEvent* event)
     }
     if (_draggingRect && state != nullptr) {
         const QRect rect = InclusiveCellRect(_rectStartCell, _rectCurrentCell);
+        SyncActiveBankForMapCell(*state, rect.topLeft());
+        _activeStamp.clampTiles(state->maxTilesForBank(state->effectiveBankForCell(rect.topLeft())));
         const bool filled = (QGuiApplication::keyboardModifiers() & Qt::ShiftModifier) == 0;
         const bool use_fast_rect_fill = filled
             && !_activeStamp.isMultiTile()
@@ -2011,8 +2082,10 @@ void MapWidget::keyPressEvent(QKeyEvent* event)
         break;
     case Qt::Key_Backspace:
     case Qt::Key_Delete: {
+        SyncActiveBankForMapCell(*state, _cursorPos);
+        const int map_bank = state->mapBankIndex();
         const int raw_space_code = static_cast<int>(ResolveTypedMapScreenCode(*state, 0x20U));
-        const int clear_tile = (raw_space_code >= 0 && raw_space_code < state->maxTiles())
+        const int clear_tile = (raw_space_code >= 0 && raw_space_code < state->maxTilesForBank(map_bank))
             ? raw_space_code
             : 0;
         if (_selection.active) {
@@ -2097,6 +2170,7 @@ void MapWidget::keyPressEvent(QKeyEvent* event)
         if (latin1_bytes.isEmpty()) {
             return;
         }
+        SyncActiveBankForMapCell(*state, _cursorPos);
         const quint8 ascii_code = static_cast<quint8>(static_cast<unsigned char>(latin1_bytes[0]));
         const quint8 screen_code = ResolveTypedMapScreenCode(*state, ascii_code);
         state->mapPaint(_cursorPos, static_cast<int>(screen_code), false);
@@ -2128,7 +2202,8 @@ void MapWidget::keyPressEvent(QKeyEvent* event)
         }
     }
 
-    if (_mode == SELECT_MODE && _cursorPos != old_cursor_pos) {
+    if (_mode == SELECT_MODE && _cursorPos != old_cursor_pos
+        && state->activeBankIndex() == state->effectiveBankForCell(_cursorPos)) {
         state->setTileIndex(state->getTileIndexFromMap(_cursorPos));
     }
 
@@ -2143,6 +2218,7 @@ void MapWidget::keyPressEvent(QKeyEvent* event)
 
     if ((_mode == PAINT_MODE || _mode == SELECT_MODE) && space_pressed) {
         if (!_highlightedCells.empty()) {
+            SyncActiveBankForMapCell(*state, _highlightedCells.front());
             std::vector<State::MapCellEdit> edits;
             edits.reserve(_highlightedCells.size());
             const uint16_t replacement = static_cast<uint16_t>(std::max(0, state->getTileIndex()));
@@ -2168,6 +2244,7 @@ void MapWidget::keyReleaseEvent(QKeyEvent* event)
     event->accept();
     if ((event->modifiers() & Qt::AltModifier) == 0) {
         if (State* state = _activeState.data()) {
+            SyncActiveBankForMapCell(*state, _cursorPos);
             state->mapPaint(_cursorPos, _altValue, false);
             _cursorPos += { +1, 0 };
             _cursorPos = QPoint(
@@ -2335,7 +2412,7 @@ void MapWidget::syncMinimapImage(const State& state)
         return;
     }
 
-    const bool use_per_char_colors = (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR);
+    const bool use_per_char_colors = (state.foregroundColorModeForMap() == State::FOREGROUND_COLOR_PER_CHAR);
     const QRgb background_rgb = Palette::getColor(state.getGlobalColorForPen(State::PEN_BACKGROUND)).rgb();
 
     // Sample one representative pixel per minimap pixel in O(thumbnail_width * thumbnail_height)
@@ -2438,8 +2515,8 @@ vchar64::TileStamp MapWidget::captureMapStamp(const State& state, const QRect& r
     const size_t count = static_cast<size_t>(stamp.width) * static_cast<size_t>(stamp.height);
     stamp.tiles.resize(count, uint16_t { 0U });
 
-    const bool capture_colors = (state.getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR);
-    const bool capture_screen = capture_colors && state.isBitmapMode();
+    const bool capture_colors = (state.foregroundColorModeForMap() == State::FOREGROUND_COLOR_PER_CHAR);
+    const bool capture_screen = capture_colors && state.isBitmapModeForMap();
     if (capture_colors) {
         stamp.colors.resize(count, State::TILE_COLORS_DEFAULT);
     }
@@ -2522,6 +2599,8 @@ State::MapCellEdit MapWidget::makeStampCellEdit(
 
 void MapWidget::paintStampAt(State& state, const QPoint& origin, bool mergeable)
 {
+    SyncActiveBankForMapCell(state, origin);
+    _activeStamp.clampTiles(state.maxTilesForBank(state.effectiveBankForCell(origin)));
     const bool shift_line = !mergeable
         && ((QGuiApplication::keyboardModifiers() & Qt::ShiftModifier) != 0)
         && _lastPaintAnchor.has_value()
@@ -2557,6 +2636,8 @@ void MapWidget::paintStampAt(State& state, const QPoint& origin, bool mergeable)
 
 void MapWidget::floodFillAt(State& state, const QPoint& cell)
 {
+    SyncActiveBankForMapCell(state, cell);
+    _activeStamp.clampTiles(state.maxTilesForBank(state.effectiveBankForCell(cell)));
     if (_activeStamp.isMultiTile()) {
         const uint16_t target_tile = static_cast<uint16_t>(state.getTileIndexFromMap(cell));
         const uint16_t sentinel = static_cast<uint16_t>((target_tile == 0U) ? 1U : 0U);
@@ -2582,6 +2663,8 @@ void MapWidget::floodFillAt(State& state, const QPoint& cell)
 
 bool MapWidget::paintTerrainAt(State& state, const QPoint& cell, bool erase, bool mergeable)
 {
+    SyncActiveBankForMapCell(state, cell);
+    const int cell_bank = state.effectiveBankForCell(cell);
     const std::vector<vchar64::TerrainSet>& sets = state.terrainSets();
     if (sets.empty()
         || _activeTerrainSetIndex < 0
@@ -2593,7 +2676,7 @@ bool MapWidget::paintTerrainAt(State& state, const QPoint& cell, bool erase, boo
         return false;
     }
     const vchar64::TerrainSet& active_set = sets[static_cast<size_t>(_activeTerrainSetIndex)];
-    if (state.bankCount() > 1 && active_set.bankIndex != state.activeBankIndex()) {
+    if (state.bankCount() > 1 && active_set.bankIndex != cell_bank) {
         if (!mergeable) {
             MainWindow::getInstance()->showMessageOnStatusBar(
                 tr("No Terrain Sets match the active Charset Bank."));
@@ -2621,7 +2704,7 @@ bool MapWidget::paintTerrainAt(State& state, const QPoint& cell, bool erase, boo
     const std::vector<vchar64::TerrainCellUpdate> updates = vchar64::ComputeTerrainPaintUpdates(
         state.map(),
         state.getMapSize(),
-        state.maxTiles(),
+        state.maxTilesForBank(cell_bank),
         active_set,
         cell,
         terrain_id,
@@ -2658,12 +2741,13 @@ void MapWidget::drawGhostTile(
         static_cast<qreal>(tile_pixel_width),
         static_cast<qreal>(tile_pixel_height));
 
+    const int map_bank = state.mapBankIndex();
     const int hovered_room = state.roomIndexForCell(cell);
     const int hovered_bank = state.effectiveBankForRoom(hovered_room);
     const bool hovered_has_room_colors = (hovered_room >= 0)
         && (state.roomColorOverride(-1, hovered_room) != nullptr);
     const bool force_direct_ghost = use_direct_viewport
-        || (hovered_bank != state.activeBankIndex())
+        || (hovered_bank != map_bank)
         || hovered_has_room_colors;
     const int clamped_tile = std::clamp(tile_index, 0, std::max(0, state.maxTilesForBank(hovered_bank) - 1));
 
@@ -2675,7 +2759,7 @@ void MapWidget::drawGhostTile(
             const int brush_foreground = use_per_char_colors
                 ? state.getGlobalColorForPen(State::PEN_FOREGROUND)
                 : -1;
-            const int brush_screen = (use_per_char_colors && state.isBitmapMode())
+            const int brush_screen = (use_per_char_colors && state.isBitmapModeForBank(hovered_bank))
                 ? static_cast<int>(
                       ((static_cast<unsigned int>(state.getGlobalColorForPen(State::PEN_MULTICOLOR1)) & 0x0FU) << 4U)
                       | (static_cast<unsigned int>(state.getGlobalColorForPen(State::PEN_MULTICOLOR2)) & 0x0FU))
@@ -2719,7 +2803,7 @@ void MapWidget::drawGhostTile(
         const QImage* brush_atlas = &_atlasCache.atlasImage();
         if (use_per_char_colors) {
             const int foreground_color = state.getGlobalColorForPen(State::PEN_FOREGROUND);
-            brush_atlas = &_atlasCache.atlasImageForColor(state, foreground_color);
+            brush_atlas = &_atlasCache.atlasImageForColor(state, foreground_color, -1, map_bank);
         }
         if (brush_atlas != nullptr && !brush_atlas->isNull()) {
             painter.save();
@@ -2804,7 +2888,7 @@ void MapWidget::paintMaterialVision(
                     const QPoint cell(col, row);
                     const int cell_bank = (state.bankCount() > 1)
                         ? state.effectiveBankForCell(cell)
-                        : state.activeBankIndex();
+                        : state.mapBankIndex();
                     const int tile_index = state.getTileIndexFromMap(cell);
                     const int char_index = state.getTileCharIndexForBank(cell_bank, tile_index, sx, sy);
                     if (char_index < 0) {
@@ -2837,7 +2921,7 @@ void MapWidget::paintMaterialVision(
             const QPoint cell(col, row);
             const int cell_bank = (state.bankCount() > 1)
                 ? state.effectiveBankForCell(cell)
-                : state.activeBankIndex();
+                : state.mapBankIndex();
             const int tile_index = state.getTileIndexFromMap(cell);
             const int base_x = col * tile_pixel_width;
             const int base_y = row * tile_pixel_height;
@@ -3093,12 +3177,12 @@ void MapWidget::paintCycledCharsetOverlay(
         return;
     }
 
-    const int active_chars = state.activeCharCount();
     const int total_banks = std::max(1, state.bankCount());
-    const State::ForegroundColorMode foreground_mode = state.getForegroundColorMode();
+    const int map_bank = state.mapBankIndex();
+    const State::ForegroundColorMode foreground_mode = state.foregroundColorModeForMap();
     const bool use_per_tile = (foreground_mode == State::FOREGROUND_COLOR_PER_TILE);
     const bool use_per_char = (foreground_mode == State::FOREGROUND_COLOR_PER_CHAR);
-    const bool is_bitmap = state.isBitmapMode();
+    const bool is_bitmap = state.isBitmapModeForMap();
     const int tile_pixel_width = tile_width * 8;
     const int tile_pixel_height = tile_height * 8;
 
@@ -3110,12 +3194,13 @@ void MapWidget::paintCycledCharsetOverlay(
         if (cycle.bankIndex < 0 || cycle.bankIndex >= total_banks) {
             continue;
         }
+        const int bank_chars = state.activeCharCountForBank(cycle.bankIndex);
         const int raw_char = static_cast<int>(cycle.charIndex);
-        if (raw_char < 0 || raw_char >= active_chars) {
+        if (raw_char < 0 || raw_char >= bank_chars) {
             continue;
         }
-        const int physical_char = state.effectiveCharIndex(raw_char);
-        if (physical_char < 0 || physical_char >= active_chars) {
+        const int physical_char = state.effectiveCharIndexForBank(cycle.bankIndex, raw_char);
+        if (physical_char < 0 || physical_char >= bank_chars) {
             continue;
         }
         const State::CharsetBuffer& charset = state.getCharsetBufferForBank(cycle.bankIndex);
@@ -3125,8 +3210,8 @@ void MapWidget::paintCycledCharsetOverlay(
         }
         const size_t bank_slot = static_cast<size_t>(cycle.bankIndex);
         if (has_cycled_char_by_bank[bank_slot].empty()) {
-            has_cycled_char_by_bank[bank_slot].assign(static_cast<size_t>(std::max(1, active_chars)), 0U);
-            cycled_glyph_by_bank[bank_slot].resize(static_cast<size_t>(std::max(1, active_chars)));
+            has_cycled_char_by_bank[bank_slot].assign(static_cast<size_t>(std::max(1, bank_chars)), 0U);
+            cycled_glyph_by_bank[bank_slot].resize(static_cast<size_t>(std::max(1, bank_chars)));
         }
         has_cycled_char_by_bank[bank_slot][static_cast<size_t>(physical_char)] = 1U;
         cycled_glyph_by_bank[bank_slot][static_cast<size_t>(physical_char)] = vchar64::EvaluateCycledCharGlyph(
@@ -3153,15 +3238,15 @@ void MapWidget::paintCycledCharsetOverlay(
 
     std::unordered_map<CycledGlyphCacheKey, QImage, CycledGlyphCacheKeyHash> rendered_glyphs;
     const bool has_multi_banks = (total_banks > 1);
-    const int active_bank = state.activeBankIndex();
     for (int row = start_row; row < end_row; ++row) {
         for (int col = start_col; col < end_col; ++col) {
             const QPoint cell(col, row);
-            const int cell_bank = has_multi_banks ? state.effectiveBankForCell(cell) : active_bank;
+            const int cell_bank = has_multi_banks ? state.effectiveBankForCell(cell) : map_bank;
             if (cell_bank < 0 || cell_bank >= total_banks
                 || bank_has_any_cycle[static_cast<size_t>(cell_bank)] == 0U) {
                 continue;
             }
+            const int bank_chars = state.activeCharCountForBank(cell_bank);
             const int raw_tile = state.getTileIndexFromMap(cell);
             if (raw_tile < 0) {
                 continue;
@@ -3190,11 +3275,11 @@ void MapWidget::paintCycledCharsetOverlay(
                 for (int sy = 0; sy < tile_height && !tile_has_cycled; ++sy) {
                     for (int sx = 0; sx < tile_width; ++sx) {
                         const int char_index = state.getTileCharIndexForBank(cell_bank, tile_index, sx, sy);
-                        if (char_index < 0 || char_index >= active_chars) {
+                        if (char_index < 0 || char_index >= bank_chars) {
                             continue;
                         }
-                        const int physical_char = state.effectiveCharIndex(char_index);
-                        if (physical_char >= 0 && physical_char < active_chars
+                        const int physical_char = state.effectiveCharIndexForBank(cell_bank, char_index);
+                        if (physical_char >= 0 && physical_char < bank_chars
                             && has_cycled_char[static_cast<size_t>(physical_char)] != 0U) {
                             tile_has_cycled = true;
                             break;
@@ -3217,11 +3302,11 @@ void MapWidget::paintCycledCharsetOverlay(
             for (int sy = 0; sy < tile_height; ++sy) {
                 for (int sx = 0; sx < tile_width; ++sx) {
                     const int char_index = state.getTileCharIndexForBank(cell_bank, tile_index, sx, sy);
-                    if (char_index < 0 || char_index >= active_chars) {
+                    if (char_index < 0 || char_index >= bank_chars) {
                         continue;
                     }
-                    const int physical_char = state.effectiveCharIndex(char_index);
-                    if (physical_char < 0 || physical_char >= active_chars
+                    const int physical_char = state.effectiveCharIndexForBank(cell_bank, char_index);
+                    if (physical_char < 0 || physical_char >= bank_chars
                         || has_cycled_char[static_cast<size_t>(physical_char)] == 0U) {
                         continue;
                     }
@@ -3246,7 +3331,8 @@ void MapWidget::paintCycledCharsetOverlay(
                             char_index,
                             tile_key,
                             -1,
-                            cell);
+                            cell,
+                            cell_bank);
                         rendered_it = rendered_glyphs.emplace(cache_key, std::move(glyph_image)).first;
                     }
 

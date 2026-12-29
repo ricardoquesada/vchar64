@@ -54,6 +54,19 @@ private:
     // Repopulates `_mapBankCombo` and `_roomBankCombo` after adding a new bank.
     void populateBankCombos();
 
+    // Updates per-map and per-room VIC-II register labels to match the staged
+    // map bank's Bitmap vs. Text/ECM mode.
+    void updatePenLabels();
+
+    // Resolves a real or staged-duplicate virtual bank index back to its
+    // underlying bank index on `_state` (`0..bankCount()-1`).
+    [[nodiscard]] int resolveVirtualBankSource(int bankIndex) const noexcept;
+
+    // Returns true when `bankIndex` (real or staged duplicate) shares
+    // `(characterMode, foregroundColorMode, tileProperties.size)` with
+    // `_stagedMapBankIndex`.
+    [[nodiscard]] bool isVirtualBankCompatibleWithStagedMap(int bankIndex) const noexcept;
+
     // Returns the total number of banks visible in the dialog (existing banks
     // plus staged bank duplications not yet committed to `_state`).
     [[nodiscard]] int totalVirtualBankCount() const noexcept;
@@ -73,6 +86,7 @@ private:
     QPointer<State> _state;
     QCheckBox* _resizeCurrentOnlyCheck = nullptr;
     QCheckBox* _colorOverrideCheck = nullptr;
+    std::array<QLabel*, State::PEN_MAX> _overridePenLabels { nullptr, nullptr, nullptr, nullptr, nullptr };
     std::array<QComboBox*, State::PEN_MAX> _overridePenCombos { nullptr, nullptr, nullptr, nullptr, nullptr };
     QCheckBox* _roomGridCheck = nullptr;
     QSpinBox* _roomGridWSpin = nullptr;
@@ -81,6 +95,7 @@ private:
     QSpinBox* _roomIndexSpin = nullptr;
     QLabel* _roomStatusLabel = nullptr;
     QCheckBox* _roomColorOverrideCheck = nullptr;
+    std::array<QLabel*, State::PEN_MAX> _roomPenLabels { nullptr, nullptr, nullptr, nullptr, nullptr };
     std::array<QComboBox*, State::PEN_MAX> _roomPenCombos { nullptr, nullptr, nullptr, nullptr, nullptr };
     QPushButton* _clearAllRoomColorsButton = nullptr;
     QComboBox* _mapBankCombo = nullptr;

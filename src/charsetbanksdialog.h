@@ -20,6 +20,7 @@ limitations under the License.
 #include <QDialog>
 #include <QPointer>
 
+class QComboBox;
 class QLabel;
 class QListWidget;
 class QPushButton;
@@ -45,6 +46,17 @@ public:
         int assignToMap = -1,
         int assignToRoom = -1);
 
+    // Imports `filename` directly as a new Text charset bank on `state`
+    // (without opening a file dialog), guaranteeing Bitmap active banks never
+    // leak Bitmap mode onto imported 8x8 charsets. Returns the created bank
+    // index, or -1 on error.
+    static int importCharsetFileAsBank(
+        State* state,
+        const QString& filename,
+        QWidget* parent = nullptr,
+        int assignToMap = -1,
+        int assignToRoom = -1);
+
 private:
     void rebuildBankList(int selectRow = -1);
     void updateButtonStates();
@@ -60,6 +72,7 @@ private:
     QPointer<State> _state;
     QListWidget* _bankList = nullptr;
     QLabel* _summaryLabel = nullptr;
+    QComboBox* _newBankModeCombo = nullptr;
     QPushButton* _btnInspect = nullptr;
     QPushButton* _btnDuplicate = nullptr;
     QPushButton* _btnNewBlank = nullptr;

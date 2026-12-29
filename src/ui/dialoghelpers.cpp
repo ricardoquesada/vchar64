@@ -78,7 +78,7 @@ int ResolveOwningTileIndex(const State* state, int char_index, int bank_index) n
     const int resolved_bank = (bank_index >= 0 && bank_index < bank_count)
         ? bank_index
         : std::clamp(state->activeBankIndex(), 0, bank_count - 1);
-    const State::TileProperties tile_properties = state->tileProperties();
+    const State::TileProperties tile_properties = state->tilePropertiesForBank(resolved_bank);
     const int chars_per_tile = std::max(1, tile_properties.size.width()) * std::max(1, tile_properties.size.height());
     if (tile_properties.layoutMode == State::TILE_LAYOUT_FORMULA && tile_properties.interleaved == 1 && chars_per_tile > 0) {
         const int candidate = char_index / chars_per_tile;

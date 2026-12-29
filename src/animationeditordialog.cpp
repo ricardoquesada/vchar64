@@ -168,7 +168,7 @@ using ::vchar64::ui::ResolveOwningTileIndex;
     if (tile_index < 0 || tile_index >= state->maxTilesForBank(resolved_bank)) {
         return out;
     }
-    const State::TileProperties props = state->tileProperties();
+    const State::TileProperties props = state->tilePropertiesForBank(resolved_bank);
     const int tile_width = std::max(1, props.size.width());
     const int tile_height = std::max(1, props.size.height());
     QImage img(tile_width * 8, tile_height * 8, QImage::Format_ARGB32);
@@ -210,10 +210,13 @@ using ::vchar64::ui::ResolveOwningTileIndex;
 {
     QPixmap out(edge_px, edge_px);
     out.fill(QColor(22, 23, 27));
-    if (state == nullptr || char_index < 0 || char_index >= state->activeCharCount()) {
+    if (state == nullptr) {
         return out;
     }
     const int resolved_bank = ResolveAnimationBankIndex(state, bank_index);
+    if (char_index < 0 || char_index >= state->activeCharCountForBank(resolved_bank)) {
+        return out;
+    }
     QImage img(8, 8, QImage::Format_ARGB32);
     const int owning_tile = ResolveOwningTileIndex(state, char_index, resolved_bank);
     DocumentImageRenderer::drawCharToImage(*state, img, 0, 0, char_index, owning_tile, false, -1, -1, -1, resolved_bank);
@@ -584,7 +587,7 @@ private:
     void rebuildCache()
     {
         _thumbnails.clear();
-        const int char_count = (_state != nullptr) ? std::max(0, _state->activeCharCount()) : 0;
+        const int char_count = (_state != nullptr) ? std::max(0, _state->activeCharCountForBank(_bankIndex)) : 0;
         _thumbnails.reserve(static_cast<size_t>(char_count));
         for (int char_index = 0; char_index < char_count; ++char_index) {
             _thumbnails.push_back(RenderCharThumbnail(_state, char_index, kCharPickerCellPx, _bankIndex));
@@ -644,8 +647,9 @@ AnimationEditorDialog::AnimationEditorDialog(const State* state, QWidget* parent
     setMinimumSize(760, 560);
 
     const QFont mono_font = QFontDatabase::systemFont(QFontDatabase::FixedFont);
-    const int max_tile = (state != nullptr) ? std::max(0, state->maxTiles() - 1) : 255;
-    const int max_char = (state != nullptr) ? std::max(0, state->activeCharCount() - 1) : 255;
+    const int initial_bank = ResolveAnimationBankIndex(state, -1);
+    const int max_tile = (state != nullptr) ? std::max(0, state->maxTilesForBank(initial_bank) - 1) : 255;
+    const int max_char = (state != nullptr) ? std::max(0, state->activeCharCountForBank(initial_bank) - 1) : 255;
 
     QVBoxLayout* const root = new QVBoxLayout(this);
     root->setSpacing(8);
@@ -1513,8 +1517,11 @@ void AnimationEditorDialog::onDuplicateCycle()
     }
     vchar64::CharCycleAnimation copy = _animSet.charCycles[static_cast<size_t>(row)];
     copy.name = copy.name.isEmpty() ? tr("Copy") : tr("%1 Copy").arg(copy.name);
-    if (_state != nullptr && static_cast<int>(copy.charIndex) + 1 < _state->activeCharCount()) {
-        copy.charIndex = static_cast<uint16_t>(copy.charIndex + 1U);
+    if (_state != nullptr) {
+        const int cycle_bank = ResolveAnimationBankIndex(_state, copy.bankIndex);
+        if (static_cast<int>(copy.charIndex) + 1 < _state->activeCharCountForBank(cycle_bank)) {
+            copy.charIndex = static_cast<uint16_t>(copy.charIndex + 1U);
+        }
     }
     _animSet.charCycles.push_back(std::move(copy));
     refreshCycleList(static_cast<int>(_animSet.charCycles.size()) - 1);
@@ -1825,6 +1832,10 @@ void AnimationEditorDialog::syncCycleEditors()
     if (is_valid) {
         const vchar64::CharCycleAnimation& cycle = _animSet.charCycles[static_cast<size_t>(row)];
         const int cycle_bank = ResolveAnimationBankIndex(_state, cycle.bankIndex);
+        const int bank_max_char = (_state != nullptr)
+            ? std::max(0, _state->activeCharCountForBank(cycle_bank) - 1)
+            : 255;
+        _cycleCharSpin->setRange(0, bank_max_char);
         if (_charPicker != nullptr) {
             _charPicker->setBankIndex(cycle_bank);
         }
@@ -1854,8 +1865,13 @@ void AnimationEditorDialog::syncCycleEditors()
         const int loop_ms = step_ms * steps;
         _cycleTimingLabel->setText(tr("%1 ms/step · %2 ms/loop (%3 steps)").arg(step_ms).arg(loop_ms).arg(steps));
     } else {
+        const int default_bank = ResolveAnimationBankIndex(_state, -1);
+        const int default_max_char = (_state != nullptr)
+            ? std::max(0, _state->activeCharCountForBank(default_bank) - 1)
+            : 255;
+        _cycleCharSpin->setRange(0, default_max_char);
         if (_charPicker != nullptr) {
-            _charPicker->setBankIndex(ResolveAnimationBankIndex(_state, -1));
+            _charPicker->setBankIndex(default_bank);
         }
         _cycleNameEdit->clear();
         _cycleCharSpin->setValue(0);
@@ -2013,7 +2029,7 @@ void AnimationEditorDialog::updatePreviewPixmap()
                     : tr("No frames"));
 
             const int anim_bank = ResolveAnimationBankIndex(_state, animation.bankIndex);
-            const State::TileProperties tile_properties = _state->tileProperties();
+            const State::TileProperties tile_properties = _state->tilePropertiesForBank(anim_bank);
             const int tile_width = std::max(1, tile_properties.size.width());
             const int tile_height = std::max(1, tile_properties.size.height());
             preview_image = QImage(tile_width * 8, tile_height * 8, QImage::Format_ARGB32);
@@ -2042,7 +2058,7 @@ void AnimationEditorDialog::updatePreviewPixmap()
             const vchar64::CharCycleAnimation& cycle = _animSet.charCycles[static_cast<size_t>(row)];
             const int cycle_bank = ResolveAnimationBankIndex(_state, cycle.bankIndex);
             const int char_index = static_cast<int>(cycle.charIndex);
-            const int physical_char = _state->effectiveCharIndex(char_index);
+            const int physical_char = _state->effectiveCharIndexForBank(cycle_bank, char_index);
             const State::CharsetBuffer& bank_charset = _state->getCharsetBufferForBank(cycle_bank);
             std::array<uint8_t, 8> source_glyph { };
             if (physical_char >= 0) {
@@ -2204,7 +2220,11 @@ void AnimationEditorDialog::addCycleForChar(uint16_t char_index)
     cycle.charIndex = char_index;
     cycle.direction = vchar64::CycleDirection::kDown;
     cycle.intervalFrames = 4U;
-    cycle.multicolor = (_state != nullptr) && _state->isMulticolorMode();
+    const State::CharacterMode cycle_mode = (_state != nullptr)
+        ? _state->characterModeForBank(cycle.bankIndex)
+        : State::CHARACTER_MODE_HIRES;
+    cycle.multicolor = (cycle_mode == State::CHARACTER_MODE_MULTICOLOR)
+        || (cycle_mode == State::CHARACTER_MODE_BITMAP_MULTICOLOR);
     _animSet.charCycles.push_back(std::move(cycle));
     refreshCycleList(static_cast<int>(_animSet.charCycles.size()) - 1);
     updateTabTitles();
