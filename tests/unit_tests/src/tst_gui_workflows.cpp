@@ -12173,6 +12173,7 @@ void TestGuiWorkflows::testWave3WidgetsSecurityDialogsAndBankSafety()
 {
     // 1. #43 Security: POSIX `#` comment at word start does not desynchronize quote
     //    tracking and does not expand macros inside comments.
+#ifndef Q_OS_WIN
     {
         const QString cmd = ExternalCommand::expandMacros(
             QStringLiteral("echo hi # comment with 'unclosed quote and %projectfile\necho %projectfile"),
@@ -12185,6 +12186,7 @@ void TestGuiWorkflows::testWave3WidgetsSecurityDialogsAndBankSafety()
         QVERIFY(lines[0].contains(QStringLiteral("# comment with 'unclosed quote and %projectfile")));
         QVERIFY(lines[1].contains(QStringLiteral("'/tmp/a b;id.vchar64proj'")));
     }
+#endif
 
     // 2. Audit 1 & #51: Direct TilesetWidget behavioral tests (jitter guard, Shift+Arrow
     //    stampSelected sync, and partial final-row clamping).
