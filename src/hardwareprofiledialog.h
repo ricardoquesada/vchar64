@@ -36,8 +36,8 @@ public:
     explicit HardwareProfileDialog(const State* state, QWidget* parent = nullptr);
     ~HardwareProfileDialog() override = default;
 
-    [[nodiscard]] vchar64::HardwarePlatform selectedPlatform() const noexcept;
-    [[nodiscard]] bool applyPaletteRequested() const noexcept;
+    [[nodiscard]] vchar64::HardwarePlatform selectedPlatform() const;
+    [[nodiscard]] bool applyPaletteRequested() const;
 
 private slots:
     void onPlatformChanged(int index);

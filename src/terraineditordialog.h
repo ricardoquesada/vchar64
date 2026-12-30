@@ -71,8 +71,9 @@ private:
     void addTerrainSet(vchar64::TerrainMatchType matchType);
     void renameCurrentSet();
     void renameCurrentTerrain();
-    void rebuildSetList(int selectIndex);
+    void rebuildSetList(int selectIndex, int selectTerrainIndex = 0);
     void rebuildTerrainList(int selectTerrainIndex);
+    void refreshMasksInPlace();
     void syncContextWidgets();
     void updateEmptyTilePreview();
     void updateCoverageLabel();

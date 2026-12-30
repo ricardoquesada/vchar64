@@ -26,6 +26,7 @@ limitations under the License.
 #include <utility>
 #include <vector>
 
+#include <QCache>
 #include <QCheckBox>
 #include <QColor>
 #include <QColorDialog>
@@ -35,7 +36,6 @@ limitations under the License.
 #include <QFont>
 #include <QFrame>
 #include <QHBoxLayout>
-#include <QHash>
 #include <QIcon>
 #include <QImage>
 #include <QInputDialog>
@@ -65,6 +65,7 @@ limitations under the License.
 #include <QString>
 #include <QVBoxLayout>
 #include <QWidget>
+#include <Qt>
 #include <QtGlobal>
 
 #include "core/documentimagerenderer.h"
@@ -78,7 +79,7 @@ constexpr int kDefaultTileDrawPixels = 60;
 constexpr int kFooterStripHeight = 15;
 constexpr int kCanvasPadding = 6;
 constexpr int kTilesetColumns = 8;
-constexpr int kMaxCachedThumbnails = 256;
+constexpr int kMaxCachedThumbnails = 512;
 constexpr int kMaxCachedThumbEdge = 96;
 
 constexpr int kPatternMatrixCols = 4;
@@ -273,9 +274,9 @@ void DrawPatternSchematic(
         QRect(rect.left(), rect.top() + half_h, half_w, rect.height() - half_h),
         QRect(rect.left() + half_w, rect.top() + half_h, rect.width() - half_w, rect.height() - half_h),
     } };
-    for (size_t i = 0U; i < 4U; ++i) {
-        if ((bits & (1U << i)) != 0U) {
-            painter.fillRect(quads[i], fill);
+    for (size_t corner_index = 0U; corner_index < 4U; ++corner_index) {
+        if ((bits & (1U << corner_index)) != 0U) {
+            painter.fillRect(quads[corner_index], fill);
         }
     }
     painter.setPen(outline);
@@ -389,22 +390,22 @@ void DrawTileMaskOverlay(
         QRect(art_rect.right() - marker, art_rect.bottom() - marker, marker, marker),
     } };
 
-    for (size_t i = 0U; i < 4U; ++i) {
-        const uint8_t terrain_id = mask.sides[i];
+    for (size_t corner_index = 0U; corner_index < 4U; ++corner_index) {
+        const uint8_t terrain_id = mask.sides[corner_index];
         if (terrain_id == 0U || static_cast<size_t>(terrain_id) > set.terrains.size()) {
             continue;
         }
         const QColor color = set.terrains[static_cast<size_t>(terrain_id - 1U)].color;
         QColor wash = color;
         wash.setAlpha(strong_tint ? 150 : 65);
-        painter.fillRect(quads[i], wash);
+        painter.fillRect(quads[corner_index], wash);
 
         QColor pin_fill = color;
         pin_fill.setAlpha(240);
-        painter.fillRect(corner_pins[i], pin_fill);
+        painter.fillRect(corner_pins[corner_index], pin_fill);
         painter.setPen(QColor(12, 12, 12, 220));
         painter.setBrush(Qt::NoBrush);
-        painter.drawRect(corner_pins[i].adjusted(0, 0, -1, -1));
+        painter.drawRect(corner_pins[corner_index].adjusted(0, 0, -1, -1));
     }
 }
 
@@ -432,10 +433,10 @@ struct PatternMatchInfo {
         } else {
             uint8_t bits = 0U;
             bool only_target_or_zero = true;
-            for (size_t i = 0U; i < 4U; ++i) {
-                if (mask.sides[i] == terrain_id) {
-                    bits = static_cast<uint8_t>(bits | (1U << i));
-                } else if (mask.sides[i] != 0U) {
+            for (size_t corner_index = 0U; corner_index < 4U; ++corner_index) {
+                if (mask.sides[corner_index] == terrain_id) {
+                    bits = static_cast<uint8_t>(bits | (1U << corner_index));
+                } else if (mask.sides[corner_index] != 0U) {
                     only_target_or_zero = false;
                     break;
                 }
@@ -462,16 +463,30 @@ struct PatternMatchInfo {
     vchar64::TerrainTileMask mask;
     if (match_type == vchar64::TerrainMatchType::kEdge4) {
         mask.baseTerrain = terrain_id;
-        for (size_t i = 0U; i < 4U; ++i) {
-            mask.sides[i] = ((pattern_bits & (1U << i)) != 0U) ? terrain_id : uint8_t { 0U };
+        for (size_t corner_index = 0U; corner_index < 4U; ++corner_index) {
+            mask.sides[corner_index] = ((pattern_bits & (1U << corner_index)) != 0U) ? terrain_id : uint8_t { 0U };
         }
     } else {
         mask.baseTerrain = 0U;
-        for (size_t i = 0U; i < 4U; ++i) {
-            mask.sides[i] = ((pattern_bits & (1U << i)) != 0U) ? terrain_id : uint8_t { 0U };
+        for (size_t corner_index = 0U; corner_index < 4U; ++corner_index) {
+            mask.sides[corner_index] = ((pattern_bits & (1U << corner_index)) != 0U) ? terrain_id : uint8_t { 0U };
         }
     }
     return mask;
+}
+
+// Formats a single terrain list row label including live pattern coverage.
+[[nodiscard]] QString FormatTerrainListLabel(
+    const vchar64::TerrainSet& set,
+    size_t terrain_index)
+{
+    const int covered = set.coveredPatternCount(static_cast<uint8_t>(terrain_index + 1U));
+    const int total_patterns = (set.matchType == vchar64::TerrainMatchType::kCorner4) ? 15 : 16;
+    return QStringLiteral("%1: %2 (%3/%4)")
+        .arg(terrain_index + 1U)
+        .arg(set.terrains[terrain_index].name)
+        .arg(covered)
+        .arg(total_patterns);
 }
 
 } // namespace
@@ -484,10 +499,11 @@ public:
         : _state(&state)
         , _bankIndex(state.activeBankIndex())
     {
+        _cache.setMaxCost(kMaxCachedThumbnails);
         _maxTiles = std::max(1, state.maxTilesForBank(_bankIndex));
-        const State::TileProperties props = state.tilePropertiesForBank(_bankIndex);
-        _tileWidth = std::max(1, props.size.width());
-        _tileHeight = std::max(1, props.size.height());
+        const State::TileProperties tile_properties = state.tilePropertiesForBank(_bankIndex);
+        _tileWidth = std::max(1, tile_properties.size.width());
+        _tileHeight = std::max(1, tile_properties.size.height());
     }
 
     void setBankIndex(int bank_index)
@@ -498,11 +514,11 @@ public:
         const int next_max_tiles = (!_state.isNull())
             ? std::max(1, _state->maxTilesForBank(clamped_bank))
             : _maxTiles;
-        const State::TileProperties next_props = (!_state.isNull())
+        const State::TileProperties next_tile_properties = (!_state.isNull())
             ? _state->tilePropertiesForBank(clamped_bank)
             : State::TileProperties { QSize(_tileWidth, _tileHeight), 1 };
-        const int next_tile_width = std::max(1, next_props.size.width());
-        const int next_tile_height = std::max(1, next_props.size.height());
+        const int next_tile_width = std::max(1, next_tile_properties.size.width());
+        const int next_tile_height = std::max(1, next_tile_properties.size.height());
         if (clamped_bank == _bankIndex
             && next_max_tiles == _maxTiles
             && next_tile_width == _tileWidth
@@ -526,19 +542,14 @@ public:
         return _maxTiles;
     }
 
-    // Lazily rasterizes `tile_index` into a bounded cache capped at
+    // Lazily rasterizes `tile_index` into a bounded LRU cache capped at
     // `kMaxCachedThumbEdge` pixels per side so arbitrary 4096-tile projects
     // stay within a few megabytes of memory and zoom changes cost zero reallocs.
-    [[nodiscard]] const QImage& imageForTile(int tile_index)
+    [[nodiscard]] QImage imageForTile(int tile_index)
     {
         const int clamped = std::clamp(tile_index, 0, std::max(0, _maxTiles - 1));
-        const auto cached = _cache.constFind(clamped);
-        if (cached != _cache.constEnd()) {
-            return cached.value();
-        }
-
-        if (_cache.size() >= kMaxCachedThumbnails) {
-            _cache.clear();
+        if (const QImage* const cached = _cache.object(clamped)) {
+            return *cached;
         }
 
         const int tile_px_w = _tileWidth * 8;
@@ -575,12 +586,13 @@ public:
                 result = _scratch.copy();
             }
         }
-        return _cache.insert(clamped, std::move(result)).value();
+        _cache.insert(clamped, new QImage(result));
+        return result;
     }
 
 private:
     QPointer<const State> _state;
-    QHash<int, QImage> _cache;
+    QCache<int, QImage> _cache;
     QImage _scratch;
     int _bankIndex = 0;
     int _maxTiles = 1;
@@ -606,6 +618,9 @@ public:
     {
         _terrainSet = set;
         _activeTerrainId = active_terrain_id;
+        _dragActive = false;
+        _lastDragTile = -1;
+        _lastDragZone = -1;
         const int next_max = (_thumbnails != nullptr) ? std::max(1, _thumbnails->maxTiles()) : 1;
         if (next_max != _maxTiles) {
             _maxTiles = next_max;
@@ -625,10 +640,20 @@ public:
     {
         _terrainSet = nullptr;
         _thumbnails = nullptr;
+        _dragActive = false;
+        _lastDragTile = -1;
+        _lastDragZone = -1;
         onMasksChanged = nullptr;
         onSelectedTileChanged = nullptr;
         onEmptyTilePicked = nullptr;
         onHoverHintChanged = nullptr;
+    }
+
+    // Re-emits the hover hint for the current cursor cell (or default tip when
+    // not hovered) without losing active hover context.
+    void refreshHoverHint()
+    {
+        emitHoverHint();
     }
 
     void setTileDrawSize(int pixels)
@@ -1401,6 +1426,7 @@ protected:
 
         if (_terrainSet->matchType == vchar64::TerrainMatchType::kCorner4 && bits == 0x00U) {
             _terrainSet->emptyTile = selected_key;
+            _terrainSet->tileMasks.erase(selected_key);
             if (onMasksChanged) {
                 onMasksChanged();
             }
@@ -1851,6 +1877,7 @@ TerrainEditorDialog::TerrainEditorDialog(const State& state, QWidget* parent)
     editor_layout->addWidget(_tilesetScrollArea, 1);
 
     _hoverHintLabel = new QLabel(editor_page);
+    _hoverHintLabel->setTextFormat(Qt::PlainText);
     _hoverHintLabel->setWordWrap(true);
     editor_layout->addWidget(_hoverHintLabel);
 
@@ -2117,8 +2144,7 @@ TerrainEditorDialog::TerrainEditorDialog(const State& state, QWidget* parent)
     });
 
     _canvas->onMasksChanged = [this]() {
-        const int selected_row = _terrainList->currentRow();
-        rebuildTerrainList(selected_row);
+        refreshMasksInPlace();
     };
     _canvas->onSelectedTileChanged = [this](int tile_index) {
         _patternMatrix->setContext(currentSet(), selectedTerrainId(), tile_index);
@@ -2230,12 +2256,16 @@ void TerrainEditorDialog::renameCurrentSet()
     if (set == nullptr) {
         return;
     }
+    const int selected_terrain_row = _terrainList->currentRow();
     bool accepted = false;
     const QString renamed = QInputDialog::getText(
         this, tr("Rename Terrain Set"), tr("Name:"), QLineEdit::Normal, set->name, &accepted);
-    if (accepted && !renamed.trimmed().isEmpty()) {
-        set->name = vchar64::TerrainSet::sanitizeName(renamed);
-        rebuildSetList(_setList->currentRow());
+    const QString sanitized = vchar64::TerrainSet::sanitizeName(renamed);
+    if (accepted && !sanitized.isEmpty()) {
+        if (vchar64::TerrainSet* const active_set = currentSet()) {
+            active_set->name = sanitized;
+            rebuildSetList(_setList->currentRow(), selected_terrain_row);
+        }
     }
 }
 
@@ -2254,13 +2284,17 @@ void TerrainEditorDialog::renameCurrentTerrain()
         QLineEdit::Normal,
         set->terrains[static_cast<size_t>(row)].name,
         &accepted);
-    if (accepted && !renamed.trimmed().isEmpty()) {
-        set->terrains[static_cast<size_t>(row)].name = vchar64::TerrainSet::sanitizeName(renamed);
-        rebuildTerrainList(row);
+    const QString sanitized = vchar64::TerrainSet::sanitizeName(renamed);
+    if (accepted && !sanitized.isEmpty()) {
+        if (vchar64::TerrainSet* const active_set = currentSet();
+            active_set != nullptr && row >= 0 && static_cast<size_t>(row) < active_set->terrains.size()) {
+            active_set->terrains[static_cast<size_t>(row)].name = sanitized;
+            rebuildTerrainList(row);
+        }
     }
 }
 
-void TerrainEditorDialog::rebuildSetList(int select_index)
+void TerrainEditorDialog::rebuildSetList(int select_index, int select_terrain_index)
 {
     const QSignalBlocker blocker(_setList);
     _setList->clear();
@@ -2273,7 +2307,7 @@ void TerrainEditorDialog::rebuildSetList(int select_index)
     if (select_index >= 0 && select_index < _setList->count()) {
         _setList->setCurrentRow(select_index);
     }
-    rebuildTerrainList(0);
+    rebuildTerrainList(select_terrain_index);
 }
 
 void TerrainEditorDialog::rebuildTerrainList(int select_terrain_index)
@@ -2294,18 +2328,12 @@ void TerrainEditorDialog::rebuildTerrainList(int select_terrain_index)
         _emptyTileSpin->setValue(std::clamp(static_cast<int>(set->emptyTile), 0, bank_max_tiles - 1));
     }
 
-    for (size_t i = 0U; i < set->terrains.size(); ++i) {
+    for (size_t terrain_index = 0U; terrain_index < set->terrains.size(); ++terrain_index) {
         QPixmap swatch(12, 12);
-        swatch.fill(set->terrains[i].color);
-        const int covered = set->coveredPatternCount(static_cast<uint8_t>(i + 1U));
-        const int total_patterns = (set->matchType == vchar64::TerrainMatchType::kCorner4) ? 15 : 16;
+        swatch.fill(set->terrains[terrain_index].color);
         auto* const item = new QListWidgetItem(
             QIcon(swatch),
-            QStringLiteral("%1: %2 (%3/%4)")
-                .arg(i + 1U)
-                .arg(set->terrains[i].name)
-                .arg(covered)
-                .arg(total_patterns));
+            FormatTerrainListLabel(*set, terrain_index));
         _terrainList->addItem(item);
     }
     if (select_terrain_index >= 0 && select_terrain_index < _terrainList->count()) {
@@ -2315,6 +2343,28 @@ void TerrainEditorDialog::rebuildTerrainList(int select_terrain_index)
     }
 
     syncContextWidgets();
+}
+
+void TerrainEditorDialog::refreshMasksInPlace()
+{
+    vchar64::TerrainSet* const set = currentSet();
+    if (set == nullptr) {
+        return;
+    }
+    if (_terrainList->count() != static_cast<int>(set->terrains.size())) {
+        rebuildTerrainList(_terrainList->currentRow());
+        return;
+    }
+    for (size_t terrain_index = 0U; terrain_index < set->terrains.size(); ++terrain_index) {
+        if (QListWidgetItem* const item = _terrainList->item(static_cast<int>(terrain_index))) {
+            item->setText(FormatTerrainListLabel(*set, terrain_index));
+        }
+    }
+    _canvas->update();
+    _patternMatrix->update();
+    _sandbox->update();
+    updateCoverageLabel();
+    updateActionStates();
 }
 
 void TerrainEditorDialog::syncContextWidgets()
@@ -2333,9 +2383,7 @@ void TerrainEditorDialog::syncContextWidgets()
     updateEmptyTilePreview();
     updateCoverageLabel();
     updateActionStates();
-    if (_canvas->onHoverHintChanged) {
-        _canvas->onHoverHintChanged(QString());
-    }
+    _canvas->refreshHoverHint();
 }
 
 void TerrainEditorDialog::updateEmptyTilePreview()
@@ -2362,18 +2410,18 @@ void TerrainEditorDialog::updateCoverageLabel()
         return;
     }
     const int covered = set->coveredPatternCount(static_cast<uint8_t>(terrain_id));
-    const QString& terrain_name = set->terrains[static_cast<size_t>(terrain_id - 1)].name;
+    const QString escaped_name = set->terrains[static_cast<size_t>(terrain_id - 1)].name.toHtmlEscaped();
     if (set->matchType == vchar64::TerrainMatchType::kCorner4) {
         if (covered >= 15) {
             _coverageLabel->setText(
                 tr("Coverage for \"%1\": <b>15 / 15</b> + Erase Tile #%2 (complete set!).")
-                    .arg(terrain_name)
+                    .arg(escaped_name)
                     .arg(set->emptyTile));
         } else {
             const int missing = 15 - covered;
             _coverageLabel->setText(
                 tr("Coverage for \"%1\": <b>%2 / 15</b> + Erase Tile #%3 (%4 missing — partial sets auto-match nearest neighbor).")
-                    .arg(terrain_name)
+                    .arg(escaped_name)
                     .arg(covered)
                     .arg(set->emptyTile)
                     .arg(missing));
@@ -2382,12 +2430,12 @@ void TerrainEditorDialog::updateCoverageLabel()
     }
     if (covered >= 16) {
         _coverageLabel->setText(
-            tr("Coverage for \"%1\": <b>16 / 16</b> (complete set!).").arg(terrain_name));
+            tr("Coverage for \"%1\": <b>16 / 16</b> (complete set!).").arg(escaped_name));
     } else {
         const int missing = 16 - covered;
         _coverageLabel->setText(
             tr("Coverage for \"%1\": <b>%2 / 16</b> (%3 missing — partial sets auto-match nearest neighbor).")
-                .arg(terrain_name)
+                .arg(escaped_name)
                 .arg(covered)
                 .arg(missing));
     }

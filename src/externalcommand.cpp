@@ -55,7 +55,6 @@ void AppendWindowsInsideDoubleQuotes(
     }
     for (const QChar ch : raw_value) {
         if (ch == QLatin1Char('\r') || ch == QLatin1Char('\n')) {
-            pending_backslashes = 0;
             continue;
         }
         if (ch == QLatin1Char('\\')) {

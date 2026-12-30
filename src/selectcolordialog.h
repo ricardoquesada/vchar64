@@ -49,7 +49,12 @@ public:
     explicit SelectColorDialog(QWidget* parent = nullptr);
     ~SelectColorDialog() override;
 
-    // Highlights colorIndex (0..15) and emits colorSelected() when changed.
+    // Restricts selectable swatches to `[0, count)` (clamped to `[1, 16]`),
+    // disabling and dimming out-of-range swatches.
+    void setMaxSelectableColors(int count);
+
+    // Highlights colorIndex (`0.._maxSelectableColors - 1`) and emits
+    // colorSelected() when changed.
     void setCurrentColor(int colorIndex);
 
     // Returns the currently highlighted C64 color index (0..15, or -1 if
@@ -75,6 +80,7 @@ protected:
 private:
     Ui::SelectColorDialog* ui = nullptr;
     int _selectedColor = -1;
+    int _maxSelectableColors = 16;
     std::array<ColorRectWidget*, 16> _widgets { };
 };
 

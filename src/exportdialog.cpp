@@ -54,6 +54,7 @@ limitations under the License.
 #include <QStringList>
 #include <QVariant>
 #include <QWidget>
+#include <Qt>
 #include <QtGlobal>
 
 #include "core/asmdialect.h"
@@ -141,13 +142,22 @@ constexpr size_t kPrgHeaderBytes = 2U;
 }
 
 // Formats a PRG C64 memory range tooltip for `load_address` and `payload_bytes`,
-// warning if the payload extends past $FFFF.
-[[nodiscard]] QString FormatPrgRangeTooltip(uint16_t load_address, size_t payload_bytes)
+// warning if the payload extends past $FFFF (or noting variable RLE output size
+// when `is_rle_compressed` is true).
+[[nodiscard]] QString FormatPrgRangeTooltip(
+    uint16_t load_address,
+    size_t payload_bytes,
+    bool is_rle_compressed = false)
 {
     const QString start_hex = FormatHexAddress(load_address);
     const QString payload_text = FormatByteCount(payload_bytes);
     if (payload_bytes == 0U) {
         return ExportDialog::tr("Loads at %1 (2-byte PRG header)").arg(start_hex);
+    }
+
+    if (is_rle_compressed) {
+        return ExportDialog::tr("Loads at %1 (%2 uncompressed; RLE output size may vary + %3 PRG header)")
+            .arg(start_hex, payload_text, FormatByteCount(kPrgHeaderBytes));
     }
 
     const uint64_t end_address = static_cast<uint64_t>(load_address) + static_cast<uint64_t>(payload_bytes) - 1ULL;
@@ -231,15 +241,18 @@ struct AssetRowPreview {
     bool per_bank_multi_file = false;
     bool total_bytes_summed = false;
     size_t payload_bytes = 0U;
+    size_t max_single_file_bytes = 0U;
     QString extra_address_tooltip;
 };
 
-// Summarizes per-bank byte totals, noting whether every bank produces the exact
-// same payload size so homogeneous projects keep "N × X B" formatting while
-// heterogeneous projects show the exact summed byte total across all banks.
+// Summarizes per-bank or per-map byte totals, noting whether every file
+// produces the exact same payload size so homogeneous projects keep "N × X B"
+// formatting while heterogeneous projects show the exact summed byte total
+// across all files and check PRG load ranges against `max_single_file_bytes`.
 struct BankByteTotals {
     size_t first_bank_bytes = 0U;
     size_t total_bytes = 0U;
+    size_t max_single_file_bytes = 0U;
     bool all_banks_uniform = true;
 };
 
@@ -256,6 +269,7 @@ template <typename SizeForBankFn>
             totals.all_banks_uniform = false;
         }
         totals.total_bytes += bank_bytes;
+        totals.max_single_file_bytes = std::max(totals.max_single_file_bytes, bank_bytes);
     }
     return totals;
 }
@@ -297,6 +311,7 @@ void UpdateAssetRow(
     const QString& actual_base_path,
     bool has_valid_destination,
     bool is_prg,
+    bool rle_enabled,
     int map_count,
     bool export_all_maps,
     int bank_count,
@@ -306,6 +321,7 @@ void UpdateAssetRow(
     const bool is_multi_map = row.per_map_multi_file && export_all_maps && (map_count > 1);
     const bool is_multi_bank = !is_multi_map && row.per_bank_multi_file && (bank_count > 1);
     const int file_count = is_multi_map ? map_count : (is_multi_bank ? bank_count : 1);
+    const bool row_uses_rle = rle_enabled && row.per_map_multi_file;
 
     const QString display_filename = is_multi_map
         ? FormatMultiMapDisplayName(preview_base_path, row.feature, map_count)
@@ -316,18 +332,22 @@ void UpdateAssetRow(
     row.file_label->setText(metrics.elidedText(display_filename, Qt::ElideMiddle, kMaxFilenameDisplayPx));
     row.file_label->setEnabled(is_checked);
 
+    QString size_text;
     if (row.total_bytes_summed && file_count > 1) {
-        row.size_label->setText(
-            ExportDialog::tr("%1 (%2 files)")
-                .arg(FormatByteCount(row.payload_bytes))
-                .arg(file_count));
+        size_text = ExportDialog::tr("%1 (%2 files)")
+                        .arg(FormatByteCount(row.payload_bytes))
+                        .arg(file_count);
     } else {
-        row.size_label->setText(FormatAssetSizeText(row.payload_bytes, file_count));
+        size_text = FormatAssetSizeText(row.payload_bytes, file_count);
     }
+    if (row_uses_rle) {
+        size_text += ExportDialog::tr(" (uncompressed)");
+    }
+    row.size_label->setText(size_text);
     row.size_label->setEnabled(is_checked);
 
     const uint16_t load_address = static_cast<uint16_t>(row.address_spin->value());
-    const QString prg_tooltip = FormatPrgRangeTooltip(load_address, row.payload_bytes);
+    const QString prg_tooltip = FormatPrgRangeTooltip(load_address, row.max_single_file_bytes, row_uses_rle);
     if (is_prg) {
         row.size_label->setToolTip(prg_tooltip);
     } else {
@@ -487,7 +507,7 @@ ExportDialog::ExportDialog(State* state, QWidget* parent)
     const State::ForegroundColorMode foreground_mode = _state->getForegroundColorMode();
     const QString active_mode_name = ForegroundModeDisplayName(foreground_mode);
     if (foreground_mode == State::FOREGROUND_COLOR_PER_CHAR_DEF) {
-        ui->checkBox_tileColors->setText(tr("Char Colors"));
+        ui->checkBox_tileColors->setText(tr("Charset Colors"));
         ui->checkBox_tileColors->setToolTip(tr("Per-character foreground colors (active document color mode)"));
     } else if (foreground_mode == State::FOREGROUND_COLOR_PER_TILE) {
         ui->checkBox_tileColors->setToolTip(tr("Per-tile foreground colors (active document color mode)"));
@@ -663,6 +683,7 @@ ExportDialog::ExportDialog(State* state, QWidget* parent)
         pipeline_form->addRow(tr("Options:"), flags_row);
         pipeline_form->addRow(tr("Entities:"), entities_row);
 
+        connect(_rleCheck, &QCheckBox::toggled, this, &ExportDialog::updatePreview);
         connect(_entitiesCheck, &QCheckBox::toggled, this, &ExportDialog::updatePreview);
         connect(_bundleCheck, &QCheckBox::toggled, this, &ExportDialog::updatePreview);
 
@@ -913,6 +934,9 @@ void ExportDialog::updateAddressColumnVisibility(bool adjust_dialog_size)
     ui->spinBox_kerningAddress->setVisible(is_prg && has_kerning);
     ui->spinBox_charMaterialsAddress->setVisible(is_prg);
     ui->spinBox_tileTagsAddress->setVisible(is_prg);
+    if (_entitiesAddressSpin != nullptr) {
+        _entitiesAddressSpin->setVisible(is_prg);
+    }
 
     if (adjust_dialog_size) {
         if (layout() != nullptr) {
@@ -953,6 +977,7 @@ void ExportDialog::updatePreview()
     const bool has_kerning = _state->hasFontKerning();
     const int map_count = _state->getMapCount();
     const bool export_all_maps = (map_count > 1) && ui->radioButton_exportAllMaps->isChecked();
+    const bool rle_enabled = (_rleCheck != nullptr) && _rleCheck->isChecked();
 
     State::ExportProperties preview_properties = _state->getExportProperties();
     if (has_ecm_bank) {
@@ -967,6 +992,7 @@ void ExportDialog::updatePreview()
     const State::MapExportWidth map_width = static_cast<State::MapExportWidth>(ui->comboBox_mapWidth->currentData().toInt());
     const bool use_16bit_map = (map_width == State::MapExportWidth::k16Bit)
         || (map_width == State::MapExportWidth::kAuto && _state->maxTilesAcrossBanks() > 256);
+    const size_t map_cell_stride = use_16bit_map ? 2U : 1U;
     const int bank_count = _state->supportsCharsetBanks() ? _state->bankCount() : 1;
 
     const BankByteTotals charset_totals = ComputeBankByteTotals(
@@ -997,8 +1023,27 @@ void ExportDialog::updatePreview()
             return static_cast<size_t>(_state->maxTilesForBank(bank_index));
         });
 
+    const size_t active_map_bytes = _state->map().size() * map_cell_stride;
+    const size_t active_char_colors_bytes = _state->colorMap().size();
+    const BankByteTotals map_totals = export_all_maps
+        ? ComputeBankByteTotals(
+              map_count,
+              [this, map_cell_stride](int map_index) {
+                  return _state->mapAt(map_index).size() * map_cell_stride;
+              })
+        : BankByteTotals { active_map_bytes, active_map_bytes, active_map_bytes, true };
+    const BankByteTotals char_colors_totals = export_all_maps
+        ? ComputeBankByteTotals(
+              map_count,
+              [this](int map_index) {
+                  return _state->colorMapAt(map_index).size();
+              })
+        : BankByteTotals { active_char_colors_bytes, active_char_colors_bytes, active_char_colors_bytes, true };
+
     bool any_bitmap_per_char_map = false;
+    bool multi_bank_has_rle_screen_plane = false;
     size_t multi_bank_screen_color_bytes = 0U;
+    size_t multi_bank_screen_color_max_bytes = 0U;
     std::vector<QString> multi_bank_screen_color_paths;
     if (has_bitmap_bank && bank_count > 1) {
         const QString effective_base = has_valid_destination ? actual_base_path : preview_base_path;
@@ -1011,9 +1056,11 @@ void ExportDialog::updatePreview()
             if (bank_foreground_mode == State::FOREGROUND_COLOR_PER_CHAR) {
                 continue;
             }
-            multi_bank_screen_color_bytes += (bank_foreground_mode == State::FOREGROUND_COLOR_PER_CHAR_DEF)
+            const size_t bank_screen_bytes = (bank_foreground_mode == State::FOREGROUND_COLOR_PER_CHAR_DEF)
                 ? static_cast<size_t>(_state->activeCharCountForBank(bank_index))
                 : _state->exportTileColorsByteCountForBank(bank_index);
+            multi_bank_screen_color_bytes += bank_screen_bytes;
+            multi_bank_screen_color_max_bytes = std::max(multi_bank_screen_color_max_bytes, bank_screen_bytes);
             multi_bank_screen_color_paths.push_back(
                 FileUtils::appendSuffixBeforeExtension(
                     base_screen_path,
@@ -1033,7 +1080,10 @@ void ExportDialog::updatePreview()
             if (const State::ScreenColorMapBuffer* const plane = _state->screenColorMapAt(map_index)) {
                 any_bitmap_per_char_map = true;
                 if (map_index >= first_map && map_index <= last_map) {
-                    multi_bank_screen_color_bytes += plane->size();
+                    const size_t map_screen_bytes = plane->size();
+                    multi_bank_screen_color_bytes += map_screen_bytes;
+                    multi_bank_screen_color_max_bytes = std::max(multi_bank_screen_color_max_bytes, map_screen_bytes);
+                    multi_bank_has_rle_screen_plane = true;
                     multi_bank_screen_color_paths.push_back(
                         export_all_maps
                             ? State::mapFilenameFixSuffix(effective_base, map_index, map_count, State::EXPORT_FEATURE_SCREEN_COLORS)
@@ -1050,9 +1100,20 @@ void ExportDialog::updatePreview()
     const bool screen_colors_per_map = (bank_count > 1)
         ? any_bitmap_per_char_map
         : single_bank_screen_colors_per_map;
-    const size_t screen_colors_bytes = (bank_count > 1)
-        ? multi_bank_screen_color_bytes
-        : _state->exportScreenColorsByteCount();
+    const size_t single_bank_active_screen_bytes = _state->exportScreenColorsByteCount();
+    const BankByteTotals single_bank_screen_totals = (single_bank_screen_colors_per_map && export_all_maps)
+        ? ComputeBankByteTotals(
+              map_count,
+              [this](int map_index) {
+                  const State::ScreenColorMapBuffer* const plane = _state->screenColorMapAt(map_index);
+                  return (plane != nullptr) ? plane->size() : 0U;
+              })
+        : BankByteTotals {
+              single_bank_active_screen_bytes,
+              single_bank_active_screen_bytes,
+              single_bank_active_screen_bytes,
+              true,
+          };
 
     const QString shared_color_note = tr("Shared with Tile Colors / Char Colors in .vchar64proj");
     const std::array<AssetRowPreview, 9> rows = { {
@@ -1067,6 +1128,7 @@ void ExportDialog::updatePreview()
             true,
             !charset_totals.all_banks_uniform,
             charset_totals.all_banks_uniform ? charset_totals.first_bank_bytes : charset_totals.total_bytes,
+            charset_totals.max_single_file_bytes,
             QString(),
         },
         {
@@ -1078,8 +1140,9 @@ void ExportDialog::updatePreview()
             true,
             true,
             false,
-            false,
-            _state->map().size() * (use_16bit_map ? 2U : 1U),
+            !map_totals.all_banks_uniform,
+            map_totals.all_banks_uniform ? map_totals.first_bank_bytes : map_totals.total_bytes,
+            map_totals.max_single_file_bytes,
             QString(),
         },
         {
@@ -1093,6 +1156,7 @@ void ExportDialog::updatePreview()
             true,
             !colors_totals.all_banks_uniform,
             colors_totals.all_banks_uniform ? colors_totals.first_bank_bytes : colors_totals.total_bytes,
+            colors_totals.max_single_file_bytes,
             shared_color_note,
         },
         {
@@ -1104,8 +1168,9 @@ void ExportDialog::updatePreview()
             true,
             true,
             false,
-            false,
-            _state->colorMap().size(),
+            !char_colors_totals.all_banks_uniform,
+            char_colors_totals.all_banks_uniform ? char_colors_totals.first_bank_bytes : char_colors_totals.total_bytes,
+            char_colors_totals.max_single_file_bytes,
             shared_color_note,
         },
         {
@@ -1119,6 +1184,7 @@ void ExportDialog::updatePreview()
             true,
             !tiles_totals.all_banks_uniform,
             tiles_totals.all_banks_uniform ? tiles_totals.first_bank_bytes : tiles_totals.total_bytes,
+            tiles_totals.max_single_file_bytes,
             QString(),
         },
         {
@@ -1130,8 +1196,11 @@ void ExportDialog::updatePreview()
             has_bitmap_bank && (bank_count == 1),
             single_bank_screen_colors_per_map,
             false,
-            false,
-            screen_colors_bytes,
+            !single_bank_screen_totals.all_banks_uniform,
+            single_bank_screen_totals.all_banks_uniform
+                ? single_bank_screen_totals.first_bank_bytes
+                : single_bank_screen_totals.total_bytes,
+            single_bank_screen_totals.max_single_file_bytes,
             QString(),
         },
         {
@@ -1144,6 +1213,7 @@ void ExportDialog::updatePreview()
             false,
             false,
             false,
+            _kerningPayloadBytes,
             _kerningPayloadBytes,
             QString(),
         },
@@ -1158,6 +1228,7 @@ void ExportDialog::updatePreview()
             true,
             !char_materials_totals.all_banks_uniform,
             char_materials_totals.all_banks_uniform ? char_materials_totals.first_bank_bytes : char_materials_totals.total_bytes,
+            char_materials_totals.max_single_file_bytes,
             QString(),
         },
         {
@@ -1171,6 +1242,7 @@ void ExportDialog::updatePreview()
             true,
             !tile_tags_totals.all_banks_uniform,
             tile_tags_totals.all_banks_uniform ? tile_tags_totals.first_bank_bytes : tile_tags_totals.total_bytes,
+            tile_tags_totals.max_single_file_bytes,
             QString(),
         },
     } };
@@ -1186,6 +1258,7 @@ void ExportDialog::updatePreview()
             actual_base_path,
             has_valid_destination,
             is_prg,
+            rle_enabled,
             map_count,
             export_all_maps,
             bank_count,
@@ -1195,6 +1268,7 @@ void ExportDialog::updatePreview()
     if (has_bitmap_bank && bank_count > 1) {
         const bool is_checked = ui->checkBox_screenColors->isChecked();
         const int screen_color_file_count = static_cast<int>(multi_bank_screen_color_paths.size());
+        const bool multi_bank_screen_rle = rle_enabled && multi_bank_has_rle_screen_plane;
         const QString display_name = (screen_color_file_count == 1)
             ? QFileInfo(multi_bank_screen_color_paths.front()).fileName()
             : ((screen_color_file_count > 1)
@@ -1203,12 +1277,36 @@ void ExportDialog::updatePreview()
         const QFontMetrics metrics(ui->label_screenColorsFile->font());
         ui->label_screenColorsFile->setText(metrics.elidedText(display_name, Qt::ElideMiddle, kMaxFilenameDisplayPx));
         ui->label_screenColorsFile->setEnabled(is_checked);
-        ui->label_screenColorsFile->setToolTip(display_name);
-        ui->label_screenColorsSize->setText(
-            (screen_color_file_count > 1)
-                ? tr("%1 (%2 files)").arg(FormatByteCount(multi_bank_screen_color_bytes)).arg(screen_color_file_count)
-                : FormatByteCount(multi_bank_screen_color_bytes));
+        if (has_valid_destination && !multi_bank_screen_color_paths.empty()) {
+            if (screen_color_file_count == 1) {
+                ui->label_screenColorsFile->setToolTip(
+                    QDir::toNativeSeparators(multi_bank_screen_color_paths.front()));
+            } else {
+                ui->label_screenColorsFile->setToolTip(
+                    QDir::toNativeSeparators(multi_bank_screen_color_paths.front())
+                    + QStringLiteral("\n...\n")
+                    + QDir::toNativeSeparators(multi_bank_screen_color_paths.back()));
+            }
+        } else {
+            ui->label_screenColorsFile->setToolTip(display_name);
+        }
+
+        QString screen_size_text = (screen_color_file_count > 1)
+            ? tr("%1 (%2 files)").arg(FormatByteCount(multi_bank_screen_color_bytes)).arg(screen_color_file_count)
+            : FormatByteCount(multi_bank_screen_color_bytes);
+        if (multi_bank_screen_rle) {
+            screen_size_text += tr(" (uncompressed)");
+        }
+        ui->label_screenColorsSize->setText(screen_size_text);
         ui->label_screenColorsSize->setEnabled(is_checked);
+
+        const uint16_t screen_load_address = static_cast<uint16_t>(ui->spinBox_screenColorsAddress->value());
+        const QString screen_prg_tooltip = FormatPrgRangeTooltip(
+            screen_load_address,
+            multi_bank_screen_color_max_bytes,
+            multi_bank_screen_rle);
+        ui->label_screenColorsSize->setToolTip(is_prg ? screen_prg_tooltip : QString());
+        ui->spinBox_screenColorsAddress->setToolTip(screen_prg_tooltip);
         ui->spinBox_screenColorsAddress->setEnabled(is_prg && is_checked);
         if (is_checked) {
             for (const QString& target_path : multi_bank_screen_color_paths) {
@@ -1234,7 +1332,6 @@ void ExportDialog::updatePreview()
         _bundleCheck->setEnabled(supports_bundle);
     }
     if (_entitiesAddressSpin != nullptr && _entitiesCheck != nullptr) {
-        _entitiesAddressSpin->setVisible(is_prg);
         _entitiesAddressSpin->setEnabled(is_prg && entities_checked);
         _entitySortCombo->setEnabled(entities_checked);
     }

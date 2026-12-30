@@ -25,6 +25,7 @@ limitations under the License.
 #include <vector>
 
 #include <QAction>
+#include <QCache>
 #include <QCheckBox>
 #include <QColor>
 #include <QColorDialog>
@@ -61,6 +62,7 @@ limitations under the License.
 #include <QString>
 #include <QVBoxLayout>
 #include <QWidget>
+#include <Qt>
 
 #include "core/documentimagerenderer.h"
 #include "state.h"
@@ -135,27 +137,6 @@ using ::vchar64::ui::ResolveOwningTileIndex;
     return palette;
 }
 
-// Normalizes a char materials vector (4-bit masked, sized to `char_count`, or
-// collapsed to empty when all zero to match `State::replaceCharMaterials()`).
-[[nodiscard]] std::vector<uint8_t> NormalizeMaterialsVector(const std::vector<uint8_t>& raw)
-{
-    bool any_non_zero = false;
-    for (const uint8_t value : raw) {
-        if ((value & 0x0FU) != 0U) {
-            any_non_zero = true;
-            break;
-        }
-    }
-    if (!any_non_zero) {
-        return { };
-    }
-    std::vector<uint8_t> normalized = raw;
-    for (uint8_t& value : normalized) {
-        value = static_cast<uint8_t>(value & 0x0FU);
-    }
-    return normalized;
-}
-
 } // namespace
 
 // Interactive 16-column Charset grid with live Material Vision overlays and
@@ -172,7 +153,9 @@ public:
         , _state(state)
         , _palette(palette)
         , _charMaterials(char_materials)
+        , _scratchGlyph(8, 8, QImage::Format_ARGB32)
     {
+        _glyphCache.setMaxCost(kMaxCachedGlyphs);
         setMouseTracking(true);
         setCursor(Qt::CrossCursor);
         rebuildGlyphCache();
@@ -205,21 +188,40 @@ public:
 protected:
     void paintEvent(QPaintEvent* event) override
     {
+        const QRect exposed = event->rect();
         QPainter painter(this);
-        painter.fillRect(event->rect(), QColor(22, 23, 27));
+        painter.fillRect(exposed, QColor(22, 23, 27));
 
         QFont id_font = painter.font();
         id_font.setPixelSize(10);
         id_font.setBold(true);
         painter.setFont(id_font);
 
-        const int count = static_cast<int>(_glyphs.size());
-        for (int char_index = 0; char_index < count; ++char_index) {
+        const int step = kCharCellPx + kCharGapPx;
+        const int total_rows = (_charCount + kCharCols - 1) / kCharCols;
+        const int first_row = (exposed.top() > kGridPaddingPx)
+            ? std::clamp((exposed.top() - kGridPaddingPx) / step, 0, total_rows)
+            : 0;
+        const int exposed_bottom = exposed.top() + exposed.height();
+        const int end_row = (exposed_bottom > kGridPaddingPx)
+            ? std::clamp((exposed_bottom - kGridPaddingPx + step - 1) / step, 0, total_rows)
+            : 0;
+        const int first_char = first_row * kCharCols;
+        const int last_char = std::min(_charCount, end_row * kCharCols);
+        const int exposed_count = std::max(0, last_char - first_char);
+        if (exposed_count * 2 > _glyphCache.maxCost()) {
+            _glyphCache.setMaxCost(exposed_count * 2);
+        }
+
+        for (int char_index = first_char; char_index < last_char; ++char_index) {
             const QRect cell = cellRect(char_index);
-            if (!cell.intersects(event->rect())) {
+            if (!cell.intersects(exposed)) {
                 continue;
             }
-            painter.drawPixmap(cell.topLeft(), _glyphs[static_cast<size_t>(char_index)]);
+            const QImage glyph_image = glyphImageForChar(char_index);
+            if (!glyph_image.isNull()) {
+                painter.drawImage(cell.topLeft(), glyph_image);
+            }
 
             const uint8_t material_id = (_charMaterials != nullptr && static_cast<size_t>(char_index) < _charMaterials->size())
                 ? static_cast<uint8_t>((*_charMaterials)[static_cast<size_t>(char_index)] & 0x0FU)
@@ -292,11 +294,17 @@ protected:
     {
         const int hit = charIndexAt(event->pos());
         if (hit != _hoverIndex) {
+            const int previous_hover = _hoverIndex;
             _hoverIndex = hit;
             if (_onHover) {
                 _onHover(hit);
             }
-            update();
+            if (previous_hover >= 0) {
+                update(cellRect(previous_hover));
+            }
+            if (_hoverIndex >= 0) {
+                update(cellRect(_hoverIndex));
+            }
         }
         if (_painting && hit >= 0 && hit != _lastPaintedChar) {
             _lastPaintedChar = hit;
@@ -323,32 +331,43 @@ protected:
     void leaveEvent(QEvent* event) override
     {
         if (_hoverIndex >= 0) {
+            const int previous_hover = _hoverIndex;
             _hoverIndex = -1;
             if (_onHover) {
                 _onHover(-1);
             }
-            update();
+            update(cellRect(previous_hover));
         }
         QWidget::leaveEvent(event);
     }
 
 private:
+    static constexpr int kMaxCachedGlyphs = 512;
+
     void rebuildGlyphCache()
     {
-        _glyphs.clear();
-        const int char_count = (_state != nullptr) ? std::max(0, _state->activeCharCount()) : 0;
-        _glyphs.reserve(static_cast<size_t>(char_count));
-        for (int char_index = 0; char_index < char_count; ++char_index) {
-            QImage img(8, 8, QImage::Format_ARGB32);
-            const int owning_tile = ResolveOwningTileIndex(_state, char_index);
-            DocumentImageRenderer::drawCharToImage(*_state, img, 0, 0, char_index, owning_tile, false);
-            _glyphs.push_back(QPixmap::fromImage(img.scaled(kCharCellPx, kCharCellPx, Qt::IgnoreAspectRatio, Qt::FastTransformation)));
-        }
-        const int rows = std::max(1, (char_count + kCharCols - 1) / kCharCols);
+        _glyphCache.clear();
+        _charCount = (_state != nullptr) ? std::max(0, _state->activeCharCount()) : 0;
+        const int rows = std::max(1, (_charCount + kCharCols - 1) / kCharCols);
         const int width = kGridPaddingPx * 2 + kCharCols * (kCharCellPx + kCharGapPx) - kCharGapPx;
         const int height = kGridPaddingPx * 2 + rows * (kCharCellPx + kCharGapPx) - kCharGapPx;
         setMinimumSize(width, height);
         resize(width, height);
+    }
+
+    [[nodiscard]] QImage glyphImageForChar(int char_index)
+    {
+        if (const QImage* const cached = _glyphCache.object(char_index)) {
+            return *cached;
+        }
+        QImage rendered;
+        if (!_state.isNull() && !_scratchGlyph.isNull()) {
+            const int owning_tile = ResolveOwningTileIndex(_state, char_index);
+            DocumentImageRenderer::drawCharToImage(*_state, _scratchGlyph, 0, 0, char_index, owning_tile, false);
+            rendered = _scratchGlyph.scaled(kCharCellPx, kCharCellPx, Qt::IgnoreAspectRatio, Qt::FastTransformation);
+        }
+        _glyphCache.insert(char_index, new QImage(rendered));
+        return rendered;
     }
 
     [[nodiscard]] QRect cellRect(int char_index) const noexcept
@@ -376,13 +395,15 @@ private:
             return -1;
         }
         const int char_index = row * kCharCols + col;
-        return (char_index >= 0 && char_index < static_cast<int>(_glyphs.size())) ? char_index : -1;
+        return (char_index >= 0 && char_index < _charCount) ? char_index : -1;
     }
 
     QPointer<const State> _state;
     const vchar64::MaterialPalette* _palette = nullptr;
     const std::vector<uint8_t>* _charMaterials = nullptr;
-    std::vector<QPixmap> _glyphs;
+    int _charCount = 0;
+    QCache<int, QImage> _glyphCache;
+    QImage _scratchGlyph;
     int _activeMaterialId = 1;
     bool _isolateSelected = false;
     bool _painting = false;
@@ -445,7 +466,19 @@ bool MaterialPaletteDialog::hasEditedCharMaterials() const noexcept
     if (_state == nullptr) {
         return false;
     }
-    return NormalizeMaterialsVector(_workingCharMaterials) != NormalizeMaterialsVector(_initialCharMaterials);
+    const size_t max_len = std::max(_workingCharMaterials.size(), _initialCharMaterials.size());
+    for (size_t char_index = 0U; char_index < max_len; ++char_index) {
+        const uint8_t working = (char_index < _workingCharMaterials.size())
+            ? static_cast<uint8_t>(_workingCharMaterials[char_index] & 0x0FU)
+            : 0U;
+        const uint8_t initial = (char_index < _initialCharMaterials.size())
+            ? static_cast<uint8_t>(_initialCharMaterials[char_index] & 0x0FU)
+            : 0U;
+        if (working != initial) {
+            return true;
+        }
+    }
+    return false;
 }
 
 void MaterialPaletteDialog::buildUi()
@@ -577,6 +610,7 @@ void MaterialPaletteDialog::buildUi()
             _workingPalette.entries[static_cast<size_t>(material_id)].name = vchar64::MaterialPalette::sanitizeName(text);
             syncUsageCountsAndDuplicates();
             syncBrushBanner();
+            syncHoverStatus(_hoveredCharIndex);
         });
     }
     defs_vbox->addLayout(grid);
@@ -587,7 +621,7 @@ void MaterialPaletteDialog::buildUi()
         splitter->setChildrenCollapsible(false);
         splitter->addWidget(defs_group);
 
-        // Right panel: interactive 16x16 Charset Material Painter.
+        // Right panel: interactive 16-column Charset Material Painter.
         auto* const painter_group = new QGroupBox(
             tr("Charset Material Painter (%1 chars)").arg(_state->activeCharCount()),
             this);
@@ -600,6 +634,7 @@ void MaterialPaletteDialog::buildUi()
         _brushSwatchLabel = new QLabel(painter_group);
         _brushSwatchLabel->setFixedSize(18, 18);
         _brushInfoLabel = new QLabel(painter_group);
+        _brushInfoLabel->setTextFormat(Qt::PlainText);
         QFont bold_font = _brushInfoLabel->font();
         bold_font.setBold(true);
         _brushInfoLabel->setFont(bold_font);
@@ -634,39 +669,14 @@ void MaterialPaletteDialog::buildUi()
         _charsetPainter->setObjectName(QStringLiteral("materialCharsetPainter"));
         _charsetPainter->setCallbacks(
             [this](int char_index, uint8_t material_id) { paintCharMaterial(char_index, material_id); },
-            [this](int char_index) {
-                if (char_index < 0 || static_cast<size_t>(char_index) >= _workingCharMaterials.size()) {
-                    _hoverStatusLabel->setText(
-                        tr("Left-click/drag: Paint active material • Right-click/drag: Clear to 0 (Air)"));
-                    return;
-                }
-                const uint8_t assigned = _workingCharMaterials[static_cast<size_t>(char_index)];
-                const QString material_name = _workingPalette.nameForId(static_cast<int>(assigned));
-                const QString material_description = material_name.isEmpty()
-                    ? (assigned == 0U ? tr("0: (None / Air)") : tr("%1: Unnamed").arg(static_cast<int>(assigned)))
-                    : QStringLiteral("%1: %2").arg(static_cast<int>(assigned)).arg(material_name);
-                const int owning_tile = ResolveOwningTileIndex(_state, char_index);
-                QString tile_info;
-                if (owning_tile >= 0) {
-                    const QString tile_name = _state->getTileName(owning_tile);
-                    tile_info = tile_name.isEmpty()
-                        ? tr(" · Tile #%1").arg(owning_tile)
-                        : tr(" · Tile #%1 (%2)").arg(owning_tile).arg(tile_name);
-                }
-                const QString hex_code = QStringLiteral("%1")
-                                             .arg(char_index, 2, 16, QLatin1Char('0'))
-                                             .toUpper();
-                _hoverStatusLabel->setText(
-                    tr("Char #%1 ($%2)%3 · %4")
-                        .arg(char_index)
-                        .arg(hex_code, tile_info, material_description));
-            });
+            [this](int char_index) { syncHoverStatus(char_index); });
         painter_scroll->setWidget(_charsetPainter);
         painter_vbox->addWidget(painter_scroll, 1);
 
         _hoverStatusLabel = new QLabel(
             tr("Left-click/drag: Paint active material • Right-click/drag: Clear to 0 (Air)"),
             painter_group);
+        _hoverStatusLabel->setTextFormat(Qt::PlainText);
         ApplyMutedLabelPalette(_hoverStatusLabel);
         painter_vbox->addWidget(_hoverStatusLabel);
 
@@ -740,6 +750,7 @@ void MaterialPaletteDialog::applyPresetPalette(const vchar64::MaterialPalette& p
     _workingPalette = preset;
     syncAllRows();
     syncBrushBanner();
+    syncHoverStatus(_hoveredCharIndex);
     if (_charsetPainter != nullptr) {
         _charsetPainter->update();
     }
@@ -757,6 +768,7 @@ void MaterialPaletteDialog::paintCharMaterial(int char_index, uint8_t material_i
     _workingCharMaterials[static_cast<size_t>(char_index)] = masked;
     syncUsageCountsAndDuplicates();
     syncBrushBanner();
+    syncHoverStatus(_hoveredCharIndex);
     if (_charsetPainter != nullptr) {
         _charsetPainter->update();
     }
@@ -779,6 +791,7 @@ void MaterialPaletteDialog::clearActiveMaterialFromCharset()
     }
     syncUsageCountsAndDuplicates();
     syncBrushBanner();
+    syncHoverStatus(_hoveredCharIndex);
     if (_charsetPainter != nullptr) {
         _charsetPainter->update();
     }
@@ -880,4 +893,37 @@ void MaterialPaletteDialog::syncBrushBanner()
     if (_clearBrushCharsBtn != nullptr) {
         _clearBrushCharsBtn->setEnabled(_activeMaterialId > 0 && assigned_count > 0);
     }
+}
+
+void MaterialPaletteDialog::syncHoverStatus(int char_index)
+{
+    _hoveredCharIndex = char_index;
+    if (_hoverStatusLabel == nullptr) {
+        return;
+    }
+    if (char_index < 0 || static_cast<size_t>(char_index) >= _workingCharMaterials.size()) {
+        _hoverStatusLabel->setText(
+            tr("Left-click/drag: Paint active material • Right-click/drag: Clear to 0 (Air)"));
+        return;
+    }
+    const uint8_t assigned = _workingCharMaterials[static_cast<size_t>(char_index)];
+    const QString material_name = _workingPalette.nameForId(static_cast<int>(assigned));
+    const QString material_description = material_name.isEmpty()
+        ? (assigned == 0U ? tr("0: (None / Air)") : tr("%1: Unnamed").arg(static_cast<int>(assigned)))
+        : QStringLiteral("%1: %2").arg(static_cast<int>(assigned)).arg(material_name);
+    const int owning_tile = ResolveOwningTileIndex(_state, char_index);
+    QString tile_info;
+    if (owning_tile >= 0 && !_state.isNull()) {
+        const QString tile_name = _state->getTileName(owning_tile);
+        tile_info = tile_name.isEmpty()
+            ? tr(" · Tile #%1").arg(owning_tile)
+            : tr(" · Tile #%1 (%2)").arg(owning_tile).arg(tile_name);
+    }
+    const QString hex_code = QStringLiteral("%1")
+                                 .arg(char_index, 2, 16, QLatin1Char('0'))
+                                 .toUpper();
+    _hoverStatusLabel->setText(
+        tr("Char #%1 ($%2)%3 · %4")
+            .arg(char_index)
+            .arg(hex_code, tile_info, material_description));
 }

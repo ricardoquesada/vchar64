@@ -63,7 +63,7 @@ private slots:
 private:
     void updateGridColorSwatch(const QColor& color);
 
-    Ui::PreferencesDialog* ui;
+    Ui::PreferencesDialog* ui = nullptr;
     QColor _selectedGridColor;
     bool _manualCheckPending = false;
 };

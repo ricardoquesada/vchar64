@@ -39,6 +39,7 @@ limitations under the License.
 #include <QSize>
 #include <QString>
 #include <QWidget>
+#include <Qt>
 
 #include "colorrectwidget.h"
 #include "core/documentimagerenderer.h"
@@ -62,6 +63,7 @@ ImportKoalaDialog::ImportKoalaDialog(QWidget* parent)
     , ui(std::make_unique<Ui::ImportKoalaDialog>())
 {
     ui->setupUi(this);
+    vchar64::ui::InstallInputReturnKeyGuard(this);
 
     const QString last_directory = Preferences::getInstance().getLastDirectory(Preferences::FileDialogKind::Koala);
     ui->lineEdit->setText(last_directory);
@@ -284,10 +286,7 @@ bool ImportKoalaDialog::convert()
         return false;
     }
 
-    QPalette base_palette;
-    base_palette.setColor(QPalette::Base, Qt::white);
-    base_palette.setColor(QPalette::Text, Qt::black);
-    ui->lineEditUnique->setPalette(base_palette);
+    ui->lineEditUnique->setPalette(QPalette());
 
     const vchar64::ImageConversionOptions options = buildConversionOptions();
     // Leave State::_loadedFilename empty so Save As and session restore never target a .koa/.kla source.

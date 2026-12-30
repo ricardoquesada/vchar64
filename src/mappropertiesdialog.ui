@@ -15,7 +15,7 @@
   </property>
   <layout class="QVBoxLayout" name="verticalLayout">
    <item>
-    <widget class="QGroupBox" name="">
+    <widget class="QGroupBox" name="groupBoxProperties">
      <property name="title">
       <string>Properties</string>
      </property>
@@ -26,9 +26,6 @@
          <string>Map Size</string>
         </property>
        </widget>
-      </item>
-      <item>
-       <layout class="QHBoxLayout" name="horizontalLayout_2"/>
       </item>
       <item>
        <widget class="QSpinBox" name="spinBox_width">

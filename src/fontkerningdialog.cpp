@@ -20,6 +20,7 @@ limitations under the License.
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <numeric>
 #include <utility>
 #include <vector>
@@ -38,12 +39,14 @@ limitations under the License.
 #include <QModelIndex>
 #include <QPushButton>
 #include <QSignalBlocker>
+#include <QSize>
 #include <QSpinBox>
 #include <QSplitter>
 #include <QString>
 #include <QStringList>
 #include <QTableView>
 #include <QVariant>
+#include <Qt>
 #include <QtGlobal>
 
 #include "core/fontkerning.h"
@@ -152,14 +155,12 @@ constexpr int kTileComboMinContentsLength = 10;
         return false;
     }
     if (code_point == U' ') {
-        if (token == QStringLiteral(" ")) {
-            return true;
-        }
         // Avoid matching single letters like "a", "e", "s", "p", "c" inside "Space".
         if (token.size() < 2) {
             return false;
         }
-        return QStringLiteral("Space").contains(token, Qt::CaseInsensitive);
+        return QStringLiteral("Space").contains(token, Qt::CaseInsensitive)
+            || GlyphMetricsTableModel::tr("Space").contains(token, Qt::CaseInsensitive);
     }
     const QString char_display = FormatGlyphCharDisplay(code_point);
     return char_display.contains(token, Qt::CaseInsensitive);
@@ -247,6 +248,73 @@ constexpr int kTileComboMinContentsLength = 10;
     default:
         return vchar64::FontKerningGridAlignment::kPixel;
     }
+}
+
+// Merges freshly computed optical kerning for `[0, active_tiles)` with
+// preserved inactive-bank tail glyphs, tail labels, and tail pairs while
+// budgeting optical pairs against `kMaxPairs` so `normalize()` never drops
+// preserved tail pairs on overflow.
+void MergeOpticalKerningWithTail(
+    vchar64::FontKerningTable& target,
+    int active_tiles,
+    int total_tiles,
+    int max_tile_width_px,
+    const std::vector<vchar64::GlyphSpacingMetric>& tail_glyphs,
+    const std::vector<char32_t>& preserved_labels,
+    std::vector<vchar64::KerningPair> tail_pairs,
+    bool& pair_count_truncated)
+{
+    if (target.enabled && total_tiles > active_tiles) {
+        const uint16_t default_advance = static_cast<uint16_t>(
+            std::clamp(max_tile_width_px, 0, vchar64::FontKerningTable::kMaxAdvancePx));
+        if (target.glyphs.size() < static_cast<size_t>(total_tiles)) {
+            target.glyphs.resize(
+                static_cast<size_t>(total_tiles),
+                vchar64::GlyphSpacingMetric { 0, default_advance, 0U });
+        }
+
+        const size_t active_limit = static_cast<size_t>(std::max(0, active_tiles));
+        const size_t total_limit = static_cast<size_t>(std::max(0, total_tiles));
+        if (!tail_glyphs.empty()) {
+            const size_t copy_count = std::min(tail_glyphs.size(), total_limit - active_limit);
+            for (size_t offset = 0U; offset < copy_count; ++offset) {
+                target.glyphs[active_limit + offset] = tail_glyphs[offset];
+            }
+        } else if (preserved_labels.size() > active_limit) {
+            const size_t label_end = std::min(preserved_labels.size(), total_limit);
+            for (size_t tile_index = active_limit; tile_index < label_end; ++tile_index) {
+                target.glyphs[tile_index].codePoint = preserved_labels[tile_index];
+            }
+        }
+
+        constexpr size_t kMaxPairs = static_cast<size_t>(vchar64::FontKerningTable::kMaxPairs);
+        if (tail_pairs.size() > kMaxPairs) {
+            tail_pairs.resize(kMaxPairs);
+            pair_count_truncated = true;
+        }
+        const size_t optical_budget = kMaxPairs - tail_pairs.size();
+        if (target.pairs.size() > optical_budget) {
+            std::sort(
+                target.pairs.begin(),
+                target.pairs.end(),
+                [](const vchar64::KerningPair& lhs, const vchar64::KerningPair& rhs) noexcept {
+                    const int abs_lhs = std::abs(static_cast<int>(lhs.deltaPx));
+                    const int abs_rhs = std::abs(static_cast<int>(rhs.deltaPx));
+                    if (abs_lhs != abs_rhs) {
+                        return abs_lhs > abs_rhs;
+                    }
+                    if (lhs.leftTile != rhs.leftTile) {
+                        return lhs.leftTile < rhs.leftTile;
+                    }
+                    return lhs.rightTile < rhs.rightTile;
+                });
+            target.pairs.resize(optical_budget);
+            pair_count_truncated = true;
+        }
+        target.pairs.insert(target.pairs.end(), tail_pairs.begin(), tail_pairs.end());
+    }
+
+    target.normalize(total_tiles, max_tile_width_px);
 }
 
 } // namespace
@@ -834,9 +902,11 @@ FontKerningDialog::FontKerningDialog(State* state, QWidget* parent)
     }
 
     if (!_state.isNull()) {
+        const int total_tiles = _state->maxTilesAcrossBanks();
+        const int max_tile_width_px = std::max(1, _state->maxTileWidthAcrossBanks()) * kCharPixelDimension;
         if (_state->hasFontKerning()) {
             _workingKerning = _state->fontKerning();
-            _workingKerning.normalize(_state->maxTilesAcrossBanks(), tilePixelWidth());
+            _workingKerning.normalize(total_tiles, max_tile_width_px);
         } else {
             // Auto-initialize unlabeled or hand-drawn projects optically on the local
             // working copy. Canceling the dialog leaves State untouched.
@@ -845,6 +915,7 @@ FontKerningDialog::FontKerningDialog(State* state, QWidget* parent)
             options.minAbsDeltaPx = default_min_delta;
             const vchar64::OpticalKerningResult optical = vchar64::computeOpticalFontKerning(*_state, options);
             _workingKerning = optical.table;
+            _workingKerning.normalize(total_tiles, max_tile_width_px);
             _lastPairSearchTruncated = optical.pairSearchTruncated;
             _lastPairCountTruncated = optical.pairCountTruncated;
         }
@@ -1038,7 +1109,31 @@ void FontKerningDialog::onAutoCalculateClicked()
         return;
     }
 
+    const int active_tiles = _state->maxTiles();
+    const int total_tiles = _state->maxTilesAcrossBanks();
+    const int max_tile_width_px = std::max(1, _state->maxTileWidthAcrossBanks()) * kCharPixelDimension;
+
     capturePreservedLabels();
+
+    std::vector<vchar64::GlyphSpacingMetric> preserved_tail_glyphs;
+    std::vector<vchar64::KerningPair> preserved_tail_pairs;
+    if (_workingKerning.enabled && total_tiles > active_tiles) {
+        const size_t active_limit = static_cast<size_t>(std::max(0, active_tiles));
+        const size_t tail_end = std::min(_workingKerning.glyphs.size(), static_cast<size_t>(total_tiles));
+        if (tail_end > active_limit) {
+            preserved_tail_glyphs.assign(
+                _workingKerning.glyphs.begin() + static_cast<std::ptrdiff_t>(active_limit),
+                _workingKerning.glyphs.begin() + static_cast<std::ptrdiff_t>(tail_end));
+        }
+        for (const vchar64::KerningPair& pair : _workingKerning.pairs) {
+            const int left = static_cast<int>(pair.leftTile);
+            const int right = static_cast<int>(pair.rightTile);
+            if ((left >= active_tiles || right >= active_tiles)
+                && left < total_tiles && right < total_tiles) {
+                preserved_tail_pairs.push_back(pair);
+            }
+        }
+    }
 
     vchar64::OpticalKerningOptions options;
     options.trackingPx = ui->spinBoxTracking->value();
@@ -1047,9 +1142,21 @@ void FontKerningDialog::onAutoCalculateClicked()
 
     const std::vector<char32_t>* const preserved_labels = _preservedLabels.empty() ? nullptr : &_preservedLabels;
     const vchar64::OpticalKerningResult optical = vchar64::computeOpticalFontKerning(*_state, options, preserved_labels);
-    _workingKerning = optical.table;
+    vchar64::FontKerningTable merged = optical.table;
+    bool pair_count_truncated = optical.pairCountTruncated;
+    MergeOpticalKerningWithTail(
+        merged,
+        active_tiles,
+        total_tiles,
+        max_tile_width_px,
+        preserved_tail_glyphs,
+        _preservedLabels,
+        std::move(preserved_tail_pairs),
+        pair_count_truncated);
+
+    _workingKerning = std::move(merged);
     _lastPairSearchTruncated = optical.pairSearchTruncated;
-    _lastPairCountTruncated = optical.pairCountTruncated;
+    _lastPairCountTruncated = pair_count_truncated;
     capturePreservedLabels();
 
     _glyphsModel->reload();
@@ -1295,15 +1402,6 @@ void FontKerningDialog::accept()
         _state->setFontKerning(_workingKerning);
     }
     QDialog::accept();
-}
-
-int FontKerningDialog::tilePixelWidth() const noexcept
-{
-    if (_state.isNull()) {
-        return kCharPixelDimension;
-    }
-    const State::TileProperties tile_properties = _state->getTileProperties();
-    return std::max(1, tile_properties.size.width()) * kCharPixelDimension;
 }
 
 void FontKerningDialog::capturePreservedLabels()

@@ -21,6 +21,7 @@ limitations under the License.
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <unordered_map>
 #include <vector>
 
@@ -44,6 +45,7 @@ limitations under the License.
 #include <QString>
 #include <QTimer>
 #include <QWidget>
+#include <Qt>
 #include <QtGlobal>
 
 #include "core/documentimagerenderer.h"
@@ -72,6 +74,7 @@ constexpr int kMinWidgetWidth = 240;
 constexpr int kMinWidgetHeight = 64;
 constexpr qreal kMinSeamHitTolerancePx = 24.0;
 constexpr int kMaxNudgeStepPx = 64;
+constexpr qsizetype kTileCacheMaxBytes = 16 * 1024 * 1024;
 
 struct TileHorizontalInkBounds {
     bool has_ink = false;
@@ -175,6 +178,7 @@ KerningPreviewWidget::KerningPreviewWidget(QWidget* parent)
 {
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
     setFocusPolicy(Qt::NoFocus);
+    _tileImageCache.setMaxCost(kTileCacheMaxBytes);
 
     _scrollTimer->setInterval(kScrollIntervalMs);
     connect(_scrollTimer, &QTimer::timeout, this, &KerningPreviewWidget::onScrollTick);
@@ -209,6 +213,16 @@ QString KerningPreviewWidget::clampSampleText(const QString& text, int max_code_
 
 void KerningPreviewWidget::setState(State* state)
 {
+    if (_stateContentsConnection) {
+        disconnect(_stateContentsConnection);
+    }
+    if (_stateBankConnection) {
+        disconnect(_stateBankConnection);
+    }
+    _tileImageCache.clear();
+    _cachedTilePixelSize = QSize();
+    _cachedPalette = -1;
+
     _state = state;
     if (_state.isNull()) {
         _hasSelectedPair = false;
@@ -222,6 +236,16 @@ void KerningPreviewWidget::setState(State* state)
         update();
         return;
     }
+
+    _stateContentsConnection = connect(_state, &State::contentsChanged, this, [this]() {
+        _tileImageCache.clear();
+        update();
+    });
+    _stateBankConnection = connect(_state, &State::activeBankChanged, this, [this](int) {
+        _tileImageCache.clear();
+        rebuildLayout();
+        update();
+    });
 
     rebuildLayout();
     if (_scrolling && isVisible() && _scrollTimer != nullptr && !_scrollTimer->isActive()) {
@@ -400,6 +424,7 @@ void KerningPreviewWidget::paintEvent(QPaintEvent* event)
     const int current_tile_width = std::clamp(tile_properties.size.width(), 1, State::MAX_TILE_WIDTH);
     const int current_tile_height = std::clamp(tile_properties.size.height(), 1, State::MAX_TILE_HEIGHT);
     if (current_tile_width != _tileWidthChars || current_tile_height != _tileHeightChars) {
+        _tileImageCache.clear();
         rebuildLayout();
     }
 
@@ -431,15 +456,28 @@ void KerningPreviewWidget::paintEvent(QPaintEvent* event)
 
     const ViewportLayout layout = computeViewportLayout();
     const QSize scratch_size(layout.tilePixelWidth, layout.tilePixelHeight);
-    if (_tileScratch.size() != scratch_size
-        || _tileScratch.format() != QImage::Format_ARGB32_Premultiplied) {
-        _tileScratch = QImage(scratch_size, QImage::Format_ARGB32_Premultiplied);
-        if (!_tileScratch.isNull()) {
-            _tileScratch.setDevicePixelRatio(1.0);
-        }
+    const int active_palette = Palette::activePalette();
+    if (_cachedTilePixelSize != scratch_size || _cachedPalette != active_palette) {
+        _tileImageCache.clear();
+        _cachedTilePixelSize = scratch_size;
+        _cachedPalette = active_palette;
     }
-    if (_tileScratch.isNull()) {
-        return;
+
+    const qsizetype expected_tile_bytes = static_cast<qsizetype>(scratch_size.width())
+        * static_cast<qsizetype>(scratch_size.height()) * 4;
+    const bool can_cache_tiles = (expected_tile_bytes > 0)
+        && (expected_tile_bytes <= _tileImageCache.maxCost());
+    if (!can_cache_tiles) {
+        if (_tileScratch.size() != scratch_size
+            || _tileScratch.format() != QImage::Format_ARGB32_Premultiplied) {
+            _tileScratch = QImage(scratch_size, QImage::Format_ARGB32_Premultiplied);
+            if (!_tileScratch.isNull()) {
+                _tileScratch.setDevicePixelRatio(1.0);
+            }
+        }
+        if (_tileScratch.isNull()) {
+            return;
+        }
     }
 
     const int max_tiles = _state->maxTiles();
@@ -456,7 +494,8 @@ void KerningPreviewWidget::paintEvent(QPaintEvent* event)
     for (int copy_index = 0; copy_index < layout.copyCount; ++copy_index) {
         const qreal copy_origin_x = layout.firstCopyOriginX + (static_cast<qreal>(copy_index) * copy_step_screen);
         for (const GlyphPlacement& placement : _placements) {
-            if (static_cast<int>(placement.tileIndex) >= max_tiles) {
+            const int tile_index = static_cast<int>(placement.tileIndex);
+            if (tile_index >= max_tiles) {
                 continue;
             }
 
@@ -465,20 +504,55 @@ void KerningPreviewWidget::paintEvent(QPaintEvent* event)
                 continue;
             }
 
-            // Clear the reusable scratch image before each tile draw. DocumentImageRenderer
-            // returns early on Formulaic overflow sub-cells without clearing prior pixels.
+            const QRectF dest_rect(dest_x, layout.originY, scaled_tile_width, scaled_tile_height);
+            if (const QImage* const cached = _tileImageCache.object(tile_index)) {
+                painter.drawImage(dest_rect, *cached);
+                continue;
+            }
+
+            if (can_cache_tiles) {
+                auto tile_image = std::make_unique<QImage>(scratch_size, QImage::Format_ARGB32_Premultiplied);
+                if (!tile_image->isNull()) {
+                    tile_image->setDevicePixelRatio(1.0);
+                    tile_image->fill(0U);
+                    DocumentImageRenderer::drawTileToImage(
+                        *_state,
+                        *tile_image,
+                        0,
+                        0,
+                        tile_index,
+                        layout.tileWidthChars,
+                        layout.tileHeightChars,
+                        true);
+                    painter.drawImage(dest_rect, *tile_image);
+                    const qsizetype tile_cost = std::max<qsizetype>(1, tile_image->sizeInBytes());
+                    _tileImageCache.insert(tile_index, tile_image.release(), tile_cost);
+                    continue;
+                }
+            }
+
+            // Fallback to the reusable scratch image if an image exceeds cache max cost.
+            if (_tileScratch.size() != scratch_size
+                || _tileScratch.format() != QImage::Format_ARGB32_Premultiplied) {
+                _tileScratch = QImage(scratch_size, QImage::Format_ARGB32_Premultiplied);
+                if (!_tileScratch.isNull()) {
+                    _tileScratch.setDevicePixelRatio(1.0);
+                }
+            }
+            if (_tileScratch.isNull()) {
+                continue;
+            }
             _tileScratch.fill(0U);
             DocumentImageRenderer::drawTileToImage(
                 *_state,
                 _tileScratch,
                 0,
                 0,
-                static_cast<int>(placement.tileIndex),
+                tile_index,
                 layout.tileWidthChars,
                 layout.tileHeightChars,
                 true);
-
-            painter.drawImage(QRectF(dest_x, layout.originY, scaled_tile_width, scaled_tile_height), _tileScratch);
+            painter.drawImage(dest_rect, _tileScratch);
         }
     }
 

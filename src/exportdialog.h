@@ -72,7 +72,7 @@ private:
     [[nodiscard]] int selectedFormat() const;
     [[nodiscard]] QString buildBaseFilePath() const;
 
-    Ui::ExportDialog* ui;
+    Ui::ExportDialog* ui = nullptr;
     QPointer<State> _state; // Non-owning.
     QPushButton* _exportButton = nullptr;
     size_t _kerningPayloadBytes = 0U;

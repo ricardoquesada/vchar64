@@ -117,7 +117,7 @@ private:
     void handleTilePickerSingleClick(int tileIndex);
     void handleTilePickerDoubleClick(int tileIndex);
     void appendFrameWithTile(uint16_t tileIndex);
-    void addCycleForChar(uint16_t charIndex);
+    void addCycleForChar(uint16_t charIndex, int bankIndex = -1);
 
     QPointer<const State> _state;
     vchar64::AnimationSet _animSet;

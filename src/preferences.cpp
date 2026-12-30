@@ -199,9 +199,10 @@ void Preferences::deleteInstance()
 
 void Preferences::setGridColor(const QColor& color)
 {
-    if (getGridColor() == color) {
+    if (!color.isValid() || _gridColor == color) {
         return;
     }
+    _gridColor = color;
     const QVariant variant_color = color;
     _settings.setValue(QLatin1String("UI/gridColor"), variant_color);
     emit gridColorChanged(color);
@@ -209,7 +210,7 @@ void Preferences::setGridColor(const QColor& color)
 
 QColor Preferences::getGridColor() const
 {
-    return _settings.value(QLatin1String("UI/gridColor"), QColor(0, 128, 0)).value<QColor>();
+    return _gridColor;
 }
 
 void Preferences::setOpenLastFiles(bool enabled)
@@ -445,16 +446,17 @@ double Preferences::getMapZoomFactor() const
 
 void Preferences::setSnapZoomToPixels(bool enabled)
 {
-    if (getSnapZoomToPixels() == enabled) {
+    if (_snapZoomToPixels == enabled) {
         return;
     }
+    _snapZoomToPixels = enabled;
     _settings.setValue(kSnapZoomToPixelsKey, enabled);
     emit snapZoomToPixelsChanged(enabled);
 }
 
 bool Preferences::getSnapZoomToPixels() const
 {
-    return _settings.value(kSnapZoomToPixelsKey, true).toBool();
+    return _snapZoomToPixels;
 }
 
 QStringList Preferences::getSavedLayoutNames() const
@@ -590,6 +592,9 @@ QByteArray Preferences::getViceDialogGeometry() const
 Preferences::Preferences()
     : _settings(QStringLiteral("RetroMoe"), QStringLiteral("VChar64"))
 {
+    const QColor stored_grid_color = _settings.value(QLatin1String("UI/gridColor"), QColor(0, 128, 0)).value<QColor>();
+    _gridColor = stored_grid_color.isValid() ? stored_grid_color : QColor(0, 128, 0);
+    _snapZoomToPixels = _settings.value(kSnapZoomToPixelsKey, true).toBool();
     qDebug() << _settings.fileName();
 }
 

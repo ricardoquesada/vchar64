@@ -83,7 +83,7 @@ private:
     // and Room Grid settings before accepting.
     void accept() override;
 
-    Ui::MapPropertiesDialog* ui;
+    Ui::MapPropertiesDialog* ui = nullptr;
 
     QPointer<State> _state;
     QCheckBox* _resizeCurrentOnlyCheck = nullptr;

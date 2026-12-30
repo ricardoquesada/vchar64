@@ -31,6 +31,7 @@ limitations under the License.
 #include <QPointer>
 #include <QString>
 #include <QVariant>
+#include <Qt>
 
 #include "core/fontkerning.h"
 
@@ -190,7 +191,6 @@ private slots:
 private:
     void accept() override;
 
-    [[nodiscard]] int tilePixelWidth() const noexcept;
     void capturePreservedLabels();
     void populateTileCombos();
     void applyPairDelta(uint16_t leftTile, uint16_t rightTile, int deltaPx);

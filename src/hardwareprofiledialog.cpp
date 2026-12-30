@@ -87,12 +87,12 @@ HardwareProfileDialog::HardwareProfileDialog(const State* state, QWidget* parent
     onPlatformChanged(active_index);
 }
 
-vchar64::HardwarePlatform HardwareProfileDialog::selectedPlatform() const noexcept
+vchar64::HardwarePlatform HardwareProfileDialog::selectedPlatform() const
 {
     return static_cast<vchar64::HardwarePlatform>(_platformCombo->currentData().toInt());
 }
 
-bool HardwareProfileDialog::applyPaletteRequested() const noexcept
+bool HardwareProfileDialog::applyPaletteRequested() const
 {
     return _applyPaletteCheck->isChecked();
 }

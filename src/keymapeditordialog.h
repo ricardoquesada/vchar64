@@ -27,8 +27,8 @@ limitations under the License.
 class State;
 
 // Configures a project's `vchar64::KeyMapConfig` with 7 built-in Text Mode
-// presets, an editable 128-entry ASCII-to-screen-code table, and `.kmp` text
-// import/export.
+// presets, an editable 95-row printable ASCII (`0x20..0x7E`) to screen-code
+// table, and `.kmp` text import/export.
 class KeyMapEditorDialog : public QDialog {
     Q_OBJECT
 

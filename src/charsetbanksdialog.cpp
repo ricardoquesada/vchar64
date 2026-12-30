@@ -328,11 +328,12 @@ int CharsetBanksDialog::importCharsetFileAsBank(
     const int effective_assign_map = is_bitmap_room_target ? -1 : assign_to_map;
     const int effective_assign_room = is_bitmap_room_target ? -1 : assign_to_room;
     const bool room_target_is_text = (effective_assign_map >= 0) && (effective_assign_room >= 0);
-    const State::CharacterMode import_mode = room_target_is_text
+    const State::CharacterMode reference_mode = (effective_assign_map >= 0)
         ? guarded_state->characterModeForMap(effective_assign_map)
-        : ((guarded_state->characterMode() == State::CHARACTER_MODE_MULTICOLOR)
-                  ? State::CHARACTER_MODE_MULTICOLOR
-                  : State::CHARACTER_MODE_HIRES);
+        : guarded_state->characterMode();
+    const State::CharacterMode import_mode = State::isBitmapMode(reference_mode)
+        ? State::CHARACTER_MODE_HIRES
+        : reference_mode;
     const State::ForegroundColorMode import_fg = room_target_is_text
         ? guarded_state->foregroundColorModeForMap(effective_assign_map)
         : (guarded_state->isBitmapMode()

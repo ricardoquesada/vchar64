@@ -39,16 +39,18 @@ private slots:
     void on_buttonBox_accepted();
 
 private:
-    // Clamps `spinBoxInterleaved` maximum to the active glyph budget (64 in
-    // ECM, 256 otherwise).
+    // Clamps `spinBoxInterleaved` range to the active glyph budget (`64` in
+    // ECM, otherwise `activeCharCount()`) for Linear/Interleaved or 2D Sheet
+    // mode.
     void updateInterleavedMax();
     // Updates enabled/read-only state of interleave/tile-count controls and
     // the clamp warning label.
     void updateModeControls();
 
-    Ui::TilePropertiesDialog* ui;
+    Ui::TilePropertiesDialog* ui = nullptr;
     QPointer<State> _state; // Non-owning reference.
     int _maxUsedMapTile = 0;
+    int _arbitraryTileCount = 1;
     State::TileLayoutMode _lastLayoutMode = State::TILE_LAYOUT_FORMULA;
 };
 

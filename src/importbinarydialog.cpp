@@ -41,6 +41,7 @@ limitations under the License.
 #include <QString>
 #include <QVBoxLayout>
 #include <QWidget>
+#include <Qt>
 #include <QtGlobal>
 
 #include "mainwindow.h"

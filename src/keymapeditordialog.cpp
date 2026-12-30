@@ -41,6 +41,7 @@ limitations under the License.
 #include <QTableWidget>
 #include <QTableWidgetItem>
 #include <QVBoxLayout>
+#include <Qt>
 #include <QtGlobal>
 
 #include "core/keymap.h"
@@ -53,6 +54,15 @@ constexpr int kFirstPrintableAscii = 0x20;
 constexpr int kLastPrintableAscii = 0x7E;
 constexpr int kPrintableCount = kLastPrintableAscii - kFirstPrintableAscii + 1;
 constexpr qint64 kMaxKeyMapFileBytes = 64 * 1024;
+constexpr std::array<vchar64::KeyMapPreset, 7> kPresets = {
+    vchar64::KeyMapPreset::kC64UpperScreen,
+    vchar64::KeyMapPreset::kC64LowerScreen,
+    vchar64::KeyMapPreset::kPetsciiUnshifted,
+    vchar64::KeyMapPreset::kPetsciiShifted,
+    vchar64::KeyMapPreset::kAtari8BitInternal,
+    vchar64::KeyMapPreset::kAsciiIdentity,
+    vchar64::KeyMapPreset::kUserCustom,
+};
 
 } // namespace
 
@@ -68,22 +78,13 @@ KeyMapEditorDialog::KeyMapEditorDialog(const State* state, QWidget* parent)
     QHBoxLayout* const top_row = new QHBoxLayout();
     top_row->addWidget(new QLabel(tr("Key Map Preset:"), this));
     _presetCombo = new QComboBox(this);
-    static constexpr std::array<vchar64::KeyMapPreset, 7> kPresets = {
-        vchar64::KeyMapPreset::kC64UpperScreen,
-        vchar64::KeyMapPreset::kC64LowerScreen,
-        vchar64::KeyMapPreset::kPetsciiUnshifted,
-        vchar64::KeyMapPreset::kPetsciiShifted,
-        vchar64::KeyMapPreset::kAtari8BitInternal,
-        vchar64::KeyMapPreset::kAsciiIdentity,
-        vchar64::KeyMapPreset::kUserCustom,
-    };
     int active_index = 0;
-    for (size_t i = 0U; i < kPresets.size(); ++i) {
+    for (size_t preset_index = 0U; preset_index < kPresets.size(); ++preset_index) {
         _presetCombo->addItem(
-            QString::fromLatin1(vchar64::KeyMapPresetDisplayName(kPresets[i])),
-            static_cast<int>(kPresets[i]));
-        if (kPresets[i] == _config.preset) {
-            active_index = static_cast<int>(i);
+            QString::fromLatin1(vchar64::KeyMapPresetDisplayName(kPresets[preset_index])),
+            static_cast<int>(kPresets[preset_index]));
+        if (kPresets[preset_index] == _config.preset) {
+            active_index = static_cast<int>(preset_index);
         }
     }
     _presetCombo->setCurrentIndex(active_index);
@@ -108,7 +109,7 @@ KeyMapEditorDialog::KeyMapEditorDialog(const State* state, QWidget* parent)
     connect(buttons, &QDialogButtonBox::rejected, this, &QDialog::reject);
     root->addWidget(buttons);
 
-    connect(_presetCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, &KeyMapEditorDialog::onPresetChanged);
+    connect(_presetCombo, &QComboBox::currentIndexChanged, this, &KeyMapEditorDialog::onPresetChanged);
     connect(_table, &QTableWidget::cellChanged, this, &KeyMapEditorDialog::onCellChanged);
     connect(load_button, &QPushButton::clicked, this, &KeyMapEditorDialog::onLoadKmp);
     connect(save_button, &QPushButton::clicked, this, &KeyMapEditorDialog::onSaveKmp);
@@ -202,6 +203,7 @@ void KeyMapEditorDialog::onPresetChanged(int index)
         _presetCombo->itemData(index).toInt());
     _config.preset = preset;
     if (preset != vchar64::KeyMapPreset::kUserCustom) {
+        _config.customName.clear();
         _config.customTable = vchar64::BuildKeyMapPresetTable(preset);
     }
     populateTable();
@@ -297,8 +299,8 @@ void KeyMapEditorDialog::onSaveKmp()
 void KeyMapEditorDialog::populateTable()
 {
     _updatingUi = true;
-    for (int i = 0; i < kPrintableCount; ++i) {
-        const int ascii = kFirstPrintableAscii + i;
+    for (int row_index = 0; row_index < kPrintableCount; ++row_index) {
+        const int ascii = kFirstPrintableAscii + row_index;
         const uint8_t code = vchar64::MapAsciiWithKeyMap(_config, static_cast<uint8_t>(ascii));
 
         QTableWidgetItem* const hex_item = new QTableWidgetItem(
@@ -312,9 +314,9 @@ void KeyMapEditorDialog::populateTable()
         QTableWidgetItem* const map_item = new QTableWidgetItem(
             QStringLiteral("$%1").arg(static_cast<int>(code), 2, 16, QLatin1Char('0')).toUpper());
 
-        _table->setItem(i, 0, hex_item);
-        _table->setItem(i, 1, char_item);
-        _table->setItem(i, 2, map_item);
+        _table->setItem(row_index, 0, hex_item);
+        _table->setItem(row_index, 1, char_item);
+        _table->setItem(row_index, 2, map_item);
     }
     _updatingUi = false;
 }

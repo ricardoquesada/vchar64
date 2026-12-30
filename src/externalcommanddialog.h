@@ -20,6 +20,10 @@ limitations under the License.
 #include <QDialog>
 #include <QString>
 #include <QtGlobal>
+#ifdef Q_OS_WIN
+#include <QList>
+#include <QPointer>
+#endif
 
 class QCloseEvent;
 class QLabel;
@@ -60,11 +64,17 @@ private:
     // on Windows), waits up to a bounded deadline for `taskkill` to finish
     // instead of dispatching asynchronously.
     void terminateProcessTree(bool forceKill, bool synchronous = false);
+#ifdef Q_OS_WIN
+    void cleanupAsyncTaskkillProcesses();
+#endif
     [[nodiscard]] bool stopRunningProcess();
 
     QString _commandLabel;
     QString _expandedCommand;
     QProcess* _process = nullptr;
+#ifdef Q_OS_WIN
+    QList<QPointer<QProcess>> _taskkillProcesses;
+#endif
     QLabel* _statusLabel = nullptr;
     QPlainTextEdit* _outputView = nullptr;
     QPushButton* _terminateButton = nullptr;

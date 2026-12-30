@@ -31,6 +31,7 @@ limitations under the License.
 #include <QDoubleSpinBox>
 #include <QFileDialog>
 #include <QFileInfo>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QImage>
 #include <QImageReader>
@@ -49,6 +50,7 @@ limitations under the License.
 #include <QString>
 #include <QTimer>
 #include <QWidget>
+#include <Qt>
 
 #include "colorrectwidget.h"
 #include "core/documentimagerenderer.h"
@@ -190,6 +192,7 @@ ImportImageDialog::ImportImageDialog(QWidget* parent)
     , _debounceTimer(new QTimer(this))
 {
     ui->setupUi(this);
+    vchar64::ui::InstallInputReturnKeyGuard(this);
 
     ui->spinTileWidth->setMaximum(State::MAX_TILE_WIDTH);
     ui->spinTileHeight->setMaximum(State::MAX_TILE_HEIGHT);
@@ -231,7 +234,9 @@ ImportImageDialog::ImportImageDialog(QWidget* parent)
         _petsciiCaseCombo->setEnabled(false);
         petscii_row->addWidget(_petsciiCheck);
         petscii_row->addWidget(_petsciiCaseCombo);
-        if (QBoxLayout* const box = qobject_cast<QBoxLayout*>(mode_layout)) {
+        if (QGridLayout* const grid = qobject_cast<QGridLayout*>(mode_layout)) {
+            grid->addLayout(petscii_row, grid->rowCount(), 0, 1, std::max(1, grid->columnCount()));
+        } else if (QBoxLayout* const box = qobject_cast<QBoxLayout*>(mode_layout)) {
             box->addLayout(petscii_row);
         } else {
             QWidget* const holder = new QWidget(this);
@@ -380,7 +385,7 @@ void ImportImageDialog::setupConnections()
             _selectedCharRegion = region;
             updateSelectionLabel();
             updateControlStates();
-            runConversionNow();
+            scheduleConversion();
         });
 
     // Slider and spinbox changes debounce for 40ms; discrete combo/checkbox edits run immediately.

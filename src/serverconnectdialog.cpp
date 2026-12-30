@@ -23,6 +23,7 @@ limitations under the License.
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QHostAddress>
+#include <QLatin1StringView>
 #include <QLineEdit>
 #include <QPushButton>
 #include <QRegularExpression>
@@ -33,11 +34,20 @@ limitations under the License.
 
 namespace {
 
-// Returns true when `text` parses strictly as a dotted-quad IPv4 address.
+constexpr QLatin1StringView kStrictIpv4Pattern(
+    "^(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)"
+    "(\\.(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)){3}$");
+
+// Returns true when `text` parses strictly as a 4-octet dotted-quad IPv4 address.
 [[nodiscard]] bool IsValidIPv4Address(const QString& text)
 {
+    const QString trimmed = text.trimmed();
+    const QRegularExpression ip_regex { QString { kStrictIpv4Pattern } };
+    if (!ip_regex.match(trimmed).hasMatch()) {
+        return false;
+    }
     QHostAddress address;
-    return address.setAddress(text.trimmed())
+    return address.setAddress(trimmed)
         && address.protocol() == QAbstractSocket::IPv4Protocol;
 }
 
@@ -49,11 +59,7 @@ ServerConnectDialog::ServerConnectDialog(QWidget* parent)
 {
     ui->setupUi(this);
 
-    const QRegularExpression ip_regex(
-        QStringLiteral("^(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\."
-                       "(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\."
-                       "(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\."
-                       "(?:25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])$"));
+    const QRegularExpression ip_regex { QString { kStrictIpv4Pattern } };
     auto* const validator = new QRegularExpressionValidator(ip_regex, this);
     ui->lineEdit->setValidator(validator);
 

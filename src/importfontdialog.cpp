@@ -49,6 +49,7 @@ limitations under the License.
 #include <QStringList>
 #include <QTimer>
 #include <QWidget>
+#include <Qt>
 #include <QtGlobal>
 
 #include "colorrectwidget.h"
@@ -910,10 +911,17 @@ void ImportFontDialog::updateStatsDisplay()
         messages.append(_fontLoadError);
     }
     if (stats.exceededCharLimit) {
-        messages.append(
-            tr("Character limit exceeded (%1 / %2 unique chars). Switch to a Bitmap mode (4,096 chars) or enable Force fit to char limit.")
-                .arg(stats.uniqueCharsBeforeMerge)
-                .arg(stats.charLimit));
+        if (State::isBitmapMode(mode)) {
+            messages.append(
+                tr("Character limit exceeded (%1 / %2 unique chars). Enable Force fit to char limit or reduce tile size or character count.")
+                    .arg(stats.uniqueCharsBeforeMerge)
+                    .arg(stats.charLimit));
+        } else {
+            messages.append(
+                tr("Character limit exceeded (%1 / %2 unique chars). Switch to a Bitmap mode (4,096 chars) or enable Force fit to char limit.")
+                    .arg(stats.uniqueCharsBeforeMerge)
+                    .arg(stats.charLimit));
+        }
     }
     if (stats.clippedGlyphCount > 0) {
         messages.append(

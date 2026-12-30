@@ -186,6 +186,8 @@ private:
     static Preferences* _instance;
 
     mutable QSettings _settings;
+    QColor _gridColor { 0, 128, 0 };
+    bool _snapZoomToPixels = true;
 };
 
 #endif // VCHAR64_PREFERENCES_H_

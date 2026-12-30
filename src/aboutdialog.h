@@ -33,7 +33,7 @@ public:
     ~AboutDialog() override;
 
 private:
-    Ui::AboutDialog* ui;
+    Ui::AboutDialog* ui = nullptr;
 };
 
 #endif // VCHAR64_ABOUTDIALOG_H_

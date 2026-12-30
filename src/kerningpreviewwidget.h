@@ -20,9 +20,11 @@ limitations under the License.
 #include <cstdint>
 #include <vector>
 
+#include <QCache>
 #include <QHideEvent>
 #include <QImage>
 #include <QKeyEvent>
+#include <QMetaObject>
 #include <QMouseEvent>
 #include <QPaintEvent>
 #include <QPointer>
@@ -170,6 +172,11 @@ private:
     std::vector<GlyphPlacement> _placements;
 
     QImage _tileScratch;
+    QCache<int, QImage> _tileImageCache;
+    QSize _cachedTilePixelSize;
+    int _cachedPalette = -1;
+    QMetaObject::Connection _stateContentsConnection;
+    QMetaObject::Connection _stateBankConnection;
     QTimer* _scrollTimer = nullptr;
     qreal _scrollOffsetPx = 0.0;
 };

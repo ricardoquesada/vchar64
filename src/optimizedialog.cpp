@@ -77,6 +77,7 @@ OptimizeDialog::OptimizeDialog(const State* state, QWidget* parent)
         _checkBoxAllBanks->setChecked(false);
         _ui->verticalLayout_options->addWidget(_checkBoxAllBanks);
         connect(_checkBoxAllBanks, &QCheckBox::toggled, this, [this](bool) {
+            updateSortComboEnabledStates();
             updatePreview();
         });
     }
@@ -117,13 +118,30 @@ std::optional<vchar64::AssetOptimizationPlan> OptimizeDialog::takePlannedResult(
     return result;
 }
 
+bool OptimizeDialog::supportsTileColorSort() const
+{
+    if (_state == nullptr) {
+        return false;
+    }
+    if (_checkBoxAllBanks != nullptr && _checkBoxAllBanks->isChecked()) {
+        const int bank_count = _state->bankCount();
+        for (int bank_index = 0; bank_index < bank_count; ++bank_index) {
+            if (_state->foregroundColorModeForBank(bank_index) == State::FOREGROUND_COLOR_PER_TILE) {
+                return true;
+            }
+        }
+        return false;
+    }
+    return _state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_TILE;
+}
+
 void OptimizeDialog::populateSortComboBox()
 {
     auto* model = new QStandardItemModel(_ui->comboBoxTileSort);
     // Color RAM and Palette Luminance sorts read `_tileColors`, which is only active
-    // in `FOREGROUND_COLOR_PER_TILE` mode; disable those rows in `GLOBAL`/`PER_CHAR`.
-    const bool supports_tile_color_sort = (_state != nullptr)
-        && (_state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_TILE);
+    // in `FOREGROUND_COLOR_PER_TILE` mode; disable those rows when no target bank
+    // uses `FOREGROUND_COLOR_PER_TILE`.
+    const bool supports_tile_color_sort = supportsTileColorSort();
     const QString per_tile_tooltip = tr("Requires Per-Tile foreground color mode");
 
     AppendSortModeRow(
@@ -156,6 +174,38 @@ void OptimizeDialog::populateSortComboBox()
     _ui->comboBoxTileSort->setCurrentIndex(0);
 }
 
+void OptimizeDialog::updateSortComboEnabledStates()
+{
+    auto* const item_model = qobject_cast<QStandardItemModel*>(_ui->comboBoxTileSort->model());
+    if (item_model == nullptr) {
+        return;
+    }
+
+    const bool supports_tile_color_sort = supportsTileColorSort();
+    const QString per_tile_tooltip = tr("Requires Per-Tile foreground color mode");
+    for (int row = 0; row < item_model->rowCount(); ++row) {
+        QStandardItem* const item = item_model->item(row);
+        if (item == nullptr) {
+            continue;
+        }
+        const auto mode = static_cast<vchar64::TileSortMode>(item->data(Qt::UserRole).toInt());
+        if (mode == vchar64::TileSortMode::kColorIndex
+            || mode == vchar64::TileSortMode::kPaletteLuminance) {
+            item->setEnabled(supports_tile_color_sort);
+            item->setToolTip(supports_tile_color_sort ? QString() : per_tile_tooltip);
+        }
+    }
+
+    const int current_row = _ui->comboBoxTileSort->currentIndex();
+    if (current_row >= 0 && current_row < item_model->rowCount()) {
+        const QStandardItem* const current_item = item_model->item(current_row);
+        if (current_item == nullptr || !current_item->isEnabled()) {
+            const QSignalBlocker blocker(_ui->comboBoxTileSort);
+            _ui->comboBoxTileSort->setCurrentIndex(0);
+        }
+    }
+}
+
 vchar64::AssetOptimizationOptions OptimizeDialog::currentOptions() const
 {
     vchar64::AssetOptimizationOptions options;
@@ -175,9 +225,7 @@ vchar64::AssetOptimizationOptions OptimizeDialog::currentOptions() const
         }
     }
 
-    const bool supports_tile_color_sort = (_state != nullptr)
-        && (_state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_TILE);
-    if (!supports_tile_color_sort
+    if (!supportsTileColorSort()
         && (sort_mode == vchar64::TileSortMode::kColorIndex
             || sort_mode == vchar64::TileSortMode::kPaletteLuminance)) {
         sort_mode = vchar64::TileSortMode::kNone;

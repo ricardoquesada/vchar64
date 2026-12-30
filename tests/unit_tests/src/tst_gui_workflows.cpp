@@ -2168,6 +2168,7 @@ private slots:
     void testPerBankDialogsExportMapPropertiesTilePropertiesBanksAndAnims();
     void testViceShiftFineStepAndMapAltEyedropper();
     void testWave4MainWindowAndCanvasRegressions();
+    void testWave5DialogRegressions();
     void testCaptureDocumentationScreenshots();
 
 private:
@@ -14829,6 +14830,715 @@ void TestGuiWorkflows::testWave4MainWindowAndCanvasRegressions()
         QCOMPARE(state->tileGetPen(0, QPoint(9, 0)), 0);
         QCOMPARE(state->tileGetPen(0, QPoint(8, 1)), 0);
         QCOMPARE(state->tileGetPen(0, QPoint(9, 1)), 0);
+    }
+}
+
+void TestGuiWorkflows::testWave5DialogRegressions()
+{
+    MainWindow* const main_window = MainWindow::getInstance();
+
+    // 1. P1-15: AnimationEditorDialog::onAddCycle() uses activeBankIndex() even when Bank 0 has a cycle.
+    {
+        State state;
+        const int bank1 = state.addCharsetBank(QStringLiteral("Bank1"), 0);
+        QCOMPARE(bank1, 1);
+        vchar64::AnimationSet anim_set;
+        vchar64::CharCycleAnimation existing_cycle;
+        existing_cycle.name = QStringLiteral("Bank0Cycle");
+        existing_cycle.bankIndex = 0;
+        existing_cycle.charIndex = 5U;
+        existing_cycle.direction = vchar64::CycleDirection::kDown;
+        existing_cycle.intervalFrames = 4U;
+        anim_set.charCycles.push_back(existing_cycle);
+        state.setAnimationSetDirect(anim_set);
+        state.setActiveBankIndex(bank1);
+
+        AnimationEditorDialog dialog(&state, main_window);
+        dialog.show();
+        QApplication::processEvents();
+
+        auto* const tabs = dialog.findChild<QTabWidget*>();
+        QVERIFY(tabs != nullptr);
+        tabs->setCurrentIndex(1);
+        QApplication::processEvents();
+
+        QPushButton* add_cycle_button = nullptr;
+        for (QPushButton* const button : tabs->widget(1)->findChildren<QPushButton*>()) {
+            if (button->text() == QStringLiteral("Add Cycle")) {
+                add_cycle_button = button;
+                break;
+            }
+        }
+        QVERIFY(add_cycle_button != nullptr);
+        add_cycle_button->click();
+        QApplication::processEvents();
+
+        QCOMPARE(dialog.animationSet().charCycles.size(), size_t { 2U });
+        QCOMPARE(dialog.animationSet().charCycles.back().bankIndex, bank1);
+    }
+
+    // 2. P1-16, P2-79 & P2-80: MapPropertiesDialog room tile preservation on default bank shrink,
+    //    heterogeneous map unification when unchecking current-only, and unreferenced staged duplicate pruning.
+    {
+        // 2a. P1-16: Shrinking Map 0's default bank while keeping Room 0's 128-tile bank override
+        //     must preserve Room 0 tiles >= 64 while clamping Room 1 tiles to 63.
+        State state(QString(), QSize(40, 24));
+        state.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
+        state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_GLOBAL);
+        QVERIFY(state.setTileTableDirect(
+            State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 128 },
+            std::vector<uint16_t>(128U, uint16_t { 1U })));
+
+        const int bank1 = state.addCharsetBank(QStringLiteral("Room0BigBank"), 0);
+        QCOMPARE(bank1, 1);
+        const int bank2 = state.addCharsetBank(
+            QStringLiteral("SmallDefaultBank"),
+            -1,
+            nullptr,
+            -1,
+            -1,
+            State::CHARACTER_MODE_HIRES,
+            State::FOREGROUND_COLOR_GLOBAL,
+            State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 64 });
+        QCOMPARE(bank2, 2);
+        state.setActiveBankIndex(0);
+
+        State::RoomGridConfig grid_config;
+        grid_config.enabled = true;
+        grid_config.roomSize = QSize(20, 12);
+        state.setRoomGridDirect(grid_config);
+        state.setRoomBankOverride(0, 0, bank1);
+        state.mapPaint(QPoint(1, 1), 90, false);
+        state.mapPaint(QPoint(21, 1), 90, false);
+        QCOMPARE(state.getTileIndexFromMap(0, QPoint(1, 1)), 90);
+        QCOMPARE(state.getTileIndexFromMap(0, QPoint(21, 1)), 90);
+
+        {
+            MapPropertiesDialog dialog(&state, main_window, /*initialRoomIndex=*/0);
+            auto* const map_bank_combo = dialog.findChild<QComboBox*>(QStringLiteral("mapBankCombo"));
+            QVERIFY(map_bank_combo != nullptr);
+            const int bank2_idx = map_bank_combo->findData(bank2);
+            QVERIFY(bank2_idx >= 0);
+            map_bank_combo->setCurrentIndex(bank2_idx);
+            QApplication::processEvents();
+            static_cast<QDialog&>(dialog).accept();
+        }
+        QCOMPARE(state.mapBankIndex(0), bank2);
+        QCOMPARE(state.roomBankOverride(0, 0), bank1);
+        QCOMPARE(state.getTileIndexFromMap(0, QPoint(1, 1)), 90);
+        QCOMPARE(state.getTileIndexFromMap(0, QPoint(21, 1)), 63);
+
+        // 2b. P2-79: Unchecking "Resize current map only" unifies heterogeneous map sizes even if
+        //     the active map's width/height spinboxes were not modified.
+        State hetero_state(QString(), QSize(20, 15));
+        hetero_state.mapAdd();
+        hetero_state.setActiveMapSize(QSize(30, 15));
+        hetero_state.setMapIndex(0);
+        QVERIFY(!hetero_state.hasUniformMapSizes());
+        QCOMPARE(hetero_state.getMapSize(0), QSize(20, 15));
+        QCOMPARE(hetero_state.getMapSize(1), QSize(30, 15));
+
+        {
+            MapPropertiesDialog dialog(&hetero_state, main_window);
+            QCheckBox* resize_current_only = nullptr;
+            for (QCheckBox* const check : dialog.findChildren<QCheckBox*>()) {
+                if (check->text().contains(QStringLiteral("Resize current map only"))) {
+                    resize_current_only = check;
+                    break;
+                }
+            }
+            QVERIFY(resize_current_only != nullptr);
+            QVERIFY(resize_current_only->isChecked());
+            resize_current_only->setChecked(false);
+            QApplication::processEvents();
+            static_cast<QDialog&>(dialog).accept();
+        }
+        QVERIFY(hetero_state.hasUniformMapSizes());
+        QCOMPARE(hetero_state.getMapSize(0), QSize(20, 15));
+        QCOMPARE(hetero_state.getMapSize(1), QSize(20, 15));
+
+        // 2c. P2-80: Staged duplicate banks that are left unreferenced on accept are pruned.
+        State prune_state;
+        QCOMPARE(prune_state.bankCount(), 1);
+        {
+            MapPropertiesDialog dialog(&prune_state, main_window);
+            auto* const dup_btn = dialog.findChild<QPushButton*>(QStringLiteral("btnDuplicateMapBank"));
+            auto* const map_bank_combo = dialog.findChild<QComboBox*>(QStringLiteral("mapBankCombo"));
+            QVERIFY(dup_btn != nullptr && map_bank_combo != nullptr);
+            dup_btn->click();
+            dup_btn->click();
+            // Switch back to Bank 0 so neither staged duplicate is referenced.
+            map_bank_combo->setCurrentIndex(0);
+            QApplication::processEvents();
+            static_cast<QDialog&>(dialog).accept();
+        }
+        QCOMPARE(prune_state.bankCount(), 1);
+        QCOMPARE(prune_state.mapBankIndex(0), 0);
+    }
+
+    // 3. P1-17: FontKerningDialog Auto-Calculate preserves inactive larger-bank tail glyphs, labels, and pairs.
+    {
+        State state;
+        state.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
+        std::vector<uint16_t> bank0_tiles(16U, uint16_t { 0U });
+        for (size_t idx = 0U; idx < bank0_tiles.size(); ++idx) {
+            bank0_tiles[idx] = static_cast<uint16_t>(idx);
+        }
+        QVERIFY(state.setTileTableDirect(
+            State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 16 },
+            bank0_tiles));
+        // Paint non-blank ink on tiles 1 and 2 so optical kerning computes active metrics.
+        state.tilePaint(1, QPoint(2, 2), State::PEN_FOREGROUND);
+        state.tilePaint(1, QPoint(5, 5), State::PEN_FOREGROUND);
+        state.tilePaint(2, QPoint(1, 1), State::PEN_FOREGROUND);
+        state.tilePaint(2, QPoint(6, 6), State::PEN_FOREGROUND);
+
+        const int bank1 = state.addCharsetBank(QStringLiteral("LargeFontBank"), 0);
+        QCOMPARE(bank1, 1);
+        state.setActiveBankIndex(bank1);
+        std::vector<uint16_t> bank1_tiles(64U, uint16_t { 0U });
+        for (size_t idx = 0U; idx < bank1_tiles.size(); ++idx) {
+            bank1_tiles[idx] = static_cast<uint16_t>(idx);
+        }
+        QVERIFY(state.setTileTableDirect(
+            State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 64 },
+            bank1_tiles));
+
+        vchar64::FontKerningTable kerning;
+        kerning.enabled = true;
+        kerning.normalize(64, 8);
+        kerning.glyphs[20].codePoint = U'A';
+        kerning.glyphs[20].leftMargin = 1;
+        kerning.glyphs[20].advanceWidth = 5U;
+        kerning.glyphs[21].codePoint = U'V';
+        kerning.glyphs[21].advanceWidth = 6U;
+        kerning.pairs.push_back(vchar64::KerningPair { 1U, 20U, -1 });
+        kerning.pairs.push_back(vchar64::KerningPair { 20U, 21U, -2 });
+        state.setFontKerningDirect(kerning);
+
+        state.setActiveBankIndex(0);
+        QCOMPARE(state.maxTiles(), 16);
+        QCOMPARE(state.maxTilesAcrossBanks(), 64);
+
+        FontKerningDialog dialog(&state, main_window);
+        auto* const auto_calc_btn = dialog.findChild<QPushButton*>(QStringLiteral("pushButtonAutoCalculate"));
+        QVERIFY(auto_calc_btn != nullptr);
+        auto_calc_btn->click();
+        QApplication::processEvents();
+        static_cast<QDialog&>(dialog).accept();
+
+        const vchar64::FontKerningTable& saved = state.fontKerning();
+        QCOMPARE(saved.glyphs.size(), size_t { 64U });
+        QCOMPARE(saved.glyphs[20].codePoint, char32_t { U'A' });
+        QCOMPARE(saved.glyphs[20].leftMargin, int16_t { 1 });
+        QCOMPARE(saved.glyphs[20].advanceWidth, uint16_t { 5U });
+        QCOMPARE(saved.glyphs[21].codePoint, char32_t { U'V' });
+        QCOMPARE(saved.glyphs[21].advanceWidth, uint16_t { 6U });
+        QCOMPARE(saved.pairDelta(1U, 20U), int16_t { -1 });
+        QCOMPARE(saved.pairDelta(20U, 21U), int16_t { -2 });
+    }
+
+    // 4. P2-71: AnimationEditorDialog preserves frame duration > 300 across unrelated edits.
+    {
+        State state;
+        vchar64::AnimationSet anim_set;
+        vchar64::TileAnimation anim;
+        anim.name = QStringLiteral("SlowPulse");
+        anim.bankIndex = 0;
+        anim.sourceTile = 1U;
+        anim.frames.push_back(vchar64::TileAnimationFrame { 1U, 500U });
+        anim.frames.push_back(vchar64::TileAnimationFrame { 2U, 12U });
+        anim_set.tileAnimations.push_back(anim);
+        state.setAnimationSetDirect(anim_set);
+
+        AnimationEditorDialog dialog(&state, main_window);
+        dialog.show();
+        QApplication::processEvents();
+
+        auto* const tabs = dialog.findChild<QTabWidget*>();
+        QVERIFY(tabs != nullptr);
+        auto* const ping_pong = tabs->widget(0)->findChild<QCheckBox*>();
+        QVERIFY(ping_pong != nullptr);
+        ping_pong->setChecked(true);
+        QApplication::processEvents();
+
+        QCOMPARE(dialog.animationSet().tileAnimations.size(), size_t { 1U });
+        QCOMPARE(dialog.animationSet().tileAnimations[0].frames[0].durationFrames, uint16_t { 500U });
+    }
+
+    // 5. P2-74: Destroying EntityEditorDialog and AnimationEditorDialog while a QSpinBox holds
+    //    uncommitted focus text does not crash or trigger UB during child teardown.
+    {
+        State state;
+        const std::vector<vchar64::EntityType> types = vchar64::MakeDefaultEntityTypes();
+        state.setEntityTypes(types);
+        vchar64::MapEntityLayer layer;
+        layer.entities.push_back(vchar64::MapEntity { 2U, 3U, types[0].typeId, { 0U, 0U, 0U, 0U } });
+        state.setMapEntityLayer(0, layer);
+        {
+            EntityEditorDialog entity_dialog(&state, main_window);
+            entity_dialog.show();
+            QApplication::processEvents();
+            const QList<QSpinBox*> spins = entity_dialog.findChildren<QSpinBox*>();
+            QVERIFY(!spins.isEmpty());
+            spins.first()->setFocus();
+            if (auto* const inner_edit = spins.first()->findChild<QLineEdit*>()) {
+                inner_edit->setText(QStringLiteral("42"));
+            }
+            QApplication::processEvents();
+        }
+
+        vchar64::AnimationSet anim_set;
+        vchar64::TileAnimation anim;
+        anim.name = QStringLiteral("TearDown");
+        anim.sourceTile = 1U;
+        anim.frames.push_back(vchar64::TileAnimationFrame { 1U, 8U });
+        anim_set.tileAnimations.push_back(anim);
+        state.setAnimationSetDirect(anim_set);
+        {
+            AnimationEditorDialog anim_dialog(&state, main_window);
+            anim_dialog.show();
+            QApplication::processEvents();
+            const QList<QSpinBox*> spins = anim_dialog.findChildren<QSpinBox*>();
+            QVERIFY(!spins.isEmpty());
+            spins.first()->setFocus();
+            if (auto* const inner_edit = spins.first()->findChild<QLineEdit*>()) {
+                inner_edit->setText(QStringLiteral("15"));
+            }
+            QApplication::processEvents();
+        }
+    }
+
+    // 6. P2-81: CharsetBanksDialog::importCharsetFileAsBank() preserves ECM mode when active bank is ECM.
+    {
+        QTemporaryDir temp_dir;
+        QVERIFY(temp_dir.isValid());
+        const QString ecm_raw_path = temp_dir.filePath(QStringLiteral("ecm_bank.raw"));
+        QVERIFY(WriteTestFile(ecm_raw_path, QByteArray(2048, static_cast<char>(0x3C))));
+
+        State state;
+        state.setCharacterModeDirect(State::CHARACTER_MODE_EXTENDED_COLOR);
+        const int imported_bank = CharsetBanksDialog::importCharsetFileAsBank(&state, ecm_raw_path, main_window);
+        QCOMPARE(imported_bank, 1);
+        QCOMPARE(state.characterModeForBank(imported_bank), State::CHARACTER_MODE_EXTENDED_COLOR);
+    }
+
+    // 7. P2-82/P2-83/P2-84: TerrainEditorDialog HTML-escapes '<'/'&' in coverage label and rejects
+    //    non-ASCII-only renames without blanking the existing name.
+    {
+        State state;
+        vchar64::TerrainSet terrain_set;
+        terrain_set.name = QStringLiteral("Walls");
+        terrain_set.matchType = vchar64::TerrainMatchType::kEdge4;
+        terrain_set.terrains.push_back(
+            vchar64::TerrainEntry { QStringLiteral("A&B<Tag>"), QColor(120, 200, 80) });
+        state.setTerrainSetsDirect({ terrain_set });
+
+        TerrainEditorDialog dialog(state, main_window);
+        dialog.show();
+        QApplication::processEvents();
+
+        QLabel* coverage_label = nullptr;
+        for (QLabel* const label : dialog.findChildren<QLabel*>()) {
+            if (label->text().contains(QStringLiteral("Coverage for"))) {
+                coverage_label = label;
+                break;
+            }
+        }
+        QVERIFY(coverage_label != nullptr);
+        QVERIFY2(coverage_label->text().contains(QStringLiteral("A&amp;B&lt;Tag&gt;")), qPrintable(coverage_label->text()));
+        QVERIFY2(!coverage_label->text().contains(QStringLiteral("<Tag>")), qPrintable(coverage_label->text()));
+
+        // Find the first "Rename" button (for Terrain Set) and feed a non-ASCII-only string.
+        QPushButton* rename_set_button = nullptr;
+        for (QPushButton* const button : dialog.findChildren<QPushButton*>()) {
+            if (button->text() == QStringLiteral("Rename")) {
+                rename_set_button = button;
+                break;
+            }
+        }
+        QVERIFY(rename_set_button != nullptr);
+        ScopedModalDriver<QInputDialog> rename_driver([](QInputDialog* input_dialog) {
+            input_dialog->setTextValue(QString::fromUtf8("\xE6\x97\xA5\xE6\x9C\xAC\xE8\xAA\x9E"));
+            input_dialog->accept();
+        });
+        rename_set_button->click();
+        QApplication::processEvents();
+        QVERIFY(rename_driver.handled() && !rename_driver.timedOut());
+        QCOMPARE(dialog.resultTerrainSets()[0].name, QStringLiteral("Walls"));
+    }
+
+    // 8. P2-87: MaterialPaletteDialog::hasEditedCharMaterials() tracks edits accurately.
+    {
+        State state;
+        MaterialPaletteDialog defs_only_dialog(state.materialPalette(), main_window);
+        QVERIFY(!defs_only_dialog.hasEditedCharMaterials());
+
+        MaterialPaletteDialog editor_dialog(&state, main_window);
+        editor_dialog.show();
+        QApplication::processEvents();
+        QVERIFY(!editor_dialog.hasEditedCharMaterials());
+
+        QWidget* const painter_widget = editor_dialog.findChild<QWidget*>(QStringLiteral("materialCharsetPainter"));
+        QVERIFY(painter_widget != nullptr);
+        QTest::mouseClick(painter_widget, Qt::LeftButton, Qt::NoModifier, QPoint(17, 17));
+        QApplication::processEvents();
+        QVERIFY(editor_dialog.hasEditedCharMaterials());
+
+        QPushButton* clear_chars_button = nullptr;
+        for (QPushButton* const button : editor_dialog.findChildren<QPushButton*>()) {
+            if (button->text() == QStringLiteral("Clear Chars")) {
+                clear_chars_button = button;
+                break;
+            }
+        }
+        QVERIFY(clear_chars_button != nullptr);
+        clear_chars_button->click();
+        QApplication::processEvents();
+        QVERIFY(!editor_dialog.hasEditedCharMaterials());
+    }
+
+    // 9. P2-90: TilePropertiesDialog preserves Arbitrary tileCount across Formulaic toggle.
+    {
+        State state;
+        QVERIFY(state.setTileTableDirect(
+            State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 42 },
+            std::vector<uint16_t>(42U, uint16_t { 1U })));
+
+        TilePropertiesDialog dialog(&state, main_window);
+        auto* const layout_combo = dialog.findChild<QComboBox*>(QStringLiteral("comboBoxLayoutMode"));
+        auto* const tile_count_spin = dialog.findChild<QSpinBox*>(QStringLiteral("spinBoxTileCount"));
+        QVERIFY(layout_combo != nullptr && tile_count_spin != nullptr);
+        QCOMPARE(tile_count_spin->value(), 42);
+
+        const int formula_idx = layout_combo->findData(QVariant(static_cast<int>(State::TILE_LAYOUT_FORMULA)));
+        const int arbitrary_idx = layout_combo->findData(QVariant(static_cast<int>(State::TILE_LAYOUT_ARBITRARY)));
+        QVERIFY(formula_idx >= 0 && arbitrary_idx >= 0);
+
+        layout_combo->setCurrentIndex(formula_idx);
+        QApplication::processEvents();
+        layout_combo->setCurrentIndex(arbitrary_idx);
+        QApplication::processEvents();
+        QCOMPARE(tile_count_spin->value(), 42);
+    }
+
+    // 10. P2-91, P2-92, P2-93 & P2-94: ExportDialog sums heterogeneous map sizes, uses per-file max
+    //     for PRG $FFFF checks across banks, labels PER_CHAR_DEF as "Charset Colors", and annotates RLE.
+    {
+        State map_state(QString(), QSize(10, 10));
+        map_state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR_DEF);
+        map_state.mapAdd();
+        map_state.setActiveMapSize(QSize(20, 10));
+        map_state.setMapIndex(0);
+
+        ExportDialog dialog(&map_state, main_window);
+        auto* const tile_colors_check = dialog.findChild<QCheckBox*>(QStringLiteral("checkBox_tileColors"));
+        auto* const map_check = dialog.findChild<QCheckBox*>(QStringLiteral("checkBox_map"));
+        auto* const char_colors_check = dialog.findChild<QCheckBox*>(QStringLiteral("checkBox_charColors"));
+        auto* const all_maps_radio = dialog.findChild<QRadioButton*>(QStringLiteral("radioButton_exportAllMaps"));
+        auto* const map_size_label = dialog.findChild<QLabel*>(QStringLiteral("label_mapSize"));
+        auto* const char_colors_size_label = dialog.findChild<QLabel*>(QStringLiteral("label_charColorsSize"));
+        auto* const prg_radio = dialog.findChild<QRadioButton*>(QStringLiteral("radioButton_prg"));
+        QVERIFY(tile_colors_check != nullptr && map_check != nullptr && char_colors_check != nullptr);
+        QVERIFY(all_maps_radio != nullptr && map_size_label != nullptr && char_colors_size_label != nullptr && prg_radio != nullptr);
+
+        // P2-93: Distinct checkbox label in FOREGROUND_COLOR_PER_CHAR_DEF.
+        QCOMPARE(tile_colors_check->text(), QStringLiteral("Charset Colors"));
+
+        // P2-91: Heterogeneous maps (100 B + 200 B = 300 B across 2 files).
+        map_check->setChecked(true);
+        char_colors_check->setChecked(true);
+        all_maps_radio->setChecked(true);
+        QApplication::processEvents();
+        QVERIFY2(map_size_label->text().contains(QStringLiteral("300 B")), qPrintable(map_size_label->text()));
+        QVERIFY2(map_size_label->text().contains(QStringLiteral("2 files")), qPrintable(map_size_label->text()));
+        QVERIFY2(char_colors_size_label->text().contains(QStringLiteral("300 B")), qPrintable(char_colors_size_label->text()));
+        QVERIFY2(char_colors_size_label->text().contains(QStringLiteral("2 files")), qPrintable(char_colors_size_label->text()));
+
+        // P2-94: Toggling RLE annotates map/char-colors sizes and PRG tooltip as uncompressed.
+        QCheckBox* rle_check = nullptr;
+        for (QCheckBox* const check : dialog.findChildren<QCheckBox*>()) {
+            if (check->text().contains(QStringLiteral("RLE"))) {
+                rle_check = check;
+                break;
+            }
+        }
+        QVERIFY(rle_check != nullptr);
+        prg_radio->setChecked(true);
+        rle_check->setChecked(true);
+        QApplication::processEvents();
+        QVERIFY2(map_size_label->text().contains(QStringLiteral("uncompressed")), qPrintable(map_size_label->text()));
+        QVERIFY2(map_size_label->toolTip().contains(QStringLiteral("RLE")), qPrintable(map_size_label->toolTip()));
+
+        // P2-92: Cross-bank charset sum > 64 KiB must NOT warn "exceeds $FFFF" when each bank file fits.
+        State big_banks_state;
+        const State::CharsetBuffer bmp_3000(3000U * 8U, 0xAAU);
+        const State::CharsetBuffer bmp_2500(2500U * 8U, 0x55U);
+        QVERIFY(big_banks_state.assignImportedBuffers(
+            bmp_3000,
+            State::makeDefaultTileColorsBuffer(16),
+            QSize(10, 10),
+            std::vector<State::MapBuffer> { State::MapBuffer(100U, 0U) },
+            { },
+            State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 16 },
+            std::vector<uint16_t>(16U, uint16_t { 0U }),
+            State::CHARACTER_MODE_BITMAP_HIRES));
+        QCOMPARE(big_banks_state.addCharsetBank(QStringLiteral("Bank1"), 0), 1);
+        QCOMPARE(
+            big_banks_state.addCharsetBank(
+                QStringLiteral("Bank2"),
+                -1,
+                &bmp_2500,
+                -1,
+                -1,
+                State::CHARACTER_MODE_BITMAP_HIRES,
+                State::FOREGROUND_COLOR_GLOBAL,
+                State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 16 }),
+            2);
+        // Total across 3 heterogeneous banks = 24,000 + 24,000 + 20,000 = 68,000 B (> $FFFF),
+        // while max single file = 24,000 B (fits easily at $4000..$9DBF).
+        ExportDialog prg_dialog(&big_banks_state, main_window);
+        auto* const prg_mode = prg_dialog.findChild<QRadioButton*>(QStringLiteral("radioButton_prg"));
+        auto* const charset_addr = prg_dialog.findChild<QSpinBox*>(QStringLiteral("spinBox_charsetAddress"));
+        auto* const charset_size_label = prg_dialog.findChild<QLabel*>(QStringLiteral("label_charsetSize"));
+        QVERIFY(prg_mode != nullptr && charset_addr != nullptr && charset_size_label != nullptr);
+        prg_mode->setChecked(true);
+        charset_addr->setValue(0x4000);
+        QApplication::processEvents();
+        QVERIFY2(
+            !charset_size_label->toolTip().contains(QStringLiteral("exceeds $FFFF")),
+            qPrintable(charset_size_label->toolTip()));
+    }
+
+    // 11. P2-96, P2-97 & P2-99: Pressing Return inside ImportImageDialog / ImportKoalaDialog QLineEdit
+    //     does NOT accept or close the dialog, and ImportImagePreviewWidget only emits on real changes.
+    {
+        QTemporaryDir temp_dir;
+        QVERIFY(temp_dir.isValid());
+
+        const QString png_path = temp_dir.filePath(QStringLiteral("sample.png"));
+        QImage sample_img(32, 32, QImage::Format_ARGB32);
+        sample_img.fill(Qt::black);
+        QVERIFY(sample_img.save(png_path, "PNG"));
+
+        ImportImageDialog image_dialog(main_window);
+        image_dialog.setFilepath(png_path);
+        image_dialog.show();
+        QApplication::processEvents();
+        auto* const img_edit = image_dialog.findChild<QLineEdit*>(QStringLiteral("lineEditFilename"));
+        auto* const img_import_btn = image_dialog.findChild<QPushButton*>(QStringLiteral("pushButtonImport"));
+        QVERIFY(img_edit != nullptr && img_import_btn != nullptr);
+        QVERIFY(img_import_btn->isEnabled());
+        image_dialog.activateWindow();
+        img_edit->setFocus();
+        QApplication::processEvents();
+        QCOMPARE(image_dialog.focusWidget(), img_edit);
+        QTest::keyClick(img_edit, Qt::Key_Return);
+        QApplication::processEvents();
+        QVERIFY(image_dialog.isVisible());
+        QCOMPARE(image_dialog.result(), 0);
+
+        const QString koa_path = temp_dir.filePath(QStringLiteral("sample.koa"));
+        QVERIFY(WriteTestFile(koa_path, QByteArray(StateImport::KoalaBitmap::kSizeWithBg, '\0')));
+
+        ImportKoalaDialog koala_dialog(main_window);
+        koala_dialog.setFilepath(koa_path);
+        koala_dialog.show();
+        QApplication::processEvents();
+        auto* const koa_edit = koala_dialog.findChild<QLineEdit*>(QStringLiteral("lineEdit"));
+        auto* const koa_import_btn = koala_dialog.findChild<QPushButton*>(QStringLiteral("pushButtonImport"));
+        QVERIFY(koa_edit != nullptr && koa_import_btn != nullptr);
+        QVERIFY(koa_import_btn->isEnabled());
+        koala_dialog.activateWindow();
+        koa_edit->setFocus();
+        QApplication::processEvents();
+        QCOMPARE(koala_dialog.focusWidget(), koa_edit);
+        QTest::keyClick(koa_edit, Qt::Key_Return);
+        QApplication::processEvents();
+        QVERIFY(koala_dialog.isVisible());
+        QCOMPARE(koala_dialog.result(), 0);
+
+        // P2-99: ImportImagePreviewWidget suppresses redundant empty-to-empty emission on plain click.
+        ImportImagePreviewWidget preview_widget;
+        preview_widget.resize(320, 200);
+        preview_widget.setSelectionEnabled(true);
+        preview_widget.setImage(sample_img);
+        preview_widget.show();
+        QApplication::processEvents();
+        QSignalSpy region_spy(&preview_widget, &ImportImagePreviewWidget::selectedRegionUpdated);
+        QTest::mouseClick(&preview_widget, Qt::LeftButton, Qt::NoModifier, QPoint(160, 100));
+        QCOMPARE(region_spy.count(), 0);
+        QTest::mouseClick(&preview_widget, Qt::LeftButton, Qt::ShiftModifier, QPoint(200, 120));
+        QCOMPARE(region_spy.count(), 1);
+        QTest::mouseClick(&preview_widget, Qt::LeftButton, Qt::NoModifier, QPoint(160, 100));
+        QCOMPARE(region_spy.count(), 2);
+        QTest::mouseClick(&preview_widget, Qt::LeftButton, Qt::NoModifier, QPoint(160, 100));
+        QCOMPARE(region_spy.count(), 2);
+    }
+
+    // 12. P2-102: ServerConnectDialog rejects BSD shorthand IPv4 ("192.168.1", "10").
+    {
+        ServerConnectDialog dialog(main_window);
+        auto* const line_edit = dialog.findChild<QLineEdit*>(QStringLiteral("lineEdit"));
+        auto* const button_box = dialog.findChild<QDialogButtonBox*>(QStringLiteral("buttonBox"));
+        QVERIFY(line_edit != nullptr && button_box != nullptr);
+        QPushButton* const ok_button = button_box->button(QDialogButtonBox::Ok);
+        QVERIFY(ok_button != nullptr);
+
+        line_edit->setText(QStringLiteral("192.168.1"));
+        QVERIFY(!ok_button->isEnabled());
+        dialog.accept();
+        QCOMPARE(dialog.result(), 0);
+
+        line_edit->setText(QStringLiteral("10"));
+        QVERIFY(!ok_button->isEnabled());
+
+        line_edit->setText(QStringLiteral("192.168.1.64"));
+        QVERIFY(ok_button->isEnabled());
+    }
+
+    // 13. P2-103: OptimizeDialog enables tile color sort when All Banks is checked and another bank is PER_TILE.
+    {
+        State state;
+        state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_GLOBAL);
+        const int bank1 = state.addCharsetBank(
+            QStringLiteral("PerTileBank"),
+            -1,
+            nullptr,
+            -1,
+            -1,
+            State::CHARACTER_MODE_HIRES,
+            State::FOREGROUND_COLOR_PER_TILE);
+        QCOMPARE(bank1, 1);
+        state.setActiveBankIndex(0);
+
+        OptimizeDialog dialog(&state, main_window);
+        auto* const all_banks_check = dialog.findChild<QCheckBox*>(QStringLiteral("checkBoxOptimizeAllBanks"));
+        auto* const sort_combo = dialog.findChild<QComboBox*>(QStringLiteral("comboBoxTileSort"));
+        QVERIFY(all_banks_check != nullptr && sort_combo != nullptr);
+        auto* const sort_model = qobject_cast<QStandardItemModel*>(sort_combo->model());
+        QVERIFY(sort_model != nullptr && sort_model->rowCount() >= 3);
+
+        QVERIFY(!sort_model->item(1)->isEnabled());
+        QVERIFY(!sort_model->item(2)->isEnabled());
+
+        all_banks_check->setChecked(true);
+        QApplication::processEvents();
+        QVERIFY(sort_model->item(1)->isEnabled());
+        QVERIFY(sort_model->item(2)->isEnabled());
+
+        sort_combo->setCurrentIndex(1);
+        QCOMPARE(dialog.options().tileSortMode, vchar64::TileSortMode::kColorIndex);
+
+        all_banks_check->setChecked(false);
+        QApplication::processEvents();
+        QVERIFY(!sort_model->item(1)->isEnabled());
+        QCOMPARE(sort_combo->currentIndex(), 0);
+        QCOMPARE(dialog.options().tileSortMode, vchar64::TileSortMode::kNone);
+    }
+
+    // 14. P2-104: KeyMapEditorDialog clears customName when switching to a built-in preset.
+    {
+        State state;
+        vchar64::KeyMapConfig custom_cfg;
+        custom_cfg.preset = vchar64::KeyMapPreset::kUserCustom;
+        custom_cfg.customName = QStringLiteral("CustomLayout");
+        state.setKeyMapConfigDirect(custom_cfg);
+
+        KeyMapEditorDialog dialog(&state, main_window);
+        QCOMPARE(dialog.keyMapConfig().customName, QStringLiteral("CustomLayout"));
+        auto* const preset_combo = dialog.findChild<QComboBox*>();
+        QVERIFY(preset_combo != nullptr);
+        const int builtin_idx = preset_combo->findData(static_cast<int>(vchar64::KeyMapPreset::kC64UpperScreen));
+        QVERIFY(builtin_idx >= 0);
+        preset_combo->setCurrentIndex(builtin_idx);
+        QApplication::processEvents();
+        QCOMPARE(dialog.keyMapConfig().preset, vchar64::KeyMapPreset::kC64UpperScreen);
+        QVERIFY(dialog.keyMapConfig().customName.isEmpty());
+    }
+
+    // 15. P2-105: SelectColorDialog restricts selectable swatches to 0..7 when configured.
+    {
+        SelectColorDialog dialog(main_window);
+        dialog.setMaxSelectableColors(8);
+        dialog.show();
+        QApplication::processEvents();
+
+        auto* const swatch_7 = dialog.findChild<ColorRectWidget*>(QStringLiteral("widget_8"));
+        auto* const swatch_8 = dialog.findChild<ColorRectWidget*>(QStringLiteral("widget_9"));
+        auto* const swatch_3 = dialog.findChild<ColorRectWidget*>(QStringLiteral("widget_4"));
+        QVERIFY(swatch_7 != nullptr && swatch_8 != nullptr && swatch_3 != nullptr);
+        QVERIFY(swatch_7->isEnabled());
+        QVERIFY(!swatch_8->isEnabled());
+
+        dialog.setCurrentColor(12);
+        QCOMPARE(dialog.getSelectedColor(), -1);
+
+        QTest::mouseClick(swatch_8, Qt::LeftButton);
+        QCOMPARE(dialog.getSelectedColor(), -1);
+
+        QTest::mouseClick(swatch_3, Qt::LeftButton);
+        QCOMPARE(dialog.getSelectedColor(), 3);
+
+        dialog.setMaxSelectableColors(2);
+        QCOMPARE(dialog.getSelectedColor(), -1);
+    }
+
+    // 16. P2-107, P2-101 & P2-108: Windows inside-quote macro quoting preserves trailing backslash
+    //     escaping across stripped CR/LF, KerningPreviewWidget invalidates tile cache on State edits,
+    //     and Preferences caches grid color while ignoring invalid colors.
+    {
+        const QString expanded = ExternalCommand::expandMacrosForWindows(
+            QStringLiteral("echo \"prefix_%projectfile\""),
+            QStringLiteral("foo\\\n"),
+            QString(),
+            QString(),
+            /*shellQuote=*/true);
+        QCOMPARE(expanded, QStringLiteral("echo \"prefix_foo\\\\\""));
+
+        const QString expanded_quote = ExternalCommand::expandMacrosForWindows(
+            QStringLiteral("echo \"prefix_%projectfile\""),
+            QStringLiteral("foo\\\r\n\"bar"),
+            QString(),
+            QString(),
+            /*shellQuote=*/true);
+        QCOMPARE(expanded_quote, QStringLiteral("echo \"prefix_foo\\\\\"\"bar\""));
+
+        // P2-101: KerningPreviewWidget invalidates cached tiles when State emits contentsChanged().
+        State kerning_state;
+        kerning_state.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
+        kerning_state.setPenColorDirect(State::PEN_BACKGROUND, 0U);
+        kerning_state.setPenColorDirect(State::PEN_FOREGROUND, 1U);
+        KerningPreviewWidget preview;
+        preview.resize(240, 80);
+        preview.setState(&kerning_state);
+        preview.setSampleText(QStringLiteral("@"));
+        preview.show();
+        QApplication::processEvents();
+        const QImage before_img = preview.grab().toImage();
+        kerning_state.tileInvert(0);
+        QApplication::processEvents();
+        const QImage after_img = preview.grab().toImage();
+        QVERIFY(before_img != after_img);
+
+        // P2-108: Preferences caches gridColor and ignores invalid QColor writes.
+        Preferences& prefs = Preferences::getInstance();
+        const QColor original_grid_color = prefs.getGridColor();
+        const auto restore_grid_color = qScopeGuard([&prefs, original_grid_color]() {
+            prefs.setGridColor(original_grid_color);
+        });
+        QSignalSpy grid_spy(&prefs, &Preferences::gridColorChanged);
+        prefs.setGridColor(QColor());
+        QCOMPARE(prefs.getGridColor(), original_grid_color);
+        QCOMPARE(grid_spy.count(), 0);
+        const QColor next_color = (original_grid_color == QColor(12, 34, 56))
+            ? QColor(65, 43, 21)
+            : QColor(12, 34, 56);
+        prefs.setGridColor(next_color);
+        QCOMPARE(prefs.getGridColor(), next_color);
+        QCOMPARE(grid_spy.count(), 1);
+        prefs.setGridColor(next_color);
+        QCOMPARE(grid_spy.count(), 1);
     }
 }
 

@@ -41,7 +41,7 @@ private:
     void accept() override;
     void updateButtons();
 
-    Ui::ExportImageDialog* ui;
+    Ui::ExportImageDialog* ui = nullptr;
     QPointer<State> _state; // Non-owning.
 };
 

@@ -53,7 +53,9 @@ public:
     [[nodiscard]] std::optional<vchar64::AssetOptimizationPlan> takePlannedResult() noexcept;
 
 private:
+    [[nodiscard]] bool supportsTileColorSort() const;
     void populateSortComboBox();
+    void updateSortComboEnabledStates();
     [[nodiscard]] vchar64::AssetOptimizationOptions currentOptions() const;
     void updatePreview();
 

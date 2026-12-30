@@ -17,12 +17,14 @@ limitations under the License.
 #include "selectcolordialog.h"
 #include "ui_selectcolordialog.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QGraphicsOpacityEffect>
 #include <QMouseEvent>
 #include <QPoint>
 
@@ -66,9 +68,36 @@ SelectColorDialog::~SelectColorDialog()
     delete ui;
 }
 
+void SelectColorDialog::setMaxSelectableColors(int count)
+{
+    const int clamped = std::clamp(count, 1, static_cast<int>(_widgets.size()));
+    if (_maxSelectableColors == clamped) {
+        return;
+    }
+
+    _maxSelectableColors = clamped;
+    for (size_t swatch_index = 0U; swatch_index < _widgets.size(); ++swatch_index) {
+        const bool selectable = static_cast<int>(swatch_index) < _maxSelectableColors;
+        ColorRectWidget* const swatch = _widgets[swatch_index];
+        swatch->setEnabled(selectable);
+        if (selectable) {
+            swatch->setGraphicsEffect(nullptr);
+        } else {
+            auto* const dim_effect = new QGraphicsOpacityEffect(swatch);
+            dim_effect->setOpacity(0.25);
+            swatch->setGraphicsEffect(dim_effect);
+        }
+    }
+
+    if (_selectedColor >= _maxSelectableColors) {
+        _widgets[static_cast<size_t>(_selectedColor)]->setSelected(false);
+        _selectedColor = -1;
+    }
+}
+
 void SelectColorDialog::setCurrentColor(int color_index)
 {
-    if (color_index < 0 || color_index >= static_cast<int>(_widgets.size()) || _selectedColor == color_index) {
+    if (color_index < 0 || color_index >= _maxSelectableColors || _selectedColor == color_index) {
         return;
     }
 
@@ -99,6 +128,9 @@ SelectColorDialog::LivePickResult SelectColorDialog::pickLiveColor(
 
     // Declare locals before `dialog` so LIFO teardown keeps signal captures valid.
     SelectColorDialog dialog(parent);
+    if (mask_to_text_multicolor) {
+        dialog.setMaxSelectableColors(8);
+    }
     dialog.setCurrentColor(static_cast<int>(applied_color));
 
     connect(&dialog, &SelectColorDialog::colorSelected, &dialog, [&, mask](int color_index) {
@@ -126,7 +158,8 @@ SelectColorDialog::LivePickResult SelectColorDialog::pickLiveColor(
 
 void SelectColorDialog::mousePressEvent(QMouseEvent* event)
 {
-    for (size_t swatch_index = 0U; swatch_index < _widgets.size(); ++swatch_index) {
+    const size_t selectable_count = static_cast<size_t>(_maxSelectableColors);
+    for (size_t swatch_index = 0U; swatch_index < selectable_count; ++swatch_index) {
         const QPoint local_position = _widgets[swatch_index]->mapFromParent(event->pos());
         if (_widgets[swatch_index]->rect().contains(local_position)) {
             setCurrentColor(static_cast<int>(swatch_index));

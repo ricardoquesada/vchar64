@@ -21,6 +21,8 @@ limitations under the License.
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <map>
+#include <set>
 
 #include <QBoxLayout>
 #include <QCheckBox>
@@ -124,7 +126,7 @@ MapPropertiesDialog::MapPropertiesDialog(State* state, QWidget* parent, int init
                 tr("Duplicate the selected bank as a new bank for this map"));
             bank_row->addWidget(_mapBankCombo, 1);
             bank_row->addWidget(_duplicateMapBankButton);
-            connect(_mapBankCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int index) {
+            connect(_mapBankCombo, &QComboBox::currentIndexChanged, this, [this](int index) {
                 if (_updatingRoomUi || _mapBankCombo == nullptr || index < 0) {
                     return;
                 }
@@ -166,21 +168,21 @@ MapPropertiesDialog::MapPropertiesDialog(State* state, QWidget* parent, int init
         _colorOverrideCheck->setChecked(color_override.enabled);
         color_form->addRow(_colorOverrideCheck);
 
-        for (size_t i = 0U; i < kOverridePenIds.size(); ++i) {
-            QLabel* const pen_label = new QLabel(pen_labels[i], color_group);
-            pen_label->setObjectName(QStringLiteral("mapPenLabel_%1").arg(kOverridePenIds[i]));
-            _overridePenLabels[i] = pen_label;
+        for (size_t pen_slot = 0U; pen_slot < kOverridePenIds.size(); ++pen_slot) {
+            QLabel* const pen_label = new QLabel(pen_labels[pen_slot], color_group);
+            pen_label->setObjectName(QStringLiteral("mapPenLabel_%1").arg(kOverridePenIds[pen_slot]));
+            _overridePenLabels[pen_slot] = pen_label;
             QComboBox* const combo = new QComboBox(color_group);
-            combo->setObjectName(QStringLiteral("mapPenCombo_%1").arg(kOverridePenIds[i]));
+            combo->setObjectName(QStringLiteral("mapPenCombo_%1").arg(kOverridePenIds[pen_slot]));
             PopulateColorCombo(combo);
             const uint8_t current_color = color_override.enabled
-                ? color_override.penColors[static_cast<size_t>(kOverridePenIds[i])]
-                : state->basePenColor(kOverridePenIds[i]);
+                ? color_override.penColors[static_cast<size_t>(kOverridePenIds[pen_slot])]
+                : state->basePenColor(kOverridePenIds[pen_slot]);
             combo->setCurrentIndex(static_cast<int>(current_color & 0x0FU));
             combo->setEnabled(color_override.enabled);
-            _overridePenCombos[i] = combo;
+            _overridePenCombos[pen_slot] = combo;
             color_form->addRow(pen_label, combo);
-            connect(combo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
+            connect(combo, &QComboBox::currentIndexChanged, this, [this](int) {
                 syncRoomColorControls();
             });
         }
@@ -254,7 +256,7 @@ MapPropertiesDialog::MapPropertiesDialog(State* state, QWidget* parent, int init
             room_bank_row->addWidget(_clearAllRoomBanksButton);
             room_grid_form->addRow(tr("Charset Bank:"), room_bank_row);
 
-            connect(_roomBankCombo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int index) {
+            connect(_roomBankCombo, &QComboBox::currentIndexChanged, this, [this](int index) {
                 if (_updatingRoomUi || _roomBankCombo == nullptr || _roomIndexSpin == nullptr || index < 0) {
                     return;
                 }
@@ -292,16 +294,16 @@ MapPropertiesDialog::MapPropertiesDialog(State* state, QWidget* parent, int init
         _roomColorOverrideCheck = new QCheckBox(tr("Override VIC-II colors for selected room"), room_grid_group);
         _roomColorOverrideCheck->setObjectName(QStringLiteral("roomColorOverrideCheck"));
         room_grid_form->addRow(_roomColorOverrideCheck);
-        for (size_t i = 0U; i < kOverridePenIds.size(); ++i) {
-            QLabel* const pen_label = new QLabel(pen_labels[i], room_grid_group);
-            pen_label->setObjectName(QStringLiteral("roomPenLabel_%1").arg(kOverridePenIds[i]));
-            _roomPenLabels[i] = pen_label;
+        for (size_t pen_slot = 0U; pen_slot < kOverridePenIds.size(); ++pen_slot) {
+            QLabel* const pen_label = new QLabel(pen_labels[pen_slot], room_grid_group);
+            pen_label->setObjectName(QStringLiteral("roomPenLabel_%1").arg(kOverridePenIds[pen_slot]));
+            _roomPenLabels[pen_slot] = pen_label;
             QComboBox* const combo = new QComboBox(room_grid_group);
-            combo->setObjectName(QStringLiteral("roomPenCombo_%1").arg(kOverridePenIds[i]));
+            combo->setObjectName(QStringLiteral("roomPenCombo_%1").arg(kOverridePenIds[pen_slot]));
             PopulateColorCombo(combo);
-            _roomPenCombos[i] = combo;
+            _roomPenCombos[pen_slot] = combo;
             room_grid_form->addRow(pen_label, combo);
-            connect(combo, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
+            connect(combo, &QComboBox::currentIndexChanged, this, [this](int) {
                 commitCurrentRoomControlValues();
             });
         }
@@ -310,21 +312,21 @@ MapPropertiesDialog::MapPropertiesDialog(State* state, QWidget* parent, int init
             updateRoomRangeAndSummary();
             syncRoomColorControls();
         });
-        connect(_roomGridWSpin, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int) {
+        connect(_roomGridWSpin, &QSpinBox::valueChanged, this, [this](int) {
             updateRoomRangeAndSummary();
             syncRoomColorControls();
         });
-        connect(_roomGridHSpin, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int) {
+        connect(_roomGridHSpin, &QSpinBox::valueChanged, this, [this](int) {
             updateRoomRangeAndSummary();
             syncRoomColorControls();
         });
-        connect(ui->spinBox_width, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int) {
+        connect(ui->spinBox_width, &QSpinBox::valueChanged, this, [this](int) {
             updateRoomRangeAndSummary();
         });
-        connect(ui->spinBox_height, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int) {
+        connect(ui->spinBox_height, &QSpinBox::valueChanged, this, [this](int) {
             updateRoomRangeAndSummary();
         });
-        connect(_roomIndexSpin, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int) {
+        connect(_roomIndexSpin, &QSpinBox::valueChanged, this, [this](int) {
             syncRoomColorControls();
         });
         connect(_roomColorOverrideCheck, &QCheckBox::toggled, this, [this](bool) {
@@ -421,16 +423,16 @@ void MapPropertiesDialog::syncRoomColorControls()
 
     _roomColorOverrideCheck->setChecked(room_enabled);
     const bool map_override_enabled = (_colorOverrideCheck != nullptr) && _colorOverrideCheck->isChecked();
-    for (size_t i = 0U; i < kOverridePenIds.size(); ++i) {
-        QComboBox* const combo = _roomPenCombos[i];
+    for (size_t pen_slot = 0U; pen_slot < kOverridePenIds.size(); ++pen_slot) {
+        QComboBox* const combo = _roomPenCombos[pen_slot];
         if (combo == nullptr) {
             continue;
         }
-        uint8_t color_value = _state->basePenColor(kOverridePenIds[i]);
+        uint8_t color_value = _state->basePenColor(kOverridePenIds[pen_slot]);
         if (room_enabled) {
-            color_value = it->second.penColors[static_cast<size_t>(kOverridePenIds[i])];
-        } else if (map_override_enabled && _overridePenCombos[i] != nullptr) {
-            color_value = static_cast<uint8_t>(_overridePenCombos[i]->currentIndex() & 0x0F);
+            color_value = it->second.penColors[static_cast<size_t>(kOverridePenIds[pen_slot])];
+        } else if (map_override_enabled && _overridePenCombos[pen_slot] != nullptr) {
+            color_value = static_cast<uint8_t>(_overridePenCombos[pen_slot]->currentIndex() & 0x0F);
         }
         combo->setCurrentIndex(static_cast<int>(color_value & 0x0FU));
         combo->setEnabled(grid_enabled && room_enabled);
@@ -496,12 +498,12 @@ void MapPropertiesDialog::updatePenLabels()
     const int source_bank = resolveVirtualBankSource(_stagedMapBankIndex);
     const std::array<QString, State::PEN_MAX> labels = BuildPenLabels(
         _state->isBitmapModeForBank(source_bank));
-    for (size_t i = 0U; i < kOverridePenIds.size(); ++i) {
-        if (_overridePenLabels[i] != nullptr) {
-            _overridePenLabels[i]->setText(labels[i]);
+    for (size_t pen_slot = 0U; pen_slot < kOverridePenIds.size(); ++pen_slot) {
+        if (_overridePenLabels[pen_slot] != nullptr) {
+            _overridePenLabels[pen_slot]->setText(labels[pen_slot]);
         }
-        if (_roomPenLabels[i] != nullptr) {
-            _roomPenLabels[i]->setText(labels[i]);
+        if (_roomPenLabels[pen_slot] != nullptr) {
+            _roomPenLabels[pen_slot]->setText(labels[pen_slot]);
         }
     }
 }
@@ -572,9 +574,9 @@ void MapPropertiesDialog::commitCurrentRoomControlValues()
     }
     State::RoomColorOverride entry;
     entry.enabled = true;
-    for (size_t i = 0U; i < kOverridePenIds.size(); ++i) {
-        if (_roomPenCombos[i] != nullptr) {
-            entry.penColors[static_cast<size_t>(kOverridePenIds[i])] = static_cast<uint8_t>(_roomPenCombos[i]->currentIndex() & 0x0F);
+    for (size_t pen_slot = 0U; pen_slot < kOverridePenIds.size(); ++pen_slot) {
+        if (_roomPenCombos[pen_slot] != nullptr) {
+            entry.penColors[static_cast<size_t>(kOverridePenIds[pen_slot])] = static_cast<uint8_t>(_roomPenCombos[pen_slot]->currentIndex() & 0x0F);
         }
     }
     _stagedRoomOverrides[room_index] = entry;
@@ -589,7 +591,8 @@ void MapPropertiesDialog::accept()
     }
     const QSize new_size(ui->spinBox_width->value(), ui->spinBox_height->value());
     const bool resize_current_only = (_resizeCurrentOnlyCheck != nullptr) && _resizeCurrentOnlyCheck->isChecked();
-    const bool size_changed = (new_size != _state->getMapSize());
+    const bool size_changed = (new_size != _state->getMapSize())
+        || (!resize_current_only && !_state->hasUniformMapSizes());
     if (size_changed) {
         if (resize_current_only) {
             if (!_state->canResizeActiveMapTo(new_size)) {
@@ -618,9 +621,9 @@ void MapPropertiesDialog::accept()
     if (_colorOverrideCheck != nullptr) {
         next_color_override.enabled = _colorOverrideCheck->isChecked();
         if (next_color_override.enabled) {
-            for (size_t i = 0U; i < kOverridePenIds.size(); ++i) {
-                if (_overridePenCombos[i] != nullptr) {
-                    next_color_override.penColors[static_cast<size_t>(kOverridePenIds[i])] = static_cast<uint8_t>(_overridePenCombos[i]->currentIndex() & 0x0F);
+            for (size_t pen_slot = 0U; pen_slot < kOverridePenIds.size(); ++pen_slot) {
+                if (_overridePenCombos[pen_slot] != nullptr) {
+                    next_color_override.penColors[static_cast<size_t>(kOverridePenIds[pen_slot])] = static_cast<uint8_t>(_overridePenCombos[pen_slot]->currentIndex() & 0x0F);
                 }
             }
         }
@@ -644,7 +647,37 @@ void MapPropertiesDialog::accept()
     const int active_map = _state->getMapIndex();
     const State::RoomColorMap existing_room_overrides = _state->roomColorOverridesForMap(active_map);
     const bool room_colors_changed = (_stagedRoomOverrides != existing_room_overrides);
-    const bool pending_banks_added = _state->supportsCharsetBanks() && !_pendingBankDuplicateSources.empty();
+    const int initial_bank_count = _state->bankCount();
+    std::set<int> referenced_virtual_banks;
+    std::map<int, int> virtual_root_sources;
+    if (_state->supportsCharsetBanks() && !_pendingBankDuplicateSources.empty()) {
+        const auto collect_virtual_chain = [&](int bank_index) {
+            int current = bank_index;
+            size_t guard = 0U;
+            while (current >= initial_bank_count && guard <= _pendingBankDuplicateSources.size()) {
+                const size_t offset = static_cast<size_t>(current - initial_bank_count);
+                if (offset >= _pendingBankDuplicateSources.size()) {
+                    break;
+                }
+                if (!referenced_virtual_banks.insert(current).second) {
+                    break;
+                }
+                current = _pendingBankDuplicateSources[offset];
+                ++guard;
+            }
+        };
+        collect_virtual_chain(_stagedMapBankIndex);
+        for (const auto& [room_id, room_bank] : _stagedRoomBankOverrides) {
+            static_cast<void>(room_id);
+            collect_virtual_chain(room_bank);
+        }
+        // Snapshot each referenced virtual bank's root real source before any
+        // `addCharsetBank()` call shifts `_state->bankCount()`.
+        for (const int virtual_bank : referenced_virtual_banks) {
+            virtual_root_sources[virtual_bank] = resolveVirtualBankSource(virtual_bank);
+        }
+    }
+    const bool pending_banks_added = !referenced_virtual_banks.empty();
     const bool map_bank_changed = _state->supportsCharsetBanks()
         && (_stagedMapBankIndex != _state->mapBankIndex(active_map));
     const State::RoomBankMap existing_room_banks = _state->roomBankOverridesForMap(active_map);
@@ -657,13 +690,45 @@ void MapPropertiesDialog::accept()
         if (undo_stack != nullptr) {
             undo_stack->beginMacro(tr("Map Properties"));
         }
+        std::map<int, int> virtual_to_real;
         if (pending_banks_added) {
-            for (const int source_bank : _pendingBankDuplicateSources) {
-                if (_state->bankCount() >= State::kMaxCharsetBanks) {
-                    break;
+            for (const int virtual_bank : referenced_virtual_banks) {
+                const size_t offset = static_cast<size_t>(virtual_bank - initial_bank_count);
+                const int raw_source = _pendingBankDuplicateSources[offset];
+                int resolved_source = raw_source;
+                if (raw_source >= initial_bank_count) {
+                    const std::map<int, int>::const_iterator mapped_it = virtual_to_real.find(raw_source);
+                    resolved_source = (mapped_it != virtual_to_real.end())
+                        ? mapped_it->second
+                        : virtual_root_sources[virtual_bank];
                 }
-                static_cast<void>(_state->addCharsetBank(QString(), source_bank));
+                int created_real = -1;
+                if (_state->bankCount() < State::kMaxCharsetBanks) {
+                    created_real = _state->addCharsetBank(QString(), resolved_source);
+                }
+                virtual_to_real[virtual_bank] = (created_real >= 0)
+                    ? created_real
+                    : virtual_root_sources[virtual_bank];
             }
+        }
+        const auto remap_virtual_bank = [&](int bank_index) -> int {
+            if (bank_index < initial_bank_count) {
+                return bank_index;
+            }
+            const std::map<int, int>::const_iterator mapped_it = virtual_to_real.find(bank_index);
+            return (mapped_it != virtual_to_real.end()) ? mapped_it->second : 0;
+        };
+        const int resolved_map_bank = remap_virtual_bank(_stagedMapBankIndex);
+        State::RoomBankMap resolved_room_banks;
+        for (const auto& [room_id, room_bank] : _stagedRoomBankOverrides) {
+            resolved_room_banks[room_id] = remap_virtual_bank(room_bank);
+        }
+
+        // Apply Room Grid before map resize so out-of-range room override
+        // pruning and subsequent `effectiveBankForCell()` lookups use the
+        // updated room boundaries.
+        if (room_grid_changed) {
+            _state->setRoomGrid(next_room_grid);
         }
         if (size_changed) {
             if (resize_current_only) {
@@ -675,20 +740,31 @@ void MapPropertiesDialog::accept()
         if (color_override_changed) {
             _state->setMapColorOverride(active_map, next_color_override);
         }
+        // Pass 1: When switching to a compatible map bank, install added or
+        // modified room bank overrides before `setMapBankIndex()` so rooms
+        // retaining a larger-tile-count bank are not prematurely clamped.
+        if (room_banks_changed && map_bank_changed
+            && _state->isRoomBankCompatible(active_map, resolved_map_bank)) {
+            for (const auto& [room_id, new_bank] : resolved_room_banks) {
+                const State::RoomBankMap::const_iterator old_it = existing_room_banks.find(room_id);
+                if (old_it == existing_room_banks.end() || old_it->second != new_bank) {
+                    _state->setRoomBankOverride(active_map, room_id, new_bank);
+                }
+            }
+        }
         if (map_bank_changed) {
-            _state->setMapBankIndex(active_map, _stagedMapBankIndex);
+            _state->setMapBankIndex(active_map, resolved_map_bank);
         }
-        if (room_grid_changed) {
-            _state->setRoomGrid(next_room_grid);
-        }
+        // Pass 2: Remove dropped overrides and install overrides compatible
+        // with the final map bank class (idempotent for Pass 1 entries).
         if (room_banks_changed) {
             for (const auto& [room_id, old_bank] : existing_room_banks) {
                 static_cast<void>(old_bank);
-                if (_stagedRoomBankOverrides.find(room_id) == _stagedRoomBankOverrides.end()) {
+                if (resolved_room_banks.find(room_id) == resolved_room_banks.end()) {
                     _state->setRoomBankOverride(active_map, room_id, -1);
                 }
             }
-            for (const auto& [room_id, new_bank] : _stagedRoomBankOverrides) {
+            for (const auto& [room_id, new_bank] : resolved_room_banks) {
                 const State::RoomBankMap::const_iterator old_it = existing_room_banks.find(room_id);
                 if (old_it == existing_room_banks.end() || old_it->second != new_bank) {
                     _state->setRoomBankOverride(active_map, room_id, new_bank);

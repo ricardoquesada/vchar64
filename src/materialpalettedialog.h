@@ -67,12 +67,14 @@ private:
     void syncAllRows();
     void syncUsageCountsAndDuplicates();
     void syncBrushBanner();
+    void syncHoverStatus(int charIndex);
 
     QPointer<const State> _state;
     vchar64::MaterialPalette _workingPalette;
     std::vector<uint8_t> _initialCharMaterials;
     std::vector<uint8_t> _workingCharMaterials;
     int _activeMaterialId = 1;
+    int _hoveredCharIndex = -1;
 
     std::array<QPushButton*, vchar64::MaterialPalette::kMaterialCount> _selectButtons { };
     std::array<QPushButton*, vchar64::MaterialPalette::kMaterialCount> _colorButtons { };

@@ -22,7 +22,6 @@ limitations under the License.
 #include <QAction>
 #include <QColor>
 #include <QContextMenuEvent>
-#include <QGuiApplication>
 #include <QImage>
 #include <QMenu>
 #include <QMouseEvent>
@@ -37,6 +36,7 @@ limitations under the License.
 #include <QSize>
 #include <QSizePolicy>
 #include <QWidget>
+#include <Qt>
 #include <QtGlobal>
 
 namespace {
@@ -89,6 +89,7 @@ void ImportImagePreviewWidget::clearImage()
     _image = QImage();
     _selecting = false;
     _selectedRegion = QRect();
+    _anchorChar = QPoint(0, 0);
     updateGeometry();
     update();
 }
@@ -193,11 +194,13 @@ QRect ImportImagePreviewWidget::selectedRegion() const noexcept
 void ImportImagePreviewWidget::clearSelection()
 {
     if (!_selecting && _selectedRegion.isEmpty()) {
+        _anchorChar = QPoint(0, 0);
         return;
     }
 
     _selecting = false;
     _selectedRegion = QRect();
+    _anchorChar = QPoint(0, 0);
     emit selectedRegionUpdated(QRect());
     update();
 }
@@ -288,9 +291,10 @@ void ImportImagePreviewWidget::mousePressEvent(QMouseEvent* event)
     }
 
     event->accept();
+    const QRect previous_region = selectedRegion();
     const QPoint target_char = mapWidgetPosToChar(event->position());
 
-    if ((QGuiApplication::keyboardModifiers() & Qt::ShiftModifier) != 0) {
+    if ((event->modifiers() & Qt::ShiftModifier) != 0) {
         // Shift+click extends the selection from the existing anchor character.
         _selecting = true;
         _selectedRegion = buildSelectionFromAnchor(target_char);
@@ -301,7 +305,10 @@ void ImportImagePreviewWidget::mousePressEvent(QMouseEvent* event)
         _selectedRegion = QRect();
     }
 
-    emit selectedRegionUpdated(selectedRegion());
+    const QRect current_region = selectedRegion();
+    if (current_region != previous_region) {
+        emit selectedRegionUpdated(current_region);
+    }
     update();
 }
 

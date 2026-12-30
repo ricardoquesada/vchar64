@@ -151,9 +151,10 @@ TilePropertiesDialog::TilePropertiesDialog(State* state, QWidget* parent)
 
     const int max_allowed_tiles = (_state != nullptr) ? _state->maxAllowedTiles() : State::kMaxArbitraryTiles;
     const int initial_tile_count = (_state != nullptr) ? _state->maxTiles() : 1;
+    _arbitraryTileCount = std::clamp(initial_tile_count, 1, max_allowed_tiles);
     ui->spinBoxTileCount->setMinimum(1);
     ui->spinBoxTileCount->setMaximum(max_allowed_tiles);
-    ui->spinBoxTileCount->setValue(std::clamp(initial_tile_count, 1, max_allowed_tiles));
+    ui->spinBoxTileCount->setValue(_arbitraryTileCount);
     if (QPushButton* const ok_button = ui->buttonBox->button(QDialogButtonBox::Ok)) {
         ok_button->setEnabled(!_state.isNull());
     }
@@ -172,20 +173,31 @@ TilePropertiesDialog::TilePropertiesDialog(State* state, QWidget* parent)
         const State::TileLayoutMode next_mode = SelectedTileLayoutMode(ui->comboBoxLayoutMode);
         _lastLayoutMode = next_mode;
         updateInterleavedMax();
-        if (next_mode == State::TILE_LAYOUT_FORMULA_SHEET && ui->spinBoxInterleaved->value() < 16) {
-            const int default_columns = std::clamp(16, ui->spinBoxInterleaved->minimum(), ui->spinBoxInterleaved->maximum());
-            ui->spinBoxInterleaved->setValue(default_columns);
-        } else if (next_mode == State::TILE_LAYOUT_FORMULA
-            && (previous_mode == State::TILE_LAYOUT_FORMULA_SHEET
-                || previous_interleaved > ui->spinBoxInterleaved->maximum())) {
-            ui->spinBoxInterleaved->setValue(1);
+        {
+            const QSignalBlocker interleaved_blocker(ui->spinBoxInterleaved);
+            if (next_mode == State::TILE_LAYOUT_FORMULA_SHEET && ui->spinBoxInterleaved->value() < 16) {
+                const int default_columns = std::clamp(16, ui->spinBoxInterleaved->minimum(), ui->spinBoxInterleaved->maximum());
+                ui->spinBoxInterleaved->setValue(default_columns);
+            } else if (next_mode == State::TILE_LAYOUT_FORMULA
+                && (previous_mode == State::TILE_LAYOUT_FORMULA_SHEET
+                    || previous_interleaved > ui->spinBoxInterleaved->maximum())) {
+                ui->spinBoxInterleaved->setValue(1);
+            }
+        }
+        if (next_mode == State::TILE_LAYOUT_ARBITRARY) {
+            const QSignalBlocker tile_count_blocker(ui->spinBoxTileCount);
+            ui->spinBoxTileCount->setValue(
+                std::clamp(_arbitraryTileCount, ui->spinBoxTileCount->minimum(), ui->spinBoxTileCount->maximum()));
         }
         updateModeControls();
     });
     connect(ui->spinBoxInterleaved, &QSpinBox::valueChanged, this, [this](int) {
         updateModeControls();
     });
-    connect(ui->spinBoxTileCount, &QSpinBox::valueChanged, this, [this](int) {
+    connect(ui->spinBoxTileCount, &QSpinBox::valueChanged, this, [this](int value) {
+        if (SelectedTileLayoutMode(ui->comboBoxLayoutMode) == State::TILE_LAYOUT_ARBITRARY) {
+            _arbitraryTileCount = value;
+        }
         updateModeControls();
     });
 }
@@ -221,6 +233,7 @@ void TilePropertiesDialog::on_buttonBox_accepted()
 
 void TilePropertiesDialog::updateInterleavedMax()
 {
+    const QSignalBlocker blocker(ui->spinBoxInterleaved);
     const int tile_width = std::max(1, ui->spinBoxSizeX->value());
     const int tile_height = std::max(1, ui->spinBoxSizeY->value());
     const State::TileLayoutMode layout_mode = SelectedTileLayoutMode(ui->comboBoxLayoutMode);
@@ -273,8 +286,9 @@ void TilePropertiesDialog::updateModeControls()
     const int target_max_tiles = is_arbitrary ? ui->spinBoxTileCount->value() : formula_tiles;
     const bool drops_arbitrary = (_state != nullptr && _state->isArbitraryTileLayout() && !is_arbitrary);
     const bool clamps_maps = (_maxUsedMapTile >= target_max_tiles);
+    const int stride = std::max(tile_width, ui->spinBoxInterleaved->value());
     const bool exceeds_formula_chars = !is_arbitrary
-        && (is_sheet ? ((active_chars / std::max(tile_width, ui->spinBoxInterleaved->value())) < tile_height)
+        && (is_sheet ? ((active_chars / stride) < tile_height)
                      : (tile_area > active_chars));
 
     QString warning_text;
@@ -291,11 +305,18 @@ void TilePropertiesDialog::updateModeControls()
     }
 
     if (exceeds_formula_chars) {
-        const QString overflow_warning = tr("Warning: A %1x%2 tile requires %3 chars, exceeding the %4-char active charset in Formulaic mode. Switch to Arbitrary Composition to reuse characters.")
-                                             .arg(tile_width)
-                                             .arg(tile_height)
-                                             .arg(tile_area)
-                                             .arg(active_chars);
+        const QString overflow_warning = (is_sheet && tile_area <= active_chars)
+            ? tr("A %1x%2 tile exceeds the %3-row 2D sheet height (stride %4 across %5 chars).")
+                  .arg(tile_width)
+                  .arg(tile_height)
+                  .arg(active_chars / stride)
+                  .arg(stride)
+                  .arg(active_chars)
+            : tr("Warning: A %1x%2 tile requires %3 chars, exceeding the %4-char active charset in Formulaic mode. Switch to Arbitrary Composition to reuse characters.")
+                  .arg(tile_width)
+                  .arg(tile_height)
+                  .arg(tile_area)
+                  .arg(active_chars);
         if (!warning_text.isEmpty()) {
             warning_text += QLatin1Char('\n');
         }

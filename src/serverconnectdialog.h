@@ -38,7 +38,7 @@ public:
 private:
     void updateAcceptButtonState();
 
-    Ui::ConnectDialog* ui;
+    Ui::ConnectDialog* ui = nullptr;
 };
 
 #endif // VCHAR64_SERVERCONNECTDIALOG_H_

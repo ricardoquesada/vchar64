@@ -16,7 +16,9 @@ limitations under the License.
 
 #include "externalcommanddialog.h"
 
-#ifndef Q_OS_WIN
+#ifdef Q_OS_WIN
+#include <utility>
+#else
 #include <csignal>
 #include <unistd.h>
 #endif
@@ -174,6 +176,9 @@ ExternalCommandOutputDialog::~ExternalCommandOutputDialog()
 {
     _closing = true;
     static_cast<void>(stopRunningProcess());
+#ifdef Q_OS_WIN
+    cleanupAsyncTaskkillProcesses();
+#endif
 }
 
 void ExternalCommandOutputDialog::reject()
@@ -274,11 +279,13 @@ void ExternalCommandOutputDialog::terminateProcessTree(bool force_kill, bool syn
             }
         } else {
             auto* const taskkill = new QProcess(this);
+            _taskkillProcesses.append(QPointer<QProcess>(taskkill));
             connect(
                 taskkill,
                 &QProcess::finished,
                 this,
-                [taskkill, fallback_signal_direct](int exit_code, QProcess::ExitStatus exit_status) {
+                [this, taskkill, fallback_signal_direct](int exit_code, QProcess::ExitStatus exit_status) {
+                    _taskkillProcesses.removeAll(QPointer<QProcess>(taskkill));
                     if (exit_status != QProcess::NormalExit || exit_code != 0) {
                         fallback_signal_direct();
                     }
@@ -288,7 +295,11 @@ void ExternalCommandOutputDialog::terminateProcessTree(bool force_kill, bool syn
                 taskkill,
                 &QProcess::errorOccurred,
                 this,
-                [taskkill, fallback_signal_direct](QProcess::ProcessError) {
+                [this, taskkill, fallback_signal_direct](QProcess::ProcessError error) {
+                    if (error != QProcess::FailedToStart) {
+                        return;
+                    }
+                    _taskkillProcesses.removeAll(QPointer<QProcess>(taskkill));
                     fallback_signal_direct();
                     taskkill->deleteLater();
                 });
@@ -313,8 +324,30 @@ void ExternalCommandOutputDialog::terminateProcessTree(bool force_kill, bool syn
 #endif
 }
 
+#ifdef Q_OS_WIN
+void ExternalCommandOutputDialog::cleanupAsyncTaskkillProcesses()
+{
+    const QList<QPointer<QProcess>> helpers = std::exchange(_taskkillProcesses, { });
+    for (const QPointer<QProcess>& helper : helpers) {
+        if (helper.isNull()) {
+            continue;
+        }
+        helper->disconnect(this);
+        if (helper->state() != QProcess::NotRunning) {
+            if (!helper->waitForFinished(kTaskkillForceKillWaitMs)) {
+                helper->kill();
+                helper->waitForFinished(kTaskkillForceKillWaitMs);
+            }
+        }
+    }
+}
+#endif
+
 bool ExternalCommandOutputDialog::stopRunningProcess()
 {
+#ifdef Q_OS_WIN
+    cleanupAsyncTaskkillProcesses();
+#endif
     if (!isProcessTreeAlive()) {
         _processGroupId = 0;
         return false;

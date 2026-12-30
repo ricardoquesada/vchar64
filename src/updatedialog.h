@@ -59,7 +59,7 @@ private slots:
     void on_pushButtonLater_clicked();
 
 private:
-    Ui::UpdateDialog* ui;
+    Ui::UpdateDialog* ui = nullptr;
     QUrl _url;
 };
 

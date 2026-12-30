@@ -44,6 +44,7 @@ limitations under the License.
 #include <QListWidget>
 #include <QListWidgetItem>
 #include <QMouseEvent>
+#include <QObject>
 #include <QPaintEvent>
 #include <QPainter>
 #include <QPalette>
@@ -51,10 +52,12 @@ limitations under the License.
 #include <QPixmap>
 #include <QPoint>
 #include <QPointF>
+#include <QPointer>
 #include <QPushButton>
 #include <QRect>
 #include <QRectF>
 #include <QRgb>
+#include <QSignalBlocker>
 #include <QSize>
 #include <QSizePolicy>
 #include <QSpinBox>
@@ -65,6 +68,7 @@ limitations under the License.
 #include <QVBoxLayout>
 #include <QVariant>
 #include <QWidget>
+#include <Qt>
 #include <QtGlobal>
 
 #include "core/documentimagerenderer.h"
@@ -86,9 +90,16 @@ constexpr int kMapPreviewMinHeightPx = 152;
 constexpr int kMaxMapPreviewWidthPx = 512;
 constexpr int kMaxMapPreviewHeightPx = 320;
 constexpr int kMapPreviewPaddingPx = 6;
+constexpr qreal kEntityBadgeMinSizePx = 7.0;
+constexpr qreal kEntityBadgeMaxSizePx = 16.0;
+constexpr qreal kEntityBadgeHitPadPx = 2.0;
+constexpr qreal kBorderBadgeMarginPx = kEntityBadgeMinSizePx * 0.5 + kEntityBadgeHitPadPx;
 
 // Filter combo user-data sentinel indicating all entity types are visible.
 constexpr int kFilterAllTypes = -1;
+// Item-data role tagging temporary synthetic "(Undefined Type)" entries in
+// `_entTypeCombo` so stale entries are pruned before syncing or reassigning.
+constexpr int kSyntheticTypeRole = Qt::UserRole + 1;
 
 // Sort combo modes for the Placed Entities list.
 enum class EntityListSortMode : int {
@@ -245,6 +256,21 @@ using ::vchar64::ui::ApplyMutedLabelPalette;
     return room_y * rooms_per_row + room_x;
 }
 
+// Removes temporary synthetic "(Undefined Type)" items from `combo` without
+// emitting spurious selection signals.
+void PruneSyntheticEntityTypeItems(QComboBox* combo)
+{
+    if (combo == nullptr) {
+        return;
+    }
+    const QSignalBlocker blocker(combo);
+    for (int combo_index = combo->count() - 1; combo_index >= 0; --combo_index) {
+        if (combo->itemData(combo_index, kSyntheticTypeRole).toBool()) {
+            combo->removeItem(combo_index);
+        }
+    }
+}
+
 } // namespace
 
 // Large clickable live preview of the selected EntityType's on-map badge.
@@ -332,6 +358,9 @@ public:
         : QWidget(parent)
         , _mode(mode)
     {
+        for (int type_id = 0; type_id < 256; ++type_id) {
+            _typeColors[static_cast<size_t>(type_id)] = vchar64::EntityType::defaultColor(static_cast<uint8_t>(type_id));
+        }
         setMinimumHeight(kMapPreviewMinHeightPx);
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
         setMouseTracking(true);
@@ -359,6 +388,19 @@ public:
         _layer = layer;
         _selectedEntityIndex = selected_entity_index;
         _selectedZoneIndex = selected_zone_index;
+        for (int type_id = 0; type_id < 256; ++type_id) {
+            _typeColors[static_cast<size_t>(type_id)] = vchar64::EntityType::defaultColor(static_cast<uint8_t>(type_id));
+        }
+        if (_types != nullptr) {
+            std::array<bool, 256> populated { };
+            for (const vchar64::EntityType& entity_type : *_types) {
+                const size_t slot = static_cast<size_t>(entity_type.typeId);
+                if (!populated[slot] && entity_type.color.isValid()) {
+                    _typeColors[slot] = entity_type.color;
+                    populated[slot] = true;
+                }
+            }
+        }
         update();
     }
 
@@ -450,9 +492,9 @@ protected:
         }
 
         // Draw Trigger Zones.
-        for (size_t i = 0U; i < _layer->zones.size(); ++i) {
-            const vchar64::MapTriggerZone& zone = _layer->zones[i];
-            const bool is_selected = (_mode == FocusMode::kZones && static_cast<int>(i) == _selectedZoneIndex);
+        for (size_t zone_index = 0U; zone_index < _layer->zones.size(); ++zone_index) {
+            const vchar64::MapTriggerZone& zone = _layer->zones[zone_index];
+            const bool is_selected = (_mode == FocusMode::kZones && static_cast<int>(zone_index) == _selectedZoneIndex);
             const QRectF zone_rect(
                 map_rect.left() + static_cast<qreal>(zone.x) * cell_w,
                 map_rect.top() + static_cast<qreal>(zone.y) * cell_h,
@@ -502,9 +544,9 @@ protected:
         }
 
         // Draw Placed Entities.
-        for (size_t i = 0U; i < _layer->entities.size(); ++i) {
-            const vchar64::MapEntity& entity = _layer->entities[i];
-            const bool is_selected = (_mode == FocusMode::kEntities && static_cast<int>(i) == _selectedEntityIndex);
+        for (size_t entity_index = 0U; entity_index < _layer->entities.size(); ++entity_index) {
+            const vchar64::MapEntity& entity = _layer->entities[entity_index];
+            const bool is_selected = (_mode == FocusMode::kEntities && static_cast<int>(entity_index) == _selectedEntityIndex);
             const QColor base_color = resolveEntityColor(entity.typeId);
             QColor fill = base_color;
             fill.setAlpha(is_selected ? 250 : (_mode == FocusMode::kEntities ? 175 : 120));
@@ -540,61 +582,68 @@ protected:
             QWidget::mousePressEvent(event);
             return;
         }
-        const std::optional<QPoint> cell = cellAtWidgetPos(event->position(), false);
-        if (!cell.has_value()) {
-            return;
-        }
+        const QPointF pos = event->position();
+        const std::optional<QPoint> strict_cell = cellAtWidgetPos(pos, /*clamp_outside=*/false);
         const bool shift_held = (event->modifiers() & Qt::ShiftModifier) != 0;
 
         if (_mode == FocusMode::kEntities) {
+            // Allow clicking protruding outer halves of border 7x7 entity badges.
+            if (event->button() == Qt::LeftButton && !shift_held) {
+                const QRectF map_rect = computeMapRect();
+                const bool near_map = strict_cell.has_value()
+                    || (map_rect.isValid()
+                        && map_rect.adjusted(-kBorderBadgeMarginPx, -kBorderBadgeMarginPx, kBorderBadgeMarginPx, kBorderBadgeMarginPx).contains(pos));
+                if (near_map) {
+                    const int hit_entity = entityAtWidgetPos(pos, strict_cell);
+                    if (hit_entity >= 0) {
+                        const std::optional<QPoint> drag_cell = strict_cell.has_value()
+                            ? strict_cell
+                            : cellAtWidgetPos(pos, /*clamp_outside=*/true);
+                        if (_onSelectEntity) {
+                            _onSelectEntity(hit_entity);
+                        }
+                        if (drag_cell.has_value()) {
+                            _dragMode = DragMode::kMoveEntity;
+                            _lastDragCell = *drag_cell;
+                            setCursor(Qt::ClosedHandCursor);
+                        }
+                        event->accept();
+                        return;
+                    }
+                }
+            }
+            if (!strict_cell.has_value()) {
+                return;
+            }
             // Right-click (or Shift+Left-click) places/moves the selected entity immediately
             // (or adds one if the map currently has no entities) and allows dragging to slide it.
             if (event->button() == Qt::RightButton || (event->button() == Qt::LeftButton && shift_held)) {
                 if (_selectedEntityIndex >= 0 && _onMoveEntity) {
                     _dragMode = DragMode::kMoveEntity;
-                    _lastDragCell = *cell;
+                    _lastDragCell = *strict_cell;
                     setCursor(Qt::ClosedHandCursor);
-                    _onMoveEntity(cell->x(), cell->y());
+                    _onMoveEntity(strict_cell->x(), strict_cell->y());
                 } else if (_onAddEntityAt) {
-                    _onAddEntityAt(cell->x(), cell->y());
+                    _onAddEntityAt(strict_cell->x(), strict_cell->y());
                 }
                 event->accept();
                 return;
             }
-            if (event->button() == Qt::LeftButton) {
-                const int hit_entity = entityAtWidgetPos(event->position(), *cell);
-                if (hit_entity >= 0) {
-                    if (_onSelectEntity) {
-                        _onSelectEntity(hit_entity);
-                    }
-                    _dragMode = DragMode::kMoveEntity;
-                    _lastDragCell = *cell;
-                    setCursor(Qt::ClosedHandCursor);
-                    event->accept();
-                    return;
-                }
-            }
             return;
         }
 
-        // Zones tab: Right-button (or Shift+Left) draws a new rectangle (single right-click jumps origin).
-        if (event->button() == Qt::RightButton || (event->button() == Qt::LeftButton && shift_held)) {
-            _dragMode = DragMode::kDrawZoneRect;
-            _dragStartCell = *cell;
-            _dragCurrentCell = *cell;
-            update();
-            event->accept();
-            return;
-        }
-
-        if (event->button() == Qt::LeftButton) {
-            // 1. Check resize handles / move body on the currently selected zone first.
-            if (_selectedZoneIndex >= 0 && static_cast<size_t>(_selectedZoneIndex) < _layer->zones.size()) {
-                const ZoneHandle handle = hitTestSelectedZoneHandle(event->position());
-                if (handle != ZoneHandle::kNone) {
+        // Zones tab: test selected zone handles (including protruding border
+        // corner/edge handles) BEFORE requiring `pos` to lie strictly inside `map_rect`.
+        if (event->button() == Qt::LeftButton && !shift_held
+            && _selectedZoneIndex >= 0
+            && static_cast<size_t>(_selectedZoneIndex) < _layer->zones.size()) {
+            const ZoneHandle handle = hitTestSelectedZoneHandle(pos);
+            if (handle != ZoneHandle::kNone) {
+                const std::optional<QPoint> clamped_cell = cellAtWidgetPos(pos, /*clamp_outside=*/true);
+                if (clamped_cell.has_value()) {
                     _dragInitialZoneRect = _layer->zones[static_cast<size_t>(_selectedZoneIndex)].rect();
-                    _dragStartCell = *cell;
-                    _lastDragCell = *cell;
+                    _dragStartCell = *clamped_cell;
+                    _lastDragCell = *clamped_cell;
                     _activeZoneHandle = handle;
                     _dragMode = (handle == ZoneHandle::kMove) ? DragMode::kMoveZone : DragMode::kResizeZoneHandle;
                     setCursor(cursorForZoneHandle(handle));
@@ -602,16 +651,32 @@ protected:
                     return;
                 }
             }
+        }
 
-            // 2. Otherwise click any zone to select AND start moving it immediately.
-            for (int i = static_cast<int>(_layer->zones.size()) - 1; i >= 0; --i) {
-                if (_layer->zones[static_cast<size_t>(i)].rect().contains(*cell)) {
+        if (!strict_cell.has_value()) {
+            return;
+        }
+
+        // Zones tab: Right-button (or Shift+Left) draws a new rectangle (single right-click jumps origin).
+        if (event->button() == Qt::RightButton || (event->button() == Qt::LeftButton && shift_held)) {
+            _dragMode = DragMode::kDrawZoneRect;
+            _dragStartCell = *strict_cell;
+            _dragCurrentCell = *strict_cell;
+            update();
+            event->accept();
+            return;
+        }
+
+        if (event->button() == Qt::LeftButton) {
+            // Click any zone to select AND start moving it immediately.
+            for (int zone_index = static_cast<int>(_layer->zones.size()) - 1; zone_index >= 0; --zone_index) {
+                if (_layer->zones[static_cast<size_t>(zone_index)].rect().contains(*strict_cell)) {
                     if (_onSelectZone) {
-                        _onSelectZone(i);
+                        _onSelectZone(zone_index);
                     }
-                    _dragInitialZoneRect = _layer->zones[static_cast<size_t>(i)].rect();
-                    _dragStartCell = *cell;
-                    _lastDragCell = *cell;
+                    _dragInitialZoneRect = _layer->zones[static_cast<size_t>(zone_index)].rect();
+                    _dragStartCell = *strict_cell;
+                    _lastDragCell = *strict_cell;
                     _activeZoneHandle = ZoneHandle::kMove;
                     _dragMode = DragMode::kMoveZone;
                     setCursor(Qt::SizeAllCursor);
@@ -632,7 +697,7 @@ protected:
         if (!cell.has_value()) {
             return;
         }
-        if (entityAtWidgetPos(event->position(), *cell) < 0 && _onAddEntityAt) {
+        if (entityAtWidgetPos(event->position(), cell) < 0 && _onAddEntityAt) {
             _onAddEntityAt(cell->x(), cell->y());
             event->accept();
             return;
@@ -803,8 +868,8 @@ private:
         const qreal cell_h = map_rect.height() / static_cast<qreal>(_mapSize.height());
         const qreal cx = map_rect.left() + (static_cast<qreal>(entity.x) + 0.5) * cell_w;
         const qreal cy = map_rect.top() + (static_cast<qreal>(entity.y) + 0.5) * cell_h;
-        const qreal box_w = std::max(7.0, std::min(cell_w, 16.0));
-        const qreal box_h = std::max(7.0, std::min(cell_h, 16.0));
+        const qreal box_w = std::max(kEntityBadgeMinSizePx, std::min(cell_w, kEntityBadgeMaxSizePx));
+        const qreal box_h = std::max(kEntityBadgeMinSizePx, std::min(cell_h, kEntityBadgeMaxSizePx));
         return QRectF(cx - box_w * 0.5, cy - box_h * 0.5, box_w, box_h);
     }
 
@@ -828,7 +893,7 @@ private:
         return QPoint(cell_x, cell_y);
     }
 
-    [[nodiscard]] int entityAtWidgetPos(const QPointF& pos, const QPoint& cell) const
+    [[nodiscard]] int entityAtWidgetPos(const QPointF& pos, const std::optional<QPoint>& cell) const
     {
         if (_layer == nullptr) {
             return -1;
@@ -837,19 +902,25 @@ private:
         if (!map_rect.isValid()) {
             return -1;
         }
+        const auto matches_entity = [&](const vchar64::MapEntity& entity) {
+            if (entityBadgeRect(entity, map_rect)
+                    .adjusted(-kEntityBadgeHitPadPx, -kEntityBadgeHitPadPx, kEntityBadgeHitPadPx, kEntityBadgeHitPadPx)
+                    .contains(pos)) {
+                return true;
+            }
+            return cell.has_value()
+                && static_cast<int>(entity.x) == cell->x()
+                && static_cast<int>(entity.y) == cell->y();
+        };
         // Prioritize the currently selected entity so overlapping entities remain grabbable.
         if (_selectedEntityIndex >= 0 && static_cast<size_t>(_selectedEntityIndex) < _layer->entities.size()) {
-            const vchar64::MapEntity& selected = _layer->entities[static_cast<size_t>(_selectedEntityIndex)];
-            if (entityBadgeRect(selected, map_rect).adjusted(-2.0, -2.0, 2.0, 2.0).contains(pos)
-                || (static_cast<int>(selected.x) == cell.x() && static_cast<int>(selected.y) == cell.y())) {
+            if (matches_entity(_layer->entities[static_cast<size_t>(_selectedEntityIndex)])) {
                 return _selectedEntityIndex;
             }
         }
-        for (int i = static_cast<int>(_layer->entities.size()) - 1; i >= 0; --i) {
-            const vchar64::MapEntity& entity = _layer->entities[static_cast<size_t>(i)];
-            if (entityBadgeRect(entity, map_rect).adjusted(-2.0, -2.0, 2.0, 2.0).contains(pos)
-                || (static_cast<int>(entity.x) == cell.x() && static_cast<int>(entity.y) == cell.y())) {
-                return i;
+        for (int entity_index = static_cast<int>(_layer->entities.size()) - 1; entity_index >= 0; --entity_index) {
+            if (matches_entity(_layer->entities[static_cast<size_t>(entity_index)])) {
+                return entity_index;
             }
         }
         return -1;
@@ -988,13 +1059,21 @@ private:
 
     void updateHoverCursor(const QPointF& pos)
     {
-        const std::optional<QPoint> cell = cellAtWidgetPos(pos, false);
-        if (!cell.has_value() || _layer == nullptr) {
+        if (_layer == nullptr) {
             setCursor(Qt::ArrowCursor);
             return;
         }
+        const std::optional<QPoint> strict_cell = cellAtWidgetPos(pos, /*clamp_outside=*/false);
         if (_mode == FocusMode::kEntities) {
-            setCursor(entityAtWidgetPos(pos, *cell) >= 0 ? Qt::OpenHandCursor : Qt::CrossCursor);
+            const QRectF map_rect = computeMapRect();
+            const bool near_map = strict_cell.has_value()
+                || (map_rect.isValid()
+                    && map_rect.adjusted(-kBorderBadgeMarginPx, -kBorderBadgeMarginPx, kBorderBadgeMarginPx, kBorderBadgeMarginPx).contains(pos));
+            if (near_map && entityAtWidgetPos(pos, strict_cell) >= 0) {
+                setCursor(Qt::OpenHandCursor);
+                return;
+            }
+            setCursor(strict_cell.has_value() ? Qt::CrossCursor : Qt::ArrowCursor);
             return;
         }
         const ZoneHandle handle = hitTestSelectedZoneHandle(pos);
@@ -1002,8 +1081,12 @@ private:
             setCursor(cursorForZoneHandle(handle));
             return;
         }
+        if (!strict_cell.has_value()) {
+            setCursor(Qt::ArrowCursor);
+            return;
+        }
         for (const vchar64::MapTriggerZone& zone : _layer->zones) {
-            if (zone.rect().contains(*cell)) {
+            if (zone.rect().contains(*strict_cell)) {
                 setCursor(Qt::PointingHandCursor);
                 return;
             }
@@ -1020,16 +1103,9 @@ private:
         return QRect(x0, y0, x1 - x0 + 1, y1 - y0 + 1);
     }
 
-    [[nodiscard]] QColor resolveEntityColor(uint8_t type_id) const
+    [[nodiscard]] QColor resolveEntityColor(uint8_t type_id) const noexcept
     {
-        if (_types != nullptr) {
-            for (const vchar64::EntityType& entity_type : *_types) {
-                if (entity_type.typeId == type_id && entity_type.color.isValid()) {
-                    return entity_type.color;
-                }
-            }
-        }
-        return vchar64::EntityType::defaultColor(type_id);
+        return _typeColors[static_cast<size_t>(type_id)];
     }
 
     FocusMode _mode;
@@ -1038,6 +1114,7 @@ private:
     State::RoomGridConfig _roomGrid;
     const std::vector<vchar64::EntityType>* _types = nullptr;
     const vchar64::MapEntityLayer* _layer = nullptr;
+    std::array<QColor, 256> _typeColors;
     int _selectedEntityIndex = -1;
     int _selectedZoneIndex = -1;
     DragMode _dragMode = DragMode::kNone;
@@ -1443,29 +1520,29 @@ EntityEditorDialog::EntityEditorDialog(State* state, QWidget* parent)
     connect(presets_button, &QPushButton::clicked, this, &EntityEditorDialog::onAddPresets);
     connect(_removeTypeBtn, &QPushButton::clicked, this, &EntityEditorDialog::onRemoveType);
     connect(_typeColorBtn, &QPushButton::clicked, this, &EntityEditorDialog::onPickTypeColor);
-    connect(_typeIdSpin, qOverload<int>(&QSpinBox::valueChanged), this, &EntityEditorDialog::onTypeFieldEdited);
+    connect(_typeIdSpin, &QSpinBox::valueChanged, this, &EntityEditorDialog::onTypeFieldEdited);
     connect(_typeNameEdit, &QLineEdit::textEdited, this, &EntityEditorDialog::onTypeNameTextEdited);
     connect(_typeNameEdit, &QLineEdit::editingFinished, this, &EntityEditorDialog::onTypeNameEditingFinished);
-    connect(_typeParamCountSpin, qOverload<int>(&QSpinBox::valueChanged), this, &EntityEditorDialog::onTypeFieldEdited);
+    connect(_typeParamCountSpin, &QSpinBox::valueChanged, this, &EntityEditorDialog::onTypeFieldEdited);
     for (int param_index = 0; param_index < vchar64::EntityType::kMaxParams; ++param_index) {
         connect(_paramNameEdits[param_index], &QLineEdit::textEdited, this, &EntityEditorDialog::onTypeNameTextEdited);
         connect(_paramNameEdits[param_index], &QLineEdit::editingFinished, this, &EntityEditorDialog::onTypeNameEditingFinished);
-        connect(_paramDefaultSpins[param_index], qOverload<int>(&QSpinBox::valueChanged), this, &EntityEditorDialog::onTypeFieldEdited);
+        connect(_paramDefaultSpins[param_index], &QSpinBox::valueChanged, this, &EntityEditorDialog::onTypeFieldEdited);
     }
 
     // Signal wiring: Tab 2 (Placed Entities).
-    connect(_entityFilterCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, &EntityEditorDialog::onEntityFilterOrSortChanged);
-    connect(_entitySortCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, &EntityEditorDialog::onEntityFilterOrSortChanged);
+    connect(_entityFilterCombo, &QComboBox::currentIndexChanged, this, &EntityEditorDialog::onEntityFilterOrSortChanged);
+    connect(_entitySortCombo, &QComboBox::currentIndexChanged, this, &EntityEditorDialog::onEntityFilterOrSortChanged);
     connect(_entitiesList, &QListWidget::currentRowChanged, this, &EntityEditorDialog::onEntitySelectionChanged);
     connect(add_entity_button, &QPushButton::clicked, this, &EntityEditorDialog::onAddEntity);
     connect(_duplicateEntityBtn, &QPushButton::clicked, this, &EntityEditorDialog::onDuplicateEntity);
     connect(_removeEntityBtn, &QPushButton::clicked, this, &EntityEditorDialog::onRemoveEntity);
-    connect(_entTypeCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, &EntityEditorDialog::onEntityTypeComboChanged);
+    connect(_entTypeCombo, &QComboBox::currentIndexChanged, this, &EntityEditorDialog::onEntityTypeComboChanged);
     connect(_entApplyDefaultsBtn, &QPushButton::clicked, this, &EntityEditorDialog::onApplyEntityTypeDefaults);
-    connect(_entXSpin, qOverload<int>(&QSpinBox::valueChanged), this, &EntityEditorDialog::onEntityFieldEdited);
-    connect(_entYSpin, qOverload<int>(&QSpinBox::valueChanged), this, &EntityEditorDialog::onEntityFieldEdited);
+    connect(_entXSpin, &QSpinBox::valueChanged, this, &EntityEditorDialog::onEntityFieldEdited);
+    connect(_entYSpin, &QSpinBox::valueChanged, this, &EntityEditorDialog::onEntityFieldEdited);
     for (int param_index = 0; param_index < vchar64::EntityType::kMaxParams; ++param_index) {
-        connect(_entParamSpins[param_index], qOverload<int>(&QSpinBox::valueChanged), this, &EntityEditorDialog::onEntityFieldEdited);
+        connect(_entParamSpins[param_index], &QSpinBox::valueChanged, this, &EntityEditorDialog::onEntityFieldEdited);
     }
 
     // Signal wiring: Tab 3 (Trigger Zones).
@@ -1475,11 +1552,11 @@ EntityEditorDialog::EntityEditorDialog(State* state, QWidget* parent)
     connect(_removeZoneBtn, &QPushButton::clicked, this, &EntityEditorDialog::onRemoveZone);
     connect(_zoneNameEdit, &QLineEdit::textEdited, this, &EntityEditorDialog::onZoneNameTextEdited);
     connect(_zoneNameEdit, &QLineEdit::editingFinished, this, &EntityEditorDialog::onZoneNameEditingFinished);
-    connect(_zoneXSpin, qOverload<int>(&QSpinBox::valueChanged), this, &EntityEditorDialog::onZoneFieldEdited);
-    connect(_zoneYSpin, qOverload<int>(&QSpinBox::valueChanged), this, &EntityEditorDialog::onZoneFieldEdited);
-    connect(_zoneWSpin, qOverload<int>(&QSpinBox::valueChanged), this, &EntityEditorDialog::onZoneFieldEdited);
-    connect(_zoneHSpin, qOverload<int>(&QSpinBox::valueChanged), this, &EntityEditorDialog::onZoneFieldEdited);
-    connect(_zoneTagSpin, qOverload<int>(&QSpinBox::valueChanged), this, &EntityEditorDialog::onZoneFieldEdited);
+    connect(_zoneXSpin, &QSpinBox::valueChanged, this, &EntityEditorDialog::onZoneFieldEdited);
+    connect(_zoneYSpin, &QSpinBox::valueChanged, this, &EntityEditorDialog::onZoneFieldEdited);
+    connect(_zoneWSpin, &QSpinBox::valueChanged, this, &EntityEditorDialog::onZoneFieldEdited);
+    connect(_zoneHSpin, &QSpinBox::valueChanged, this, &EntityEditorDialog::onZoneFieldEdited);
+    connect(_zoneTagSpin, &QSpinBox::valueChanged, this, &EntityEditorDialog::onZoneFieldEdited);
     connect(_tabs, &QTabWidget::currentChanged, this, &EntityEditorDialog::onTabChanged);
 
     refreshTypesList(0);
@@ -1493,8 +1570,8 @@ EntityEditorDialog::EntityEditorDialog(State* state, QWidget* parent)
 EntityEditorDialog::~EntityEditorDialog()
 {
     _updatingUi = true;
-    for (QLineEdit* const edit : findChildren<QLineEdit*>()) {
-        edit->disconnect(this);
+    for (QObject* const child : findChildren<QObject*>()) {
+        child->disconnect(this);
     }
     if (_entityMapPreview != nullptr) {
         _entityMapPreview->detach();
@@ -1593,16 +1670,19 @@ void EntityEditorDialog::onPickTypeColor()
     if (row < 0 || static_cast<size_t>(row) >= _types.size()) {
         return;
     }
-    vchar64::EntityType& entity_type = _types[static_cast<size_t>(row)];
-    const QColor chosen_color = QColorDialog::getColor(entity_type.color, this, tr("Select Entity Badge Color"));
-    if (chosen_color.isValid()) {
-        entity_type.color = chosen_color;
-        if (QListWidgetItem* const item = _typesList->item(row)) {
-            item->setIcon(BuildEntityBadgeIcon(entity_type.color, entity_type.shortBadge()));
-        }
-        syncTypeEditors();
-        updateMapPreviews();
+    const QColor initial_color = _types[static_cast<size_t>(row)].color;
+    const QPointer<EntityEditorDialog> self(this);
+    const QColor chosen_color = QColorDialog::getColor(initial_color, this, tr("Select Entity Badge Color"));
+    if (self.isNull() || !chosen_color.isValid() || row < 0 || static_cast<size_t>(row) >= _types.size()) {
+        return;
     }
+    vchar64::EntityType& entity_type = _types[static_cast<size_t>(row)];
+    entity_type.color = chosen_color;
+    if (QListWidgetItem* const item = _typesList->item(row)) {
+        item->setIcon(BuildEntityBadgeIcon(entity_type.color, entity_type.shortBadge()));
+    }
+    syncTypeEditors();
+    updateMapPreviews();
 }
 
 void EntityEditorDialog::onTypeNameTextEdited()
@@ -1674,8 +1754,8 @@ void EntityEditorDialog::onTypeFieldEdited()
     vchar64::EntityType& entity_type = _types[static_cast<size_t>(row)];
     const uint8_t requested_id = static_cast<uint8_t>(_typeIdSpin->value());
     bool duplicate_id = false;
-    for (size_t i = 0U; i < _types.size(); ++i) {
-        if (static_cast<int>(i) != row && _types[i].typeId == requested_id) {
+    for (size_t type_index = 0U; type_index < _types.size(); ++type_index) {
+        if (static_cast<int>(type_index) != row && _types[type_index].typeId == requested_id) {
             duplicate_id = true;
             break;
         }
@@ -1774,6 +1854,7 @@ void EntityEditorDialog::onEntityTypeComboChanged(int combo_index)
         return;
     }
     _layer.entities[static_cast<size_t>(entity_index)].typeId = static_cast<uint8_t>(type_id);
+    PruneSyntheticEntityTypeItems(_entTypeCombo);
     refreshEntityFilterCombo();
     refreshEntitiesList(entity_index);
 }
@@ -2012,10 +2093,10 @@ QString EntityEditorDialog::formatEntityListItem(const vchar64::MapEntity& entit
     const int active_params = (entity_type != nullptr)
         ? std::clamp(static_cast<int>(entity_type->paramCount), 0, vchar64::EntityType::kMaxParams)
         : 0;
-    for (int i = 0; i < active_params; ++i) {
-        const QString& param_name = entity_type->paramNames[static_cast<size_t>(i)];
-        const QString label = param_name.isEmpty() ? QStringLiteral("p%1").arg(i) : param_name;
-        param_tokens.push_back(QStringLiteral("%1=%2").arg(label).arg(static_cast<int>(entity.params[static_cast<size_t>(i)])));
+    for (int param_index = 0; param_index < active_params; ++param_index) {
+        const QString& param_name = entity_type->paramNames[static_cast<size_t>(param_index)];
+        const QString label = param_name.isEmpty() ? QStringLiteral("p%1").arg(param_index) : param_name;
+        param_tokens.push_back(QStringLiteral("%1=%2").arg(label).arg(static_cast<int>(entity.params[static_cast<size_t>(param_index)])));
     }
     const QString params_suffix = param_tokens.isEmpty()
         ? QString()
@@ -2127,9 +2208,9 @@ void EntityEditorDialog::refreshEntitiesList(int select_entity_index)
 
     std::vector<int> visible_indices;
     visible_indices.reserve(_layer.entities.size());
-    for (size_t i = 0U; i < _layer.entities.size(); ++i) {
-        if (filter_id == kFilterAllTypes || static_cast<int>(_layer.entities[i].typeId) == filter_id) {
-            visible_indices.push_back(static_cast<int>(i));
+    for (size_t entity_index = 0U; entity_index < _layer.entities.size(); ++entity_index) {
+        if (filter_id == kFilterAllTypes || static_cast<int>(_layer.entities[entity_index].typeId) == filter_id) {
+            visible_indices.push_back(static_cast<int>(entity_index));
         }
     }
 
@@ -2158,22 +2239,35 @@ void EntityEditorDialog::refreshEntitiesList(int select_entity_index)
         });
     }
 
+    std::array<const vchar64::EntityType*, 256> type_lookup { };
+    for (const vchar64::EntityType& entity_type : _types) {
+        const size_t slot = static_cast<size_t>(entity_type.typeId);
+        if (type_lookup[slot] == nullptr) {
+            type_lookup[slot] = &entity_type;
+        }
+    }
+    std::array<QIcon, 256> icon_cache { };
+
     _updatingUi = true;
     _entitiesList->clear();
     int row_to_select = visible_indices.empty() ? -1 : 0;
     for (int list_row = 0; list_row < static_cast<int>(visible_indices.size()); ++list_row) {
         const int entity_index = visible_indices[static_cast<size_t>(list_row)];
         const vchar64::MapEntity& entity = _layer.entities[static_cast<size_t>(entity_index)];
-        const vchar64::EntityType* const entity_type = findTypeById(entity.typeId);
-        const QColor badge_color = (entity_type != nullptr)
-            ? entity_type->color
-            : vchar64::EntityType::defaultColor(entity.typeId);
-        const QString badge_text = (entity_type != nullptr)
-            ? entity_type->shortBadge()
-            : QStringLiteral("%1").arg(static_cast<int>(entity.typeId), 2, 16, QLatin1Char('0')).toUpper();
+        const size_t type_slot = static_cast<size_t>(entity.typeId);
+        if (icon_cache[type_slot].isNull()) {
+            const vchar64::EntityType* const entity_type = type_lookup[type_slot];
+            const QColor badge_color = (entity_type != nullptr)
+                ? entity_type->color
+                : vchar64::EntityType::defaultColor(entity.typeId);
+            const QString badge_text = (entity_type != nullptr)
+                ? entity_type->shortBadge()
+                : QStringLiteral("%1").arg(static_cast<int>(entity.typeId), 2, 16, QLatin1Char('0')).toUpper();
+            icon_cache[type_slot] = BuildEntityBadgeIcon(badge_color, badge_text);
+        }
 
         QListWidgetItem* const item = new QListWidgetItem(
-            BuildEntityBadgeIcon(badge_color, badge_text),
+            icon_cache[type_slot],
             formatEntityListItem(entity));
         item->setData(Qt::UserRole, entity_index);
         _entitiesList->addItem(item);
@@ -2285,6 +2379,7 @@ void EntityEditorDialog::syncTypeEditors()
 void EntityEditorDialog::syncEntityEditors()
 {
     _updatingUi = true;
+    PruneSyntheticEntityTypeItems(_entTypeCombo);
     const int entity_index = selectedEntityIndex();
     const bool is_valid = (entity_index >= 0 && static_cast<size_t>(entity_index) < _layer.entities.size());
     _duplicateEntityBtn->setEnabled(is_valid);
@@ -2328,6 +2423,7 @@ void EntityEditorDialog::syncEntityEditors()
                 tr("%1  (Undefined Type)").arg(hex),
                 static_cast<int>(entity.typeId));
             combo_row = _entTypeCombo->count() - 1;
+            _entTypeCombo->setItemData(combo_row, true, kSyntheticTypeRole);
         }
         _entTypeCombo->setCurrentIndex(combo_row);
         _entXSpin->setValue(static_cast<int>(entity.x));
