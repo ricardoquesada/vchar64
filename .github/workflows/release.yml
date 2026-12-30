@@ -182,8 +182,19 @@ jobs:
           # 3. Sign Bundle (Deep sign with Hardened Runtime and Timestamp)
           codesign --deep --force --verbose --options runtime --timestamp --sign "$IDENTITY" vchar64.app
 
-          # 4. Create DMG manually
-          hdiutil create -volname "VChar64" -srcfolder vchar64.app -ov -format UDZO vchar64.dmg
+          # 4. Create DMG manually (retry on transient macOS runner "Resource busy" races)
+          for attempt in 1 2 3 4 5; do
+            rm -f vchar64.dmg
+            if hdiutil create -volname "VChar64" -srcfolder vchar64.app -ov -format UDZO vchar64.dmg; then
+              break
+            fi
+            echo "hdiutil create failed on attempt $attempt, retrying..."
+            hdiutil detach "/Volumes/VChar64" -force 2>/dev/null || true
+            if [ "$attempt" -eq 5 ]; then
+              exit 1
+            fi
+            sleep 5
+          done
 
       - name: Notarize DMG
         env:
