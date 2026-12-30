@@ -26,6 +26,7 @@ Every `.vchar64proj` file below ships inside the repository's [`examples/`](http
 | [Zorro](#zorro) | Room Grid | Bitmap Multicolor · `2` maps | Bitmap Room Grid, 9 room palettes | [`.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_zorro_world_bitmap_multimap_room_grid.vchar64proj) |
 | [Ghosts'n Goblins Arcade](#ghostsn-goblins-arcade) | Multi-Map | Multicolor · `1×1` · `12` maps | 12 stage sections, 12 Charset Banks, 10 map palettes | [`.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_ghosts_n_goblins_arcade_multi_charset_multimap.vchar64proj) |
 | [Sam's Journey](#sams-journey) | Multi-Map | Multicolor · `4×4` Arbitrary · `14` banks · `63` maps | 30 World 1–3 levels + 32 sub-areas + Intro, 14 Charset Banks, 59 map palettes | [`.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_sams_journey_multi_charset_4x4_multimap.vchar64proj) |
+| [Lemmings Reloaded](#lemmings-reloaded) | Multi-Map | Multicolor · `1×1` · `96` banks · `96` maps | All 96 unique terrains (Fun, Tricky, Taxing, Mayhem & Xmas), 96 Charset Banks, 85 map palettes | [`.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_lemmings_reloaded_multi_charset_multimap.vchar64proj) |
 | [Maniac Mansion](#maniac-mansion) | Multi-Map | Multicolor · `1×1` · `52` maps | 52 named maps, 52 Charset Banks, variable widths | [`.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_maniac_mansion_multi_charset_multimap.vchar64proj) |
 | [Zak McKracken](#zak-mckracken) | Multi-Map | Multicolor · `1×1` · `56` maps | 56 named maps, 56 Charset Banks, 55 map palettes | [`.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_zak_mckracken_multi_charset_multimap.vchar64proj) |
 | [Impossible Mission](#impossible-mission) | Multi-Map | Multicolor · `1×1` · `34` maps | 34 maps, 4 Charset Banks, 33 map palettes | [`.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_impossible_mission_multi_charset_multimap.vchar64proj) |
@@ -262,6 +263,20 @@ All 63 gameplay areas (30 World 1–3 levels, 32 door-linked sub-areas, and the 
 
 [:material-github: Project (.vchar64proj)](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_sams_journey_multi_charset_4x4_multimap.vchar64proj){ .md-button .md-button--primary }
 [:material-open-in-new: Official Site](https://www.knightsofbytes.games/samsjourney/c64){ .md-button }
+
+### Lemmings Reloaded
+
+[![Lemmings Reloaded Fun 01 Just dig! thumbnail](assets/examples/game_lemmings_reloaded.png){ width="520" loading=lazy }](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_lemmings_reloaded_multi_charset_multimap.vchar64proj)
+
+/// caption
+All 96 unique level terrains across Fun, Tricky, Taxing, Mayhem, and the 4 Holiday/Xmas Bonus stages from Lunatic Lab's *Lemmings Reloaded* (C64 EasyFlash) in one multi-bank project.
+///
+
+- :material-grid: **Mode:** Text Multicolor · **Tiles:** `256` (`1×1`) · **Banks:** `96` · **Maps:** `96` (`40×22` up to `186×22`)
+- :material-star-outline: **Features:** `96` named Charset Banks (`BNKS` + `MBNK`), per-char Color RAM (`CHCL`), variable-width 22-row scrolling playfields, and `85` per-map VIC-II palette overrides (`MCOL`) including Light Blue `$0E` sky stages.
+
+[:material-github: Project (.vchar64proj)](https://github.com/ricardoquesada/vchar64/blob/main/examples/game_lemmings_reloaded_multi_charset_multimap.vchar64proj){ .md-button .md-button--primary }
+[:material-open-in-new: Official Page](https://lunaticlab.itch.io/lemmings-reloaded){ .md-button }
 
 ### Maniac Mansion
 

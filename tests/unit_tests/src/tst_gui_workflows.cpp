@@ -1992,7 +1992,7 @@ void CaptureExampleThumbnailsIfRequested()
     const QDir examples_out_dir(QDir(QString::fromUtf8(dir_env)).filePath(QStringLiteral("examples")));
     QVERIFY(examples_out_dir.mkpath(QStringLiteral(".")));
 
-    constexpr std::array<ExampleThumbnailSpec, 47> kExampleSpecs { {
+    constexpr std::array<ExampleThumbnailSpec, 48> kExampleSpecs { {
         // Feature Showcases & Demos
         { "examples/demo_fortress_materials_entities_anims_room_grid.vchar64proj", "demo_fortress.png", 0, 0, 0, 0, 0, true },
         { "examples/demo_autotiling_edges_dungeon.vchar64proj", "demo_autotiling_edges_dungeon.png", 0, 0, 0, 0, 0, false },
@@ -2013,6 +2013,7 @@ void CaptureExampleThumbnailsIfRequested()
         // Multi-Map & Multi-Bank Games
         { "examples/game_ghosts_n_goblins_arcade_multi_charset_multimap.vchar64proj", "game_ghosts_n_goblins_arcade.png", 0, 0, 0, 384, 144, false },
         { "examples/game_sams_journey_multi_charset_4x4_multimap.vchar64proj", "game_sams_journey.png", 0, 0, 0, 576, 288, false },
+        { "examples/game_lemmings_reloaded_multi_charset_multimap.vchar64proj", "game_lemmings_reloaded.png", 0, 0, 0, 0, 0, false },
         { "examples/game_maniac_mansion_multi_charset_multimap.vchar64proj", "game_maniac_mansion.png", 0, 260, 0, 360, 136, false },
         { "examples/game_zak_mckracken_multi_charset_multimap.vchar64proj", "game_zak_mckracken.png", 0, 0, 0, 0, 0, false },
         { "examples/game_impossible_mission_multi_charset_multimap.vchar64proj", "game_impossible_mission.png", 0, 0, 0, 0, 0, false },
@@ -6335,6 +6336,87 @@ void TestGuiWorkflows::testBundledDemoExamplesLoadCleanly()
         QVERIFY(state.getCharsetBufferForBank(0) != state.getCharsetBufferForBank(11));
         QVERIFY(state.getCharsetBufferForBank(0) != state.getCharsetBufferForBank(13));
         QVERIFY(state.getCharColorsForBank(0) != state.getCharColorsForBank(4));
+    }
+
+    // 32. Lemmings Reloaded (C64 EasyFlash 1 MB: all 96 unique level terrains
+    //     across Fun, Tricky, Taxing, Mayhem, and the 4 Holiday/Xmas Bonus
+    //     stages, 96 native 256-char banks via BNKS + MBNK, direct 1x1 C64
+    //     screen codes at exact 22-row playfield height, per-char CHCL colors,
+    //     and per-map MCOL VIC-II palette overrides including Light Blue $0E
+    //     sky stages)
+    {
+        const QString project_path = examples_dir
+            + QStringLiteral("/game_lemmings_reloaded_multi_charset_multimap.vchar64proj");
+        QVERIFY2(QFileInfo::exists(project_path), qPrintable(project_path));
+        State state;
+        const vchar64::Result<vchar64::ImportReport> load_result = StateImport::loadVChar64(state, project_path);
+        QVERIFY2(load_result.isOk(), qPrintable(load_result.errorMessage()));
+        QCOMPARE(state.characterMode(), State::CHARACTER_MODE_MULTICOLOR);
+        QCOMPARE(state.getForegroundColorMode(), State::FOREGROUND_COLOR_PER_CHAR_DEF);
+        QCOMPARE(state.activeCharCount(), 256);
+        QCOMPARE(state.tileProperties().layoutMode, State::TILE_LAYOUT_FORMULA);
+        QCOMPARE(state.tileProperties().size, QSize(1, 1));
+        QCOMPARE(state.bankCount(), 96);
+        QCOMPARE(state.bankName(0), QStringLiteral("Fun 01 - Just dig!"));
+        QCOMPARE(state.bankName(20), QStringLiteral("Fun 21 - A Beast of a level"));
+        QCOMPARE(state.bankName(32), QStringLiteral("Tricky 05 - Coastal Dig Function"));
+        QCOMPARE(state.bankName(51), QStringLiteral("Taxing 01 - Out, away from the tune"));
+        QCOMPARE(state.bankName(72), QStringLiteral("Mayhem 01 - Steel Works"));
+        QCOMPARE(state.bankName(92), QStringLiteral("Xmas 01 - Snow Blind"));
+        QCOMPARE(state.bankName(95), QStringLiteral("Xmas 04 - The North Poles"));
+        QCOMPARE(state.getMapCount(), 96);
+        QCOMPARE(state.getMapName(0), QStringLiteral("Fun 01 - Just dig!"));
+        QCOMPARE(state.getMapSize(0), QSize(48, 22));
+        QCOMPARE(state.getMapName(1), QStringLiteral("Fun 02 - Only floaters can survive this"));
+        QCOMPARE(state.getMapSize(1), QSize(96, 22));
+        QCOMPARE(state.getMapName(20), QStringLiteral("Fun 21 - A Beast of a level"));
+        QCOMPARE(state.getMapSize(20), QSize(140, 22));
+        QCOMPARE(state.getMapName(29), QStringLiteral("Tricky 01 - Rainbow Island"));
+        QCOMPARE(state.getMapSize(29), QSize(120, 22));
+        QCOMPARE(state.getMapName(32), QStringLiteral("Tricky 05 - Coastal Dig Function"));
+        QCOMPARE(state.getMapSize(32), QSize(72, 22));
+        QCOMPARE(state.getMapName(55), QStringLiteral("Taxing 09 - Lemmican"));
+        QCOMPARE(state.getMapSize(55), QSize(128, 22));
+        QCOMPARE(state.getMapName(72), QStringLiteral("Mayhem 01 - Steel Works"));
+        QCOMPARE(state.getMapSize(72), QSize(78, 22));
+        QCOMPARE(state.getMapName(83), QStringLiteral("Mayhem 18 - And then there were four...."));
+        QCOMPARE(state.getMapSize(83), QSize(120, 22));
+        QCOMPARE(state.getMapName(84), QStringLiteral("Mayhem 22 - On yer Bike!"));
+        QCOMPARE(state.getMapSize(84), QSize(120, 22));
+        QCOMPARE(state.getMapName(95), QStringLiteral("Xmas 04 - The North Poles"));
+        QCOMPARE(state.getMapSize(95), QSize(144, 22));
+        QCOMPARE(state.mapBankIndex(0), 0);
+        QCOMPARE(state.mapBankIndex(32), 32);
+        QCOMPARE(state.mapBankIndex(55), 55);
+        QCOMPARE(state.mapBankIndex(84), 84);
+        QCOMPARE(state.mapBankIndex(95), 95);
+        QCOMPARE(state.basePenColor(State::PEN_BACKGROUND), uint8_t { 0x00U });
+        QCOMPARE(state.basePenColor(State::PEN_MULTICOLOR1), uint8_t { 0x08U });
+        QCOMPARE(state.basePenColor(State::PEN_MULTICOLOR2), uint8_t { 0x09U });
+        QCOMPARE(state.basePenColor(State::PEN_FOREGROUND), uint8_t { 0x0BU });
+        QVERIFY(!state.roomGrid().enabled);
+        QVERIFY(!state.mapColorOverride(0).enabled);
+        QVERIFY(state.mapColorOverride(32).enabled);
+        QCOMPARE(state.mapColorOverride(32).penColors[State::PEN_BACKGROUND], uint8_t { 0x0EU });
+        QCOMPARE(state.mapColorOverride(32).penColors[State::PEN_MULTICOLOR1], uint8_t { 0x08U });
+        QCOMPARE(state.mapColorOverride(32).penColors[State::PEN_MULTICOLOR2], uint8_t { 0x0CU });
+        QVERIFY(state.mapColorOverride(55).enabled);
+        QCOMPARE(state.mapColorOverride(55).penColors[State::PEN_BACKGROUND], uint8_t { 0x0EU });
+        QCOMPARE(state.mapColorOverride(55).penColors[State::PEN_MULTICOLOR1], uint8_t { 0x09U });
+        QCOMPARE(state.mapColorOverride(55).penColors[State::PEN_MULTICOLOR2], uint8_t { 0x0CU });
+        QVERIFY(state.mapColorOverride(84).enabled);
+        QCOMPARE(state.mapColorOverride(84).penColors[State::PEN_BACKGROUND], uint8_t { 0x0EU });
+        QCOMPARE(state.mapColorOverride(84).penColors[State::PEN_MULTICOLOR1], uint8_t { 0x00U });
+        QCOMPARE(state.mapColorOverride(84).penColors[State::PEN_MULTICOLOR2], uint8_t { 0x09U });
+        QVERIFY(state.mapColorOverride(95).enabled);
+        QCOMPARE(state.mapColorOverride(95).penColors[State::PEN_BACKGROUND], uint8_t { 0x00U });
+        QCOMPARE(state.mapColorOverride(95).penColors[State::PEN_MULTICOLOR1], uint8_t { 0x08U });
+        QCOMPARE(state.mapColorOverride(95).penColors[State::PEN_MULTICOLOR2], uint8_t { 0x03U });
+        QVERIFY(state.getCharsetBufferForBank(0) != state.getCharsetBufferForBank(32));
+        QVERIFY(state.getCharsetBufferForBank(0) != state.getCharsetBufferForBank(55));
+        QVERIFY(state.getCharsetBufferForBank(0) != state.getCharsetBufferForBank(84));
+        QVERIFY(state.getCharsetBufferForBank(0) != state.getCharsetBufferForBank(95));
+        QVERIFY(state.getCharColorsForBank(0) != state.getCharColorsForBank(95));
     }
 }
 
