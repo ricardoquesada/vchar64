@@ -1,3 +1,35 @@
+2.0.0-beta0 (29 December 2026)
+* [NEW] Support Extended Color Mode (ECM), Bitmap Hi-Res, and Bitmap Multicolor up to 4,096 unique 8x8 cells
+* [NEW] Support up to 128 shared Charset and Tileset Banks per project, each with its own mode and tile size
+* [NEW] Support per-character foreground colors (One Per Char) and per-character Color RAM tables
+* [NEW] Compose arbitrary tiles up to 32x32 characters, or use 2D Charset Sheet tile layout
+* [NEW] Create up to 255 named maps of independent sizes with map tabs, tab reorder, and per-map palettes
+* [NEW] Edit connected worlds with Room Grid, per-room VIC-II palettes, and per-room Charset Bank overrides
+* [NEW] Optimize assets to deduplicate chars or tiles, prune unused entries, sort tiles, and compress charsets
+* [NEW] Import PNG, BMP, JPG, and Koala (.koa/.kla) images into Text, PETSCII, or Bitmap modes
+* [NEW] Import TrueType and OpenType (.ttf/.otf) fonts with optical kerning, 8-pixel grid modes, and a Kerning Editor
+* [NEW] Import CharPad CTM v6, v7, v8, and v9 project files
+* [NEW] Rip charsets, bitmaps, SEUCK layouts, and multi-bank maps from .vsf files in VICE Snapshot Studio
+* [NEW] Paint maps with Text mode, stamps, lines, rectangles, flood fill, row/column edits, and Alt+Click eyedropper
+* [NEW] View 40x25 screen grid overlays, interactive minimap, CRT scanlines, and luminance preview
+* [NEW] Define character materials, 4-bit Edge (NESW) and Corner (Wang) Terrain Sets, and map entities or trigger zones (press N)
+* [NEW] Animate tiles and character cycles with live PAL and NTSC playback
+* [NEW] Export assets in the redesigned Export As dialog for 64tass, KickAssembler, ACME, ca65, C, RAW, and PRG
+* [NEW] Inspect and export projects from scripts or CI with the headless vchar64-cli tool
+* [NEW] Select Hardware Profiles (C64, Atari 8-bit, C16/Plus4, C128, ZX Spectrum) and custom Key Maps
+* [NEW] Run external build and emulator commands (press F5) from the unified Preferences dialog
+* [NEW] Navigate the redesigned workspace with Welcome screen, central Map editor, Tile Inspector dock, layout presets, and trackpad zoom
+* [NEW] Browse over 30 curated C64 example projects and the online User Guide
+* [FIX] Keep the Export As Image dialog open and show an error message when an export fails
+* [FIX] Show the document name in the unsaved changes dialog
+* [FIX] Remember the last folder separately for each file dialog type
+* [FIX] Check GitHub Releases in the background so update checks never block the interface
+* [FIX] Skip duplicate Color RAM transfers in the live preview server when you browse tiles
+* [FIX] Bound canvas paint work on large zoomed-out maps to keep map navigation fast
+* [FIX] Harden CharPad, Koala, VICE snapshot, and project importers against malformed headers and out-of-bounds data
+* [INFO] Save all projects in canonical .vchar64proj v6 format while v1 through v5 projects still open cleanly
+* [INFO] Update Spanish UI translations for all v2.0 features
+
 1.1.0 (28 October 2026)
 * [NEW] Drag and drop files onto the main window: projects, CharPad, PRG and raw files open directly;
         Koala (.koa/.kla) and VICE snapshot (.vsf) files open the matching import dialog

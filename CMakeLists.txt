@@ -5,7 +5,9 @@
 # multi-target Qt Linguist translation extraction after target creation.
 
 cmake_minimum_required(VERSION 3.16)
-project(vchar64 VERSION 1.1.0 LANGUAGES CXX)
+project(vchar64 VERSION 2.0.0 LANGUAGES CXX)
+# Optional SemVer pre-release suffix (for example, "-beta0"); keep empty for final releases.
+set(VCHAR64_VERSION_SUFFIX "-beta0")
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -29,8 +31,8 @@ qt_standard_project_setup(
     I18N_TRANSLATED_LANGUAGES es
 )
 
-# Resolve the short Git commit hash separately from PROJECT_VERSION so
-# QCoreApplication::applicationVersion() remains a strict QVersionNumber-compatible semver.
+# Resolve the short Git commit hash separately from VCHAR64_VERSION so
+# QCoreApplication::applicationVersion() remains a SemVer string parsed by QVersionNumber.
 set(VCHAR64_RESOLVED_GIT_HASH "")
 find_package(Git QUIET)
 if(GIT_FOUND)
@@ -48,7 +50,7 @@ if(GIT_FOUND)
 endif()
 
 add_compile_definitions(
-    VCHAR64_VERSION="${PROJECT_VERSION}"
+    VCHAR64_VERSION="${PROJECT_VERSION}${VCHAR64_VERSION_SUFFIX}"
     VCHAR64_GIT_HASH="${VCHAR64_RESOLVED_GIT_HASH}"
 )
 

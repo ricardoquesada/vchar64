@@ -15,6 +15,9 @@ Davide Gessa (https://dakk.github.io/):
 Canseco:
     - OpenPandora maintainer
 
+Johan Berntsson (https://github.com/johanberntsson):
+    - Fixed map copy/paste crash and menu actions, and tile spinbox map cell updates
+
 Additional:
  - Used [Tiled](http://mapeditor.org) and [QtCreator](https://github.com/qtproject/qt-creator) source code to learn how to code an editor in Qt
  - Somes ideas taken from [Charpad](http://www.subchristsoftware.com/charpad.htm), [Cuneiform](http://csdb.dk/release/?id=110) and [Tiled](http://mapeditor.org)

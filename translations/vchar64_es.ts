@@ -18,9 +18,9 @@
         <source>
 &lt;p align=&quot;center&quot;&gt;&lt;img height=&quot;92&quot; width=&quot;92&quot; src=&quot;:/res/logo512.png&quot;&gt;&lt;/p&gt;
 &lt;p align=&quot;center&quot;&gt;&lt;font size=&quot;+2&quot;&gt;&lt;b&gt;VChar64&lt;/b&gt;&lt;/font&gt;&lt;br&gt;&lt;i&gt;Version %1&lt;/i&gt;%2&lt;br&gt;&lt;i&gt;Built: %3&lt;/i&gt;&lt;/p&gt;
-&lt;p align=&quot;center&quot;&gt;Copyright 2015, 2024 &lt;a href=&quot;http://retro.moe&quot;&gt;Ricardo Quesada&lt;/a&gt;&lt;br&gt;(see the &lt;a href=&quot;https://github.com/ricardoquesada/vchar64/blob/master/AUTHORS&quot;&gt;AUTHORS&lt;/a&gt; file for a full list of contributors)&lt;/p&gt;
-&lt;p align=&quot;center&quot;&gt;You may modify and redistribute this program under the terms of the &lt;a href=&quot;http://www.apache.org/licenses/LICENSE-2.0&quot;&gt;Apache License v2.0.&lt;/a&gt;&lt;/p&gt;
-&lt;p align=&quot;center&quot;&gt;&lt;a href=&quot;http://github.com/ricardoquesada/vchar64/&quot;&gt;http://github.com/ricardoquesada/vchar64&lt;/a&gt;&lt;/p&gt;
+&lt;p align=&quot;center&quot;&gt;Copyright 2015–2026 &lt;a href=&quot;http://retro.moe&quot;&gt;Ricardo Quesada&lt;/a&gt;&lt;br&gt;(see the &lt;a href=&quot;https://github.com/ricardoquesada/vchar64/blob/main/AUTHORS&quot;&gt;AUTHORS&lt;/a&gt; file for a full list of contributors)&lt;/p&gt;
+&lt;p align=&quot;center&quot;&gt;You may modify and redistribute this program under the terms of the &lt;a href=&quot;https://www.apache.org/licenses/LICENSE-2.0&quot;&gt;Apache License v2.0.&lt;/a&gt;&lt;/p&gt;
+&lt;p align=&quot;center&quot;&gt;&lt;a href=&quot;https://github.com/ricardoquesada/vchar64/&quot;&gt;https://github.com/ricardoquesada/vchar64&lt;/a&gt;&lt;/p&gt;
 &lt;p&gt;&lt;strong&gt;Thanks for the feedback:&lt;/strong&gt;
 &lt;ul&gt;
  &lt;li&gt;&lt;a href=&quot;http://csdb.dk/&quot;&gt;CSDB&lt;/a&gt;&lt;/li&gt;
@@ -32,9 +32,9 @@
         <translation>
 &lt;p align=&quot;center&quot;&gt;&lt;img height=&quot;92&quot; width=&quot;92&quot; src=&quot;:/res/logo512.png&quot;&gt;&lt;/p&gt;
 &lt;p align=&quot;center&quot;&gt;&lt;font size=&quot;+2&quot;&gt;&lt;b&gt;VChar64&lt;/b&gt;&lt;/font&gt;&lt;br&gt;&lt;i&gt;Versión %1&lt;/i&gt;%2&lt;br&gt;&lt;i&gt;Compilado: %3&lt;/i&gt;&lt;/p&gt;
-&lt;p align=&quot;center&quot;&gt;Copyright 2015, 2024 &lt;a href=&quot;http://retro.moe&quot;&gt;Ricardo Quesada&lt;/a&gt;&lt;br&gt;(vea el archivo &lt;a href=&quot;https://github.com/ricardoquesada/vchar64/blob/master/AUTHORS&quot;&gt;AUTHORS&lt;/a&gt; para la lista completa de colaboradores)&lt;/p&gt;
-&lt;p align=&quot;center&quot;&gt;Puede modificar y redistribuir este programa bajo los términos de la &lt;a href=&quot;http://www.apache.org/licenses/LICENSE-2.0&quot;&gt;Licencia Apache v2.0.&lt;/a&gt;&lt;/p&gt;
-&lt;p align=&quot;center&quot;&gt;&lt;a href=&quot;http://github.com/ricardoquesada/vchar64/&quot;&gt;http://github.com/ricardoquesada/vchar64&lt;/a&gt;&lt;/p&gt;
+&lt;p align=&quot;center&quot;&gt;Copyright 2015–2026 &lt;a href=&quot;http://retro.moe&quot;&gt;Ricardo Quesada&lt;/a&gt;&lt;br&gt;(vea el archivo &lt;a href=&quot;https://github.com/ricardoquesada/vchar64/blob/main/AUTHORS&quot;&gt;AUTHORS&lt;/a&gt; para la lista completa de colaboradores)&lt;/p&gt;
+&lt;p align=&quot;center&quot;&gt;Puede modificar y redistribuir este programa bajo los términos de la &lt;a href=&quot;https://www.apache.org/licenses/LICENSE-2.0&quot;&gt;Licencia Apache v2.0.&lt;/a&gt;&lt;/p&gt;
+&lt;p align=&quot;center&quot;&gt;&lt;a href=&quot;https://github.com/ricardoquesada/vchar64/&quot;&gt;https://github.com/ricardoquesada/vchar64&lt;/a&gt;&lt;/p&gt;
 &lt;p&gt;&lt;strong&gt;Gracias por los comentarios:&lt;/strong&gt;
 &lt;ul&gt;
  &lt;li&gt;&lt;a href=&quot;http://csdb.dk/&quot;&gt;CSDB&lt;/a&gt;&lt;/li&gt;
