@@ -17,6 +17,7 @@ limitations under the License.
 #include "autoupdater.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <limits>
@@ -100,19 +101,19 @@ constexpr int64_t kOverallDeadlineMultiplier = 3;
     return parsed;
 }
 
-[[nodiscard]] bool IsAsciiSpace(QChar ch) noexcept
+[[nodiscard]] bool IsAsciiSpace(QChar character) noexcept
 {
-    return ch == QLatin1Char(' ')
-        || ch == QLatin1Char('\t')
-        || ch == QLatin1Char('\n')
-        || ch == QLatin1Char('\r')
-        || ch == QLatin1Char('\f')
-        || ch == QLatin1Char('\v');
+    return character == QLatin1Char(' ')
+        || character == QLatin1Char('\t')
+        || character == QLatin1Char('\n')
+        || character == QLatin1Char('\r')
+        || character == QLatin1Char('\f')
+        || character == QLatin1Char('\v');
 }
 
-[[nodiscard]] bool IsHtmlTagStarter(QChar ch) noexcept
+[[nodiscard]] bool IsHtmlTagStarter(QChar character) noexcept
 {
-    const ushort code = ch.unicode();
+    const ushort code = character.unicode();
     return (code >= 'A' && code <= 'Z')
         || (code >= 'a' && code <= 'z')
         || code == '!'
@@ -152,7 +153,8 @@ constexpr int64_t kOverallDeadlineMultiplier = 3;
 
         const qsizetype open_gt = input.indexOf(QLatin1Char('>'), name_end);
         if (open_gt < 0) {
-            out.append(QStringView(input).mid(pos));
+            // Unclosed `<script`/`<style` opening tag: fail closed and drop to end-of-string.
+            out.append(QStringView(input).mid(pos, open_lt - pos));
             break;
         }
 
@@ -194,8 +196,8 @@ constexpr int64_t kOverallDeadlineMultiplier = 3;
 // Returns true when `view` consists solely of ASCII whitespace.
 [[nodiscard]] bool IsAllAsciiSpace(QStringView view) noexcept
 {
-    for (const QChar ch : view) {
-        if (!IsAsciiSpace(ch)) {
+    for (const QChar character : view) {
+        if (!IsAsciiSpace(character)) {
             return false;
         }
     }
@@ -253,8 +255,8 @@ constexpr int64_t kOverallDeadlineMultiplier = 3;
         const QStringView body = is_closing ? inner.mid(1) : inner;
         qsizetype name_len = 0;
         while (name_len < body.size()) {
-            const QChar ch = body[name_len];
-            if (IsAsciiSpace(ch) || ch == QLatin1Char('/')) {
+            const QChar character = body[name_len];
+            if (IsAsciiSpace(character) || character == QLatin1Char('/')) {
                 break;
             }
             ++name_len;
@@ -354,10 +356,14 @@ constexpr int64_t kOverallDeadlineMultiplier = 3;
     return out;
 }
 
-// Strips paired `**...**` or `__...__` spans (without nested `delimiter` chars) in O(N) time.
+// Strips paired `**...**` / `***...***` or `__...__` / `___...___` inline
+// spans (preserving internal single delimiters and never pairing across
+// newlines) in strict O(N) time.
 [[nodiscard]] QString StripMarkdownDoubleDelimiterLinear(const QString& input, QChar delimiter)
 {
     const qsizetype length = input.size();
+    const std::array<QChar, 2> pair { delimiter, delimiter };
+    const QStringView pair_view(pair.data(), static_cast<qsizetype>(pair.size()));
     QString out;
     out.reserve(length);
 
@@ -373,15 +379,30 @@ constexpr int64_t kOverallDeadlineMultiplier = 3;
             pos = open + 1;
             continue;
         }
-        const qsizetype close = input.indexOf(delimiter, open + 2);
+        const qsizetype close = input.indexOf(pair_view, open + 2);
         if (close < 0) {
             out.append(QStringView(input).mid(pos));
             break;
         }
-        if (close > open + 2 && close + 1 < length && input[close + 1] == delimiter) {
+        if (close > open + 2) {
+            const QStringView inner = QStringView(input).mid(open + 2, close - (open + 2));
+            const qsizetype newline_offset = inner.indexOf(QLatin1Char('\n'));
+            if (newline_offset >= 0) {
+                const qsizetype resume_pos = open + 2 + newline_offset + 1;
+                out.append(QStringView(input).mid(pos, resume_pos - pos));
+                pos = resume_pos;
+                continue;
+            }
+
+            const bool is_triple = (input[open + 2] == delimiter)
+                && (close > open + 3)
+                && (close + 2 < length)
+                && (input[close + 2] == delimiter);
+            const qsizetype content_start = is_triple ? (open + 3) : (open + 2);
+            const qsizetype next_pos = is_triple ? (close + 3) : (close + 2);
             out.append(QStringView(input).mid(pos, open - pos));
-            out.append(QStringView(input).mid(open + 2, close - (open + 2)));
-            pos = close + 2;
+            out.append(QStringView(input).mid(content_start, close - content_start));
+            pos = next_pos;
         } else {
             out.append(QStringView(input).mid(pos, (close + 1) - pos));
             pos = close + 1;

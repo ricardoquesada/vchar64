@@ -75,6 +75,7 @@ private slots:
     void testCliPerBankInfoJsonAndExportAllSections();
     void testCliInfoReportsAllV6Metadata();
     void testEntityLayerScrollRegionWrapsContainedZones();
+    void testCliNoRleNoBundleAndEarlyArgumentValidation();
 };
 
 void TestEntitiesExportAndCli::testAsmDialectsMapOrderAndRle()
@@ -1862,6 +1863,179 @@ void TestEntitiesExportAndCli::testEntityLayerScrollRegionWrapsContainedZones()
     QCOMPARE(state.entityLayer(0).zones[0].x, uint16_t { 6U });
     state.redo();
     QCOMPARE(state.entityLayer(0).zones[0].x, uint16_t { 2U });
+}
+
+void TestEntitiesExportAndCli::testCliNoRleNoBundleAndEarlyArgumentValidation()
+{
+    const QString cli_path = QStringLiteral(VCHAR64_CLI_PATH);
+    QVERIFY2(QFile::exists(cli_path), qPrintable(QStringLiteral("Missing CLI binary: ") + cli_path));
+
+    QTemporaryDir temp_dir;
+    QVERIFY(temp_dir.isValid());
+
+    // Build a v6 project with persisted `rleCompressMap = true` and `bundleSingleFile = true`.
+    State state;
+    state.setMapSize(QSize(16, 8));
+    QVERIFY(state.replaceMap(QSize(16, 8), State::MapBuffer(128U, uint16_t { 5U })));
+    State::ExportProperties export_properties = state.exportProperties();
+    export_properties.format = State::EXPORT_FORMAT_ASM;
+    export_properties.features = static_cast<uint16_t>(
+        State::EXPORT_FEATURE_CHARSET | State::EXPORT_FEATURE_MAP);
+    export_properties.rleCompressMap = true;
+    export_properties.bundleSingleFile = true;
+    state.setExportPropertiesDirect(export_properties);
+
+    const QString project_path = temp_dir.filePath(QStringLiteral("persisted_xopt.vchar64proj"));
+    QVERIFY(state.saveProject(project_path).isOk());
+
+    // 1. P2-29: `--help` documents `--no-rle` and `--no-bundle`.
+    {
+        QProcess help_proc;
+        help_proc.start(cli_path, { QStringLiteral("--help") });
+        QVERIFY(help_proc.waitForFinished(10000));
+        QCOMPARE(help_proc.exitCode(), 0);
+        const QString help_text = QString::fromUtf8(help_proc.readAllStandardOutput());
+        QVERIFY(help_text.contains(QStringLiteral("--no-rle")));
+        QVERIFY(help_text.contains(QStringLiteral("--no-bundle")));
+    }
+
+    // 2. P2-29: `--no-rle` disables persisted RLE compression (raw map stays 128 B vs RLE < 128 B).
+    {
+        const QString default_rle_base = temp_dir.filePath(QStringLiteral("default_rle.bin"));
+        QProcess default_proc;
+        default_proc.start(
+            cli_path,
+            {
+                QStringLiteral("export"),
+                project_path,
+                QStringLiteral("-o"),
+                default_rle_base,
+                QStringLiteral("--format"),
+                QStringLiteral("raw"),
+                QStringLiteral("--sections"),
+                QStringLiteral("map"),
+            });
+        QVERIFY(default_proc.waitForFinished(10000));
+        QCOMPARE(default_proc.exitCode(), 0);
+        const QByteArray compressed_map = ReadWholeFile(temp_dir.filePath(QStringLiteral("default_rle-map.bin")));
+        QVERIFY(compressed_map.size() > 0 && compressed_map.size() < 128);
+
+        const QString no_rle_base = temp_dir.filePath(QStringLiteral("no_rle.bin"));
+        QProcess no_rle_proc;
+        no_rle_proc.start(
+            cli_path,
+            {
+                QStringLiteral("export"),
+                project_path,
+                QStringLiteral("-o"),
+                no_rle_base,
+                QStringLiteral("--format"),
+                QStringLiteral("raw"),
+                QStringLiteral("--sections"),
+                QStringLiteral("map"),
+                QStringLiteral("--no-rle"),
+            });
+        QVERIFY(no_rle_proc.waitForFinished(10000));
+        QCOMPARE(no_rle_proc.exitCode(), 0);
+        const QByteArray raw_map = ReadWholeFile(temp_dir.filePath(QStringLiteral("no_rle-map.bin")));
+        QCOMPARE(raw_map.size(), 128);
+        QCOMPARE(static_cast<uint8_t>(raw_map[0]), uint8_t { 5U });
+        QCOMPARE(static_cast<uint8_t>(raw_map[127]), uint8_t { 5U });
+    }
+
+    // 3. P2-29: `--no-bundle` disables persisted single-file bundling so ASM emits per-section files.
+    {
+        const QString default_bundle_out = temp_dir.filePath(QStringLiteral("default_bundle.asm"));
+        QProcess default_proc;
+        default_proc.start(
+            cli_path,
+            {
+                QStringLiteral("export"),
+                project_path,
+                QStringLiteral("-o"),
+                default_bundle_out,
+                QStringLiteral("--format"),
+                QStringLiteral("asm"),
+                QStringLiteral("--sections"),
+                QStringLiteral("charset,map"),
+            });
+        QVERIFY(default_proc.waitForFinished(10000));
+        QCOMPARE(default_proc.exitCode(), 0);
+        QVERIFY(QFile::exists(default_bundle_out));
+        QVERIFY(!QFile::exists(temp_dir.filePath(QStringLiteral("default_bundle-map.asm"))));
+
+        const QString no_bundle_out = temp_dir.filePath(QStringLiteral("no_bundle.asm"));
+        QProcess no_bundle_proc;
+        no_bundle_proc.start(
+            cli_path,
+            {
+                QStringLiteral("export"),
+                project_path,
+                QStringLiteral("-o"),
+                no_bundle_out,
+                QStringLiteral("--format"),
+                QStringLiteral("asm"),
+                QStringLiteral("--sections"),
+                QStringLiteral("charset,map"),
+                QStringLiteral("--no-bundle"),
+            });
+        QVERIFY(no_bundle_proc.waitForFinished(10000));
+        QCOMPARE(no_bundle_proc.exitCode(), 0);
+        QVERIFY(!QFile::exists(no_bundle_out));
+        QVERIFY(QFile::exists(temp_dir.filePath(QStringLiteral("no_bundle-charset.asm"))));
+        QVERIFY(QFile::exists(temp_dir.filePath(QStringLiteral("no_bundle-map.asm"))));
+    }
+
+    // 4. P2-29: contradictory `--rle`/`--no-rle` and `--bundle`/`--no-bundle` exit with code 2.
+    {
+        const std::array<QStringList, 2> conflicting_flags {
+            QStringList {
+                QStringLiteral("export"),
+                project_path,
+                QStringLiteral("-o"),
+                temp_dir.filePath(QStringLiteral("conflict_rle.bin")),
+                QStringLiteral("--format"),
+                QStringLiteral("raw"),
+                QStringLiteral("--rle"),
+                QStringLiteral("--no-rle"),
+            },
+            QStringList {
+                QStringLiteral("export"),
+                project_path,
+                QStringLiteral("-o"),
+                temp_dir.filePath(QStringLiteral("conflict_bundle.asm")),
+                QStringLiteral("--format"),
+                QStringLiteral("asm"),
+                QStringLiteral("--bundle"),
+                QStringLiteral("--no-bundle"),
+            },
+        };
+        for (const QStringList& args : conflicting_flags) {
+            QProcess process;
+            process.start(cli_path, args);
+            QVERIFY(process.waitForFinished(10000));
+            QCOMPARE(process.exitCode(), 2);
+        }
+    }
+
+    // 5. P2-30: unknown subcommands, extra positional arguments, and missing/empty `--out`
+    //    return exit code 2 BEFORE attempting to load the project file.
+    {
+        const QString missing_path = temp_dir.filePath(QStringLiteral("does_not_exist.vchar64proj"));
+        const std::array<QStringList, 5> early_usage_errors {
+            QStringList { QStringLiteral("bogus"), missing_path },
+            QStringList { QStringLiteral("info"), project_path, QStringLiteral("extra_arg") },
+            QStringList { QStringLiteral("info"), missing_path, QStringLiteral("extra_arg") },
+            QStringList { QStringLiteral("export"), missing_path },
+            QStringList { QStringLiteral("export"), missing_path, QStringLiteral("--out"), QStringLiteral("   ") },
+        };
+        for (const QStringList& args : early_usage_errors) {
+            QProcess process;
+            process.start(cli_path, args);
+            QVERIFY(process.waitForFinished(10000));
+            QCOMPARE(process.exitCode(), 2);
+        }
+    }
 }
 
 QTEST_GUILESS_MAIN(TestEntitiesExportAndCli)

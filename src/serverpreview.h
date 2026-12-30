@@ -21,6 +21,7 @@ limitations under the License.
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -31,6 +32,7 @@ limitations under the License.
 #include <QObject>
 #include <QString>
 #include <QTimer>
+#include <QtGlobal>
 
 #include "preview/c64previewlayout.h"
 #include "serverprotocol.h"
@@ -56,6 +58,10 @@ class ServerPreview : public QObject {
     Q_OBJECT
 
 public:
+    // Factory creating the `QTcpSocket` used by `connectPreview()` (overridable
+    // by tests to exercise transport write-failure recovery deterministically).
+    using SocketFactory = std::function<std::unique_ptr<QTcpSocket>()>;
+
     // Maximum bytes (1,400) transmitted per window, including the trailing
     // 2-byte TYPE_PING.
     static constexpr int kContikiWindowBytes = VCHAR64_SERVER_BUFFER_SIZE;
@@ -100,6 +106,9 @@ public:
     // Overrides the PONG watchdog timeout in milliseconds (clamped to >= 1 ms;
     // for tests).
     void setPongTimeoutMs(int timeoutMs) noexcept;
+    // Installs a custom `QTcpSocket` factory used for subsequent connections
+    // (falls back to a default `QTcpSocket` when empty or returning `nullptr`).
+    void setSocketFactory(SocketFactory factory);
 
     // Returns total bytes currently buffered in _txQueue awaiting Contiki
     // window credit.
@@ -149,7 +158,7 @@ private:
     void enqueuePacket(QByteArray packet);
     void drainTxQueue();
     void sendPingBarrier();
-    void writeRawToSocket(const QByteArray& bytes);
+    [[nodiscard]] bool writeRawToSocket(const QByteArray& bytes);
 
     // Wire-packet emitters.
     void protoPoke(quint16 address, uint8_t value);
@@ -172,6 +181,7 @@ private:
     std::vector<QMetaObject::Connection> _stateConnections;
 
     std::unique_ptr<QTcpSocket> _socket;
+    SocketFactory _socketFactory;
     QTimer _connectTimer;
     QTimer _pongTimer;
 
@@ -187,6 +197,9 @@ private:
     bool _hasSyncedMode = false;
     State::CharacterMode _lastSyncedMode = State::CHARACTER_MODE_HIRES;
     std::optional<vchar64::C64ScreenBuffer> _lastSentColorRam;
+    std::optional<uint8_t> _lastSentGlobalFg;
+    std::optional<QByteArray> _lastSentTileScreen;
+    std::optional<QByteArray> _lastSentCharset;
     uint8_t _expectedPongToken = 0;
     uint8_t _nextPingToken = 0;
 

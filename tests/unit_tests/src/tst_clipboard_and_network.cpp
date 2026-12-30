@@ -481,6 +481,8 @@ private slots:
     void testPonytailAuditAutoUpdaterDomainPinningAndUserInfoRejection();
     void testClipboardCodecCrossModeBitmapTextCopyPaste();
     void testServerPreviewPerBankBitmapTextPauseResumeAndSameModeNoResync();
+    void testWave3AServerPreviewSocketErrorWriteFailSingletonAndDedup();
+    void testWave3AAutoUpdaterSanitizerUnclosedTagAndDelimiters();
 
 private:
     QTemporaryDir temp_settings_dir_;
@@ -5068,11 +5070,12 @@ void TestClipboardAndNetwork::testServerPreviewPerBankBitmapTextPauseResumeAndSa
         && preview.queuedBytes() == 0U
         && contiki.HasPacket(static_cast<uint8_t>(TYPE_SET_CHARS), 0U)
         && contiki.HasPacket(static_cast<uint8_t>(TYPE_POKE), 0xD011U)
-        && contiki.HasPacket(static_cast<uint8_t>(TYPE_POKE), 0xD016U));
+        && contiki.HasPacket(static_cast<uint8_t>(TYPE_POKE), 0xD016U)
+        && contiki.HasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xA5E0U));
     QVERIFY2(contiki.parse_error().isEmpty(), qPrintable(contiki.parse_error()));
 
-    // 3. Switching Map 1 (Text MC) -> Map 2 (Text MC, same mode) must NOT emit
-    //    characterModeChanged or spam redundant $D011/$D016 mode-change pokes.
+    // 3. Switching Map 1 (Text MC) -> Map 2 (Text MC, same mode & identical zeroed buffers)
+    //    must NOT emit characterModeChanged or spam redundant $D011/$D016/TYPE_FILL packets.
     contiki.ClearRecordedPackets();
     QSignalSpy mode_spy(&state, &State::characterModeChanged);
     state.setMapIndex(2);
@@ -5080,8 +5083,10 @@ void TestClipboardAndNetwork::testServerPreviewPerBankBitmapTextPauseResumeAndSa
     QTRY_VERIFY(!preview.isAwaitingPong() && preview.queuedBytes() == 0U);
     QCoreApplication::processEvents();
     QCOMPARE(mode_spy.count(), 0);
+    QCOMPARE(contiki.packets().size(), size_t { 0U });
     QVERIFY(!contiki.HasPacket(static_cast<uint8_t>(TYPE_POKE), 0xD011U));
     QVERIFY(!contiki.HasPacket(static_cast<uint8_t>(TYPE_POKE), 0xD016U));
+    QVERIFY(!contiki.HasPacket(static_cast<uint8_t>(TYPE_FILL), 0xD800U));
 
     // 4. Switching back to Map 0 (Bitmap MC) pauses wire traffic again.
     contiki.ClearRecordedPackets();
@@ -5099,10 +5104,451 @@ void TestClipboardAndNetwork::testServerPreviewPerBankBitmapTextPauseResumeAndSa
         && preview.queuedBytes() == 0U
         && contiki.HasPacket(static_cast<uint8_t>(TYPE_SET_CHARS), 0U)
         && contiki.HasPacket(static_cast<uint8_t>(TYPE_POKE), 0xD011U)
-        && contiki.HasPacket(static_cast<uint8_t>(TYPE_POKE), 0xD016U));
+        && contiki.HasPacket(static_cast<uint8_t>(TYPE_POKE), 0xD016U)
+        && contiki.HasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xA5E0U));
     QVERIFY2(contiki.parse_error().isEmpty(), qPrintable(contiki.parse_error()));
 
     preview.disconnectPreview();
+}
+
+void TestClipboardAndNetwork::testWave3AServerPreviewSocketErrorWriteFailSingletonAndDedup()
+{
+    // 1. P1-7: onSocketError detaches and aborts _socket BEFORE emitting
+    //    previewError so slots observe !isConnected() && !isConnecting(),
+    //    emits previewDisconnected once when previously connected, and allows
+    //    re-entrant connectPreview().
+    {
+        State state;
+        LoopbackPreviewHarness harness;
+        QVERIFY(harness.ConnectWithState(&state));
+
+        bool observed_connected = true;
+        bool observed_connecting = true;
+        QSignalSpy error_spy(&harness.preview, &ServerPreview::previewError);
+        QSignalSpy disconnected_spy(&harness.preview, &ServerPreview::previewDisconnected);
+        QObject::connect(
+            &harness.preview,
+            &ServerPreview::previewError,
+            &harness.preview,
+            [&](const QString&) {
+                observed_connected = harness.preview.isConnected();
+                observed_connecting = harness.preview.isConnecting();
+            });
+
+        // Remote peer closes cleanly -> Qt emits RemoteHostClosedError while connected.
+        harness.server_socket->close();
+        QTRY_COMPARE(error_spy.count(), 1);
+        QVERIFY(!observed_connected);
+        QVERIFY(!observed_connecting);
+        QCOMPARE(disconnected_spy.count(), 1);
+        QVERIFY(!harness.preview.isConnected());
+        QVERIFY(!harness.preview.isConnecting());
+    }
+    {
+        State state;
+        LoopbackPreviewHarness harness;
+        QVERIFY(harness.ConnectWithState(&state));
+
+        QTcpServer reconnect_server;
+        QVERIFY(reconnect_server.listen(QHostAddress::LocalHost, 0));
+
+        bool observed_connected = true;
+        bool observed_connecting = true;
+        bool reconnected = false;
+        QSignalSpy error_spy(&harness.preview, &ServerPreview::previewError);
+        QSignalSpy disconnected_spy(&harness.preview, &ServerPreview::previewDisconnected);
+        QObject::connect(
+            &harness.preview,
+            &ServerPreview::previewError,
+            &harness.preview,
+            [&](const QString&) {
+                observed_connected = harness.preview.isConnected();
+                observed_connecting = harness.preview.isConnecting();
+                if (!reconnected) {
+                    reconnected = true;
+                    harness.preview.connectPreview(
+                        QStringLiteral("127.0.0.1"),
+                        reconnect_server.serverPort());
+                }
+            });
+
+        QVERIFY(QMetaObject::invokeMethod(
+            &harness.preview,
+            "onSocketError",
+            Qt::DirectConnection,
+            Q_ARG(QAbstractSocket::SocketError, QAbstractSocket::NetworkError)));
+        QCOMPARE(error_spy.count(), 1);
+        QVERIFY(!observed_connected);
+        QVERIFY(!observed_connecting);
+        QCOMPARE(disconnected_spy.count(), 0);
+        QTRY_VERIFY(harness.preview.isConnected());
+        harness.preview.disconnectPreview();
+    }
+
+    // 2. P2-24: writeRawToSocket() failure (return -1, short write, PING write
+    //    failure, and synchronous errorOccurred inside writeData) unwinds
+    //    safely without crashing, double-aborting, or arming _pongTimer.
+    class FailingWriteTcpSocket final : public QTcpSocket {
+    public:
+        enum class FailureMode {
+            kReturnError,
+            kShortWrite,
+            kEmitErrorAndFail,
+        };
+
+        FailingWriteTcpSocket(
+            int fail_on_call,
+            FailureMode mode,
+            std::shared_ptr<int> write_calls)
+            : _failOnCall(fail_on_call)
+            , _mode(mode)
+            , _writeCalls(std::move(write_calls))
+        {
+        }
+
+    protected:
+        qint64 writeData(const char* data, qint64 max_size) override
+        {
+            const int call_number = _writeCalls ? (++(*_writeCalls)) : 1;
+            if (call_number == _failOnCall) {
+                setErrorString(QStringLiteral("Simulated socket write failure"));
+                if (_mode == FailureMode::kShortWrite) {
+                    return (max_size > 1) ? (max_size - 1) : qint64 { 0 };
+                }
+                if (_mode == FailureMode::kEmitErrorAndFail) {
+                    emit errorOccurred(QAbstractSocket::NetworkError);
+                }
+                return -1;
+            }
+            return QTcpSocket::writeData(data, max_size);
+        }
+
+    private:
+        int _failOnCall = 1;
+        FailureMode _mode = FailureMode::kReturnError;
+        std::shared_ptr<int> _writeCalls;
+    };
+
+    // 2a. Failure on call #1 (first packet in drainTxQueue while more packets remain queued)
+    //     for both return -1 and partial/short write.
+    for (const FailingWriteTcpSocket::FailureMode mode : {
+             FailingWriteTcpSocket::FailureMode::kReturnError,
+             FailingWriteTcpSocket::FailureMode::kShortWrite,
+         }) {
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+
+        State state;
+        ServerPreview preview;
+        preview.setActiveState(&state);
+        auto write_calls = std::make_shared<int>(0);
+        preview.setSocketFactory([mode, write_calls]() {
+            return std::make_unique<FailingWriteTcpSocket>(1, mode, write_calls);
+        });
+
+        QSignalSpy connected_spy(&preview, &ServerPreview::previewConnected);
+        QSignalSpy error_spy(&preview, &ServerPreview::previewError);
+        QSignalSpy disconnected_spy(&preview, &ServerPreview::previewDisconnected);
+
+        preview.connectPreview(QStringLiteral("127.0.0.1"), server.serverPort());
+        QTRY_COMPARE(error_spy.count(), 1);
+        QCOMPARE(connected_spy.count(), 1);
+        QCOMPARE(disconnected_spy.count(), 1);
+        QCOMPARE(*write_calls, 1);
+        QVERIFY(!preview.isConnected());
+        QVERIFY(!preview.isConnecting());
+        QCOMPARE(preview.queuedBytes(), size_t { 0U });
+        QVERIFY(error_spy.at(0).at(0).toString().contains(QStringLiteral("Simulated socket write failure")));
+    }
+
+    // 2b. Failure on call #2 (TYPE_PING inside sendPingBarrier): aborts once
+    //     and never starts _pongTimer.
+    {
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost, 0));
+
+        State state;
+        ServerPreview preview;
+        preview.setActiveState(&state);
+        preview.setPongTimeoutMs(40);
+        auto write_calls = std::make_shared<int>(0);
+        preview.setSocketFactory([write_calls]() {
+            return std::make_unique<FailingWriteTcpSocket>(
+                2,
+                FailingWriteTcpSocket::FailureMode::kReturnError,
+                write_calls);
+        });
+
+        QSignalSpy connected_spy(&preview, &ServerPreview::previewConnected);
+        QSignalSpy error_spy(&preview, &ServerPreview::previewError);
+        QSignalSpy disconnected_spy(&preview, &ServerPreview::previewDisconnected);
+
+        preview.connectPreview(QStringLiteral("127.0.0.1"), server.serverPort());
+        QTRY_COMPARE(error_spy.count(), 1);
+        QCOMPARE(connected_spy.count(), 1);
+        QCOMPARE(disconnected_spy.count(), 1);
+        QCOMPARE(*write_calls, 2);
+        QVERIFY(!preview.isConnected());
+        QVERIFY(!preview.isAwaitingPong());
+        QCOMPARE(preview.queuedBytes(), size_t { 0U });
+
+        // Wait past the 40 ms PONG timeout to confirm _pongTimer was not armed.
+        QTest::qWait(100);
+        QCOMPARE(error_spy.count(), 1);
+        QCOMPARE(disconnected_spy.count(), 1);
+    }
+
+    // 2c. Synchronous errorOccurred inside writeData() + re-entrant connectPreview()
+    //     must emit previewError once and keep the replacement socket alive.
+    {
+        QTcpServer server1;
+        QVERIFY(server1.listen(QHostAddress::LocalHost, 0));
+        QTcpServer server2;
+        QVERIFY(server2.listen(QHostAddress::LocalHost, 0));
+
+        State state;
+        ServerPreview preview;
+        preview.setActiveState(&state);
+        auto write_calls = std::make_shared<int>(0);
+        preview.setSocketFactory([write_calls]() {
+            return std::make_unique<FailingWriteTcpSocket>(
+                1,
+                FailingWriteTcpSocket::FailureMode::kEmitErrorAndFail,
+                write_calls);
+        });
+
+        bool reconnected = false;
+        QSignalSpy error_spy(&preview, &ServerPreview::previewError);
+        QSignalSpy disconnected_spy(&preview, &ServerPreview::previewDisconnected);
+        QObject::connect(&preview, &ServerPreview::previewError, &preview, [&](const QString&) {
+            if (!reconnected) {
+                reconnected = true;
+                preview.setSocketFactory(nullptr);
+                preview.connectPreview(QStringLiteral("127.0.0.1"), server2.serverPort());
+            }
+        });
+
+        preview.connectPreview(QStringLiteral("127.0.0.1"), server1.serverPort());
+        QTRY_VERIFY(reconnected && preview.isConnected());
+        QCOMPARE(error_spy.count(), 1);
+        QCOMPARE(disconnected_spy.count(), 0);
+        preview.disconnectPreview();
+    }
+
+    // 3. P2-25: destroying a stack-allocated ServerPreview must NOT clear the
+    //    singleton _instance pointer, while destroying _instance directly clears it.
+    {
+        ServerPreview::deleteInstance();
+        ServerPreview* const singleton = ServerPreview::getInstance();
+        QVERIFY(singleton != nullptr);
+        QCOMPARE(ServerPreview::getInstance(), singleton);
+
+        {
+            ServerPreview stack_preview;
+            QVERIFY(&stack_preview != singleton);
+        }
+        QCOMPARE(ServerPreview::getInstance(), singleton);
+
+        delete singleton;
+        ServerPreview* const recreated = ServerPreview::getInstance();
+        QVERIFY(recreated != nullptr);
+        QCOMPARE(ServerPreview::getInstance(), recreated);
+        ServerPreview::deleteInstance();
+    }
+
+    // 4. P2-26: duplicate $A5E0 tile-screen transmissions and redundant full-sync
+    //    packets during synchronous mode-switch cascades are deduplicated.
+    {
+        State state;
+        QVERIFY(state.setTilePropertiesDirect(
+            State::TileProperties { QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 100 }));
+        state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
+
+        LoopbackPreviewHarness harness;
+        QVERIFY(harness.ConnectWithState(&state));
+        harness.contiki->ClearRecordedPackets();
+
+        // Repeated tilePropertiesUpdated() / tileCompositionUpdated() and editing
+        // tile 96 (outside the 96-tile 2x2 preview area) leave $A5E0 unchanged -> 0 packets.
+        harness.preview.tilePropertiesUpdated();
+        harness.preview.tileCompositionUpdated(0);
+        state.setTileCharIndex(96, 0, 0, 7, false);
+        harness.preview.colorPropertiesUpdated(State::PEN_BACKGROUND); // TCP ordering fence
+        QTRY_VERIFY(
+            !harness.preview.isAwaitingPong()
+            && harness.preview.queuedBytes() == 0U
+            && harness.contiki->HasPacket(static_cast<uint8_t>(TYPE_POKE), 0xD021U));
+        QVERIFY(!harness.contiki->HasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xA5E0U));
+
+        // Mutating visible tile 0 changes $A5E0 -> emits exactly one $A5E0 packet.
+        harness.contiki->ClearRecordedPackets();
+        state.setTileCharIndex(0, 0, 0, 42, false);
+        QTRY_VERIFY(
+            !harness.preview.isAwaitingPong()
+            && harness.preview.queuedBytes() == 0U
+            && harness.contiki->HasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xA5E0U));
+        int a5e0_count = 0;
+        for (const ParsedWirePacket& packet : harness.contiki->packets()) {
+            if (packet.type == static_cast<uint8_t>(TYPE_SET_MEM) && packet.address_or_index == 0xA5E0U) {
+                ++a5e0_count;
+            }
+        }
+        QCOMPARE(a5e0_count, 1);
+
+        // Bitmap -> Text synchronous cascade must transmit chunk 0, chunk 1, and
+        // $A5E0 exactly once each despite trailing tilePropertiesUpdated / charsetUpdated signals.
+        state.setCharacterMode(State::CHARACTER_MODE_BITMAP_HIRES);
+        QCOMPARE(harness.preview.queuedBytes(), size_t { 0U });
+        harness.contiki->ClearRecordedPackets();
+
+        state.setCharacterMode(State::CHARACTER_MODE_HIRES);
+        QTRY_VERIFY(
+            !harness.preview.isAwaitingPong()
+            && harness.preview.queuedBytes() == 0U
+            && harness.contiki->HasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xA5E0U));
+
+        int chunk0_count = 0;
+        int chunk1_count = 0;
+        int cascade_a5e0_count = 0;
+        for (const ParsedWirePacket& packet : harness.contiki->packets()) {
+            if (packet.type == static_cast<uint8_t>(TYPE_SET_CHARS)
+                && packet.address_or_index == 0U
+                && packet.count == 128U) {
+                ++chunk0_count;
+            } else if (packet.type == static_cast<uint8_t>(TYPE_SET_CHARS)
+                && packet.address_or_index == 128U
+                && packet.count == 128U) {
+                ++chunk1_count;
+            } else if (packet.type == static_cast<uint8_t>(TYPE_SET_MEM)
+                && packet.address_or_index == 0xA5E0U) {
+                ++cascade_a5e0_count;
+            }
+        }
+        QCOMPARE(chunk0_count, 1);
+        QCOMPARE(chunk1_count, 1);
+        QCOMPARE(cascade_a5e0_count, 1);
+
+        // Incremental bytesUpdated() invalidates the full-charset cache so
+        // reverting byte 0 via charsetUpdated() is never suppressed.
+        const uint8_t original_byte0 = state.getCharsetBuffer()[0];
+        const uint8_t mutated_byte0 = static_cast<uint8_t>(original_byte0 ^ 0xFFU);
+        state.setCharsetBytes(&mutated_byte0, 1U);
+        harness.contiki->ClearRecordedPackets();
+        harness.preview.bytesUpdated(0, 1);
+        QTRY_VERIFY(
+            !harness.preview.isAwaitingPong()
+            && harness.preview.queuedBytes() == 0U
+            && harness.contiki->HasPacket(static_cast<uint8_t>(TYPE_SET_CHARS), 0U));
+
+        harness.contiki->ClearRecordedPackets();
+        state.setCharsetBytes(&original_byte0, 1U);
+        harness.preview.charsetUpdated();
+        QTRY_VERIFY(
+            !harness.preview.isAwaitingPong()
+            && harness.preview.queuedBytes() == 0U
+            && harness.contiki->HasPacket(static_cast<uint8_t>(TYPE_SET_CHARS), 0U));
+
+        // FOREGROUND_COLOR_GLOBAL deduplicates identical TYPE_FILL($D800) writes
+        // while clearing the cache whenever non-GLOBAL Color RAM is transmitted.
+        state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_GLOBAL);
+        state.setPenColorDirect(State::PEN_FOREGROUND, 3U);
+        harness.contiki->ClearRecordedPackets();
+        harness.preview.colorPropertiesUpdated(State::PEN_FOREGROUND);
+        QTRY_VERIFY(
+            !harness.preview.isAwaitingPong()
+            && harness.preview.queuedBytes() == 0U
+            && harness.contiki->HasPacket(static_cast<uint8_t>(TYPE_FILL), 0xD800U));
+
+        harness.contiki->ClearRecordedPackets();
+        harness.preview.tilePropertiesUpdated();
+        harness.preview.colorPropertiesUpdated(State::PEN_FOREGROUND);
+        harness.preview.colorPropertiesUpdated(State::PEN_BACKGROUND); // TCP ordering fence
+        QTRY_VERIFY(
+            !harness.preview.isAwaitingPong()
+            && harness.preview.queuedBytes() == 0U
+            && harness.contiki->HasPacket(static_cast<uint8_t>(TYPE_POKE), 0xD021U));
+        QVERIFY(!harness.contiki->HasPacket(static_cast<uint8_t>(TYPE_FILL), 0xD800U));
+
+        // Mutating global foreground color transmits exactly one TYPE_FILL($D800, 11, 1000).
+        harness.contiki->ClearRecordedPackets();
+        state.setPenColorDirect(State::PEN_FOREGROUND, 11U);
+        harness.preview.colorPropertiesUpdated(State::PEN_FOREGROUND);
+        QTRY_VERIFY(
+            !harness.preview.isAwaitingPong()
+            && harness.preview.queuedBytes() == 0U
+            && harness.contiki->HasPacket(static_cast<uint8_t>(TYPE_FILL), 0xD800U));
+        int global_fill_count = 0;
+        for (const ParsedWirePacket& packet : harness.contiki->packets()) {
+            if (packet.type == static_cast<uint8_t>(TYPE_FILL) && packet.address_or_index == 0xD800U) {
+                ++global_fill_count;
+                QCOMPARE(packet.value_or_token, uint8_t { 11U });
+            }
+        }
+        QCOMPARE(global_fill_count, 1);
+
+        // Writing PER_TILE Color RAM invalidates _lastSentGlobalFg so switching
+        // back to GLOBAL with the same fg=11 transmits TYPE_FILL($D800) again.
+        state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
+        harness.contiki->ClearRecordedPackets();
+        harness.preview.colorPropertiesUpdated(State::PEN_FOREGROUND);
+        QTRY_VERIFY(
+            !harness.preview.isAwaitingPong()
+            && harness.preview.queuedBytes() == 0U
+            && harness.contiki->HasPacket(static_cast<uint8_t>(TYPE_SET_MEM), 0xD800U));
+
+        state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_GLOBAL);
+        harness.contiki->ClearRecordedPackets();
+        harness.preview.colorPropertiesUpdated(State::PEN_FOREGROUND);
+        QTRY_VERIFY(
+            !harness.preview.isAwaitingPong()
+            && harness.preview.queuedBytes() == 0U
+            && harness.contiki->HasPacket(static_cast<uint8_t>(TYPE_FILL), 0xD800U));
+
+        harness.preview.disconnectPreview();
+    }
+}
+
+void TestClipboardAndNetwork::testWave3AAutoUpdaterSanitizerUnclosedTagAndDelimiters()
+{
+    // 1. P2-27: unclosed `<script` / `<style` opening tags without `>` fail
+    //    closed and truncate at the opening `<`.
+    QCOMPARE(
+        AutoUpdater::sanitizeReleaseNotesToPlainText(
+            QStringLiteral("Safe intro<script src=\"https://evil.example/x.js\"")),
+        QStringLiteral("Safe intro"));
+    QCOMPARE(
+        AutoUpdater::sanitizeReleaseNotesToPlainText(
+            QStringLiteral("Safe intro<STYLE body{color:red")),
+        QStringLiteral("Safe intro"));
+    QCOMPARE(
+        AutoUpdater::sanitizeReleaseNotesToPlainText(QStringLiteral("<script")),
+        QString());
+
+    // 2. P2-28: paired double/triple delimiters preserve internal single
+    //    delimiters (`__vchar64_core__`, `**2*2**`), strip triple emphasis
+    //    (`***Important***`), and never pair across newlines.
+    QCOMPARE(
+        AutoUpdater::sanitizeReleaseNotesToPlainText(QStringLiteral("__vchar64_core__")),
+        QStringLiteral("vchar64_core"));
+    QCOMPARE(
+        AutoUpdater::sanitizeReleaseNotesToPlainText(QStringLiteral("**2*2**")),
+        QStringLiteral("2*2"));
+    QCOMPARE(
+        AutoUpdater::sanitizeReleaseNotesToPlainText(QStringLiteral("***Important***")),
+        QStringLiteral("Important"));
+    QCOMPARE(
+        AutoUpdater::sanitizeReleaseNotesToPlainText(QStringLiteral("___Important___")),
+        QStringLiteral("Important"));
+    QCOMPARE(
+        AutoUpdater::sanitizeReleaseNotesToPlainText(QStringLiteral("*hello **world***")),
+        QStringLiteral("*hello world*"));
+    QCOMPARE(
+        AutoUpdater::sanitizeReleaseNotesToPlainText(QStringLiteral("***\n\ntext **bold**")),
+        QStringLiteral("***\n\ntext bold"));
+    QCOMPARE(
+        AutoUpdater::sanitizeReleaseNotesToPlainText(
+            QStringLiteral("src/**/*.cpp\n\n**Breaking**: fix\n\n**Added**: x")),
+        QStringLiteral("src/**/*.cpp\n\nBreaking: fix\n\nAdded: x"));
 }
 
 QTEST_GUILESS_MAIN(TestClipboardAndNetwork)

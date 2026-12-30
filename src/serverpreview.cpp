@@ -40,12 +40,14 @@ limitations under the License.
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <utility>
 #include <vector>
 
 #include <QAbstractSocket>
 #include <QByteArray>
+#include <QCoreApplication>
 #include <QMetaObject>
 #include <QObject>
 #include <QPointer>
@@ -174,6 +176,11 @@ ServerPreview* ServerPreview::getInstance()
 {
     if (_instance == nullptr) {
         _instance = new ServerPreview();
+        static bool post_routine_registered = false;
+        if (!post_routine_registered) {
+            qAddPostRoutine(&ServerPreview::deleteInstance);
+            post_routine_registered = true;
+        }
     }
     return _instance;
 }
@@ -206,6 +213,9 @@ ServerPreview::~ServerPreview()
         _socket->abort();
         _socket.reset();
     }
+    if (_instance == this) {
+        _instance = nullptr;
+    }
 }
 
 void ServerPreview::setActiveState(const State* state)
@@ -221,6 +231,10 @@ void ServerPreview::setActiveState(const State* state)
         _txQueue.clear();
         _queuedBytes = 0;
         _fullSyncPending = false;
+        _lastSentColorRam.reset();
+        _lastSentGlobalFg.reset();
+        _lastSentTileScreen.reset();
+        _lastSentCharset.reset();
         return;
     }
 
@@ -295,7 +309,10 @@ void ServerPreview::connectPreview(const QString& host, quint16 port)
         emit previewDisconnected();
     }
 
-    _socket = std::make_unique<QTcpSocket>();
+    _socket = _socketFactory ? _socketFactory() : nullptr;
+    if (!_socket) {
+        _socket = std::make_unique<QTcpSocket>();
+    }
     _socket->setReadBufferSize(kSocketReadBufferBytes);
     QObject::connect(_socket.get(), &QTcpSocket::connected, this, &ServerPreview::onConnected);
     QObject::connect(
@@ -371,6 +388,11 @@ void ServerPreview::setPongTimeoutMs(int timeout_ms) noexcept
     _pongTimer.setInterval(std::max(1, timeout_ms));
 }
 
+void ServerPreview::setSocketFactory(SocketFactory factory)
+{
+    _socketFactory = std::move(factory);
+}
+
 void ServerPreview::requestFullSync()
 {
     if (!isConnected() || _activeState == nullptr) {
@@ -383,11 +405,19 @@ void ServerPreview::requestFullSync()
     if (_activeState->isBitmapMode()) {
         _fullSyncPending = false;
         _hasSyncedMode = false;
+        _lastSentColorRam.reset();
+        _lastSentGlobalFg.reset();
+        _lastSentTileScreen.reset();
+        _lastSentCharset.reset();
         return;
     }
 
     if (_awaitingPong) {
         _fullSyncPending = true;
+        _lastSentColorRam.reset();
+        _lastSentGlobalFg.reset();
+        _lastSentTileScreen.reset();
+        _lastSentCharset.reset();
         return;
     }
 
@@ -425,6 +455,7 @@ void ServerPreview::bytesUpdated(int byte_offset, int byte_count)
         return;
     }
 
+    _lastSentCharset.reset();
     protoSetChars(first_char, _activeState->getCharAtIndex(first_char), char_count);
 }
 
@@ -453,6 +484,7 @@ void ServerPreview::tileUpdated(int tile_index)
             const size_t bit_index = static_cast<size_t>(effective_char);
             if (!sent_chars.test(bit_index)) {
                 sent_chars.set(bit_index);
+                _lastSentCharset.reset();
                 protoSetChar(effective_char, _activeState->getCharAtIndex(effective_char));
             }
         }
@@ -510,6 +542,10 @@ void ServerPreview::characterModeUpdated(State::CharacterMode mode)
         _queuedBytes = 0;
         _fullSyncPending = false;
         _hasSyncedMode = false;
+        _lastSentColorRam.reset();
+        _lastSentGlobalFg.reset();
+        _lastSentTileScreen.reset();
+        _lastSentCharset.reset();
         return;
     }
 
@@ -567,6 +603,7 @@ void ServerPreview::onReadyRead()
         return;
     }
 
+    const QTcpSocket* const active_socket = _socket.get();
     const QByteArray incoming = _socket->readAll();
     _rxBytesReceived += static_cast<uint64_t>(incoming.size());
     _rxBuffer.append(incoming);
@@ -594,7 +631,7 @@ void ServerPreview::onReadyRead()
             _awaitingPong = false;
             _inFlightBytes = 0;
             drainTxQueue();
-            if (!_socket || !isConnected()) {
+            if (_socket.get() != active_socket || !isConnected()) {
                 return;
             }
         }
@@ -607,11 +644,10 @@ void ServerPreview::onReadyRead()
 void ServerPreview::onSocketError(QAbstractSocket::SocketError socket_error)
 {
     Q_UNUSED(socket_error);
-    resetTransportState();
     const QString error_message = _socket
         ? _socket->errorString()
         : tr("Unknown TCP socket error.");
-    emit previewError(error_message);
+    abortTransport(error_message);
 }
 
 void ServerPreview::onConnectTimeout()
@@ -652,6 +688,9 @@ void ServerPreview::resetTransportState() noexcept
     _enqueueingFullSync = false;
     _hasSyncedMode = false;
     _lastSentColorRam.reset();
+    _lastSentGlobalFg.reset();
+    _lastSentTileScreen.reset();
+    _lastSentCharset.reset();
 }
 
 void ServerPreview::abortTransport(const QString& error_message)
@@ -673,8 +712,9 @@ void ServerPreview::abortTransport(const QString& error_message)
         old_socket.release()->deleteLater();
     }
 
+    const QPointer<ServerPreview> self(this);
     emit previewError(error_message);
-    if (was_connected && !_socket) {
+    if (was_connected && self != nullptr && !_socket) {
         emit previewDisconnected();
     }
 }
@@ -688,6 +728,9 @@ void ServerPreview::enqueueFullSyncPackets()
     _hasSyncedMode = true;
     _lastSyncedMode = _activeState->characterMode();
     _lastSentColorRam.reset();
+    _lastSentGlobalFg.reset();
+    _lastSentTileScreen.reset();
+    _lastSentCharset.reset();
     _enqueueingFullSync = true;
     enqueueCharsetPackets();
     enqueueAllColorPackets();
@@ -738,6 +781,10 @@ void ServerPreview::drainTxQueue()
         enqueueFullSyncPackets();
     }
 
+    const QTcpSocket* const active_socket = _socket.get();
+    bool write_failed = false;
+    bool need_ping_barrier = false;
+
     while (!_txQueue.empty()) {
         const QByteArray& next_packet = _txQueue.front();
         const int packet_size = static_cast<int>(next_packet.size());
@@ -746,21 +793,39 @@ void ServerPreview::drainTxQueue()
         // TYPE_PING synchronization frame itself never pushes in-flight bytes >
         // 1,400.
         if (_inFlightBytes > 0 && (_inFlightBytes + packet_size + kPingFrameBytes) > kContikiWindowBytes) {
-            sendPingBarrier();
-            return;
+            need_ping_barrier = true;
+            break;
         }
 
         QByteArray packet = std::move(_txQueue.front());
         _txQueue.pop_front();
         _queuedBytes -= static_cast<size_t>(packet.size());
 
-        writeRawToSocket(packet);
+        if (!writeRawToSocket(packet)) {
+            write_failed = (_socket.get() == active_socket);
+            break;
+        }
+        if (_socket.get() != active_socket) {
+            return;
+        }
 
         if ((_inFlightBytes + kPingFrameBytes) >= kContikiWindowBytes
             && (!_txQueue.empty() || _fullSyncPending)) {
-            sendPingBarrier();
-            return;
+            need_ping_barrier = true;
+            break;
         }
+    }
+
+    if (write_failed) {
+        const QString error_message = (_socket != nullptr && !_socket->errorString().isEmpty())
+            ? _socket->errorString()
+            : tr("Unknown TCP socket error.");
+        abortTransport(error_message);
+        return;
+    }
+
+    if (need_ping_barrier) {
+        sendPingBarrier();
     }
 }
 
@@ -778,17 +843,36 @@ void ServerPreview::sendPingBarrier()
 
     _expectedPongToken = token;
     _awaitingPong = true;
-    writeRawToSocket(ping_packet);
+    const QTcpSocket* const active_socket = _socket.get();
+    if (!writeRawToSocket(ping_packet)) {
+        if (_socket.get() == active_socket) {
+            const QString error_message = (_socket != nullptr && !_socket->errorString().isEmpty())
+                ? _socket->errorString()
+                : tr("Unknown TCP socket error.");
+            abortTransport(error_message);
+        }
+        return;
+    }
+    if (_socket.get() != active_socket) {
+        return;
+    }
     _pongTimer.start();
 }
 
-void ServerPreview::writeRawToSocket(const QByteArray& bytes)
+bool ServerPreview::writeRawToSocket(const QByteArray& bytes)
 {
-    if (!_socket || bytes.isEmpty()) {
-        return;
+    if (!_socket) {
+        return false;
     }
-    _socket->write(bytes);
-    _inFlightBytes += static_cast<int>(bytes.size());
+    if (bytes.isEmpty()) {
+        return true;
+    }
+    const qint64 written = _socket->write(bytes);
+    if (written != static_cast<qint64>(bytes.size())) {
+        return false;
+    }
+    _inFlightBytes += static_cast<int>(written);
+    return true;
 }
 
 void ServerPreview::protoPoke(quint16 address, uint8_t value)
@@ -875,23 +959,32 @@ void ServerPreview::enqueueBackgroundColor3Packet()
 
 void ServerPreview::enqueueForegroundColorPackets()
 {
-    if (_activeState == nullptr) {
+    if (_activeState == nullptr || (_fullSyncPending && !_enqueueingFullSync)) {
         return;
     }
 
     const State::ForegroundColorMode foreground_mode = _activeState->getForegroundColorMode();
     if (foreground_mode != State::FOREGROUND_COLOR_PER_TILE
         && foreground_mode != State::FOREGROUND_COLOR_PER_CHAR_DEF) {
-        _lastSentColorRam.reset();
         const uint8_t foreground_color = MaskedGlobalPenColor(*_activeState, State::PEN_FOREGROUND);
+        if (!_enqueueingFullSync
+            && _lastSentGlobalFg.has_value()
+            && *_lastSentGlobalFg == foreground_color) {
+            return;
+        }
+        _lastSentColorRam.reset();
+        _lastSentGlobalFg = foreground_color;
         protoFill(kC64ColorRamBase, foreground_color, static_cast<quint16>(vchar64::kC64ScreenBytes));
         return;
     }
 
     const vchar64::C64ScreenBuffer color_ram = vchar64::buildC64PreviewColorRam(*_activeState);
-    if (_lastSentColorRam.has_value() && *_lastSentColorRam == color_ram) {
+    if (!_enqueueingFullSync
+        && _lastSentColorRam.has_value()
+        && *_lastSentColorRam == color_ram) {
         return;
     }
+    _lastSentGlobalFg.reset();
     _lastSentColorRam = color_ram;
     protoSetMem(
         kC64ColorRamBase,
@@ -945,24 +1038,46 @@ void ServerPreview::enqueueAllColorPackets()
 
 void ServerPreview::enqueueCharsetPackets()
 {
-    if (_activeState == nullptr) {
+    if (_activeState == nullptr || (_fullSyncPending && !_enqueueingFullSync)) {
         return;
     }
     const State::CharsetBuffer& charset = _activeState->getCharsetBuffer();
     const int char_count = _activeState->isExtendedColorMode()
         ? State::ECM_CHAR_COUNT
         : 256;
+    const qsizetype byte_count = static_cast<qsizetype>(char_count) * 8;
+    if (static_cast<size_t>(byte_count) > charset.size()) {
+        return;
+    }
+    const QByteArray charset_slice(
+        reinterpret_cast<const char*>(charset.data()),
+        byte_count);
+    if (!_enqueueingFullSync
+        && _lastSentCharset.has_value()
+        && *_lastSentCharset == charset_slice) {
+        return;
+    }
+    _lastSentCharset = charset_slice;
     protoSetChars(0, charset.data(), char_count);
 }
 
 void ServerPreview::enqueueTilesScreenPacket()
 {
-    if (_activeState == nullptr) {
+    if (_activeState == nullptr || (_fullSyncPending && !_enqueueingFullSync)) {
         return;
     }
     const vchar64::C64ScreenBuffer screen = vchar64::buildC64PreviewScreen(*_activeState);
+    const QByteArray tile_screen_slice(
+        reinterpret_cast<const char*>(screen.data() + vchar64::kC64TileRegionOffset),
+        static_cast<qsizetype>(vchar64::kC64TileRegionBytes));
+    if (!_enqueueingFullSync
+        && _lastSentTileScreen.has_value()
+        && *_lastSentTileScreen == tile_screen_slice) {
+        return;
+    }
+    _lastSentTileScreen = tile_screen_slice;
     protoSetMem(
         kC64TileScreenSliceAddress,
-        screen.data() + vchar64::kC64TileRegionOffset,
+        reinterpret_cast<const uint8_t*>(tile_screen_slice.constData()),
         static_cast<quint16>(vchar64::kC64TileRegionBytes));
 }

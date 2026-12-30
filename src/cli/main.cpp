@@ -664,7 +664,7 @@ struct ProjectInfoSummary {
     const vchar64::HardwareProfile& hardware = state.hardwareProfile();
     const vchar64::KeyMapConfig& keymap = state.keyMapConfig();
     const State::RoomGridConfig& room_grid = state.roomGrid();
-    const State::ExportProperties export_props = state.exportProperties();
+    const State::ExportProperties export_properties = state.exportProperties();
     const vchar64::FontKerningTable& kerning = state.fontKerning();
     const vchar64::MaterialPalette& material_palette = state.materialPalette();
     const std::vector<vchar64::TerrainSet>& terrain_sets = state.terrainSets();
@@ -809,49 +809,49 @@ struct ProjectInfoSummary {
 
     // Export configuration (`VChar64Header`, `VChar64V5ExtHeader`, `XOPT`, `KERN`/`CHMT`/`TLTG`).
     QJsonObject export_object;
-    export_object.insert(QStringLiteral("format"), QString::fromLatin1(ExportFormatName(export_props.format)));
+    export_object.insert(QStringLiteral("format"), QString::fromLatin1(ExportFormatName(export_properties.format)));
     export_object.insert(
         QStringLiteral("asmDialect"),
-        QString::fromLatin1(vchar64::GetAsmDialectSpec(export_props.asmDialect).cliName));
+        QString::fromLatin1(vchar64::GetAsmDialectSpec(export_properties.asmDialect).cliName));
     export_object.insert(
         QStringLiteral("mapExportOrder"),
-        QString::fromLatin1(MapExportOrderName(export_props.mapExportOrder)));
+        QString::fromLatin1(MapExportOrderName(export_properties.mapExportOrder)));
     export_object.insert(
         QStringLiteral("mapWidth"),
-        QString::fromLatin1(MapExportWidthName(export_props.mapWidth)));
-    export_object.insert(QStringLiteral("rleCompressMap"), export_props.rleCompressMap);
-    export_object.insert(QStringLiteral("bundleSingleFile"), export_props.bundleSingleFile);
+        QString::fromLatin1(MapExportWidthName(export_properties.mapWidth)));
+    export_object.insert(QStringLiteral("rleCompressMap"), export_properties.rleCompressMap);
+    export_object.insert(QStringLiteral("bundleSingleFile"), export_properties.bundleSingleFile);
     export_object.insert(
         QStringLiteral("entitySortOrder"),
-        QString::fromLatin1(EntitySortOrderName(export_props.entitySortOrder)));
-    export_object.insert(QStringLiteral("featuresMask"), static_cast<int>(export_props.features));
-    export_object.insert(QStringLiteral("featuresMaskHex"), FormatHexMask(export_props.features, 4));
+        QString::fromLatin1(EntitySortOrderName(export_properties.entitySortOrder)));
+    export_object.insert(QStringLiteral("featuresMask"), static_cast<int>(export_properties.features));
+    export_object.insert(QStringLiteral("featuresMaskHex"), FormatHexMask(export_properties.features, 4));
     QJsonArray sections_array;
     for (const QString& section_name : summary.enabled_sections) {
         sections_array.append(section_name);
     }
     export_object.insert(QStringLiteral("enabledSections"), sections_array);
     QJsonObject addresses_object;
-    addresses_object.insert(QStringLiteral("charset"), static_cast<int>(export_props.addresses[0]));
-    addresses_object.insert(QStringLiteral("map"), static_cast<int>(export_props.addresses[1]));
-    addresses_object.insert(QStringLiteral("colors"), static_cast<int>(export_props.addresses[2]));
-    addresses_object.insert(QStringLiteral("tiles"), static_cast<int>(export_props.addresses[3]));
-    addresses_object.insert(QStringLiteral("screenColors"), static_cast<int>(export_props.addresses[4]));
-    addresses_object.insert(QStringLiteral("kerning"), static_cast<int>(export_props.addresses[5]));
-    addresses_object.insert(QStringLiteral("materials"), static_cast<int>(export_props.addresses[6]));
-    addresses_object.insert(QStringLiteral("tileTags"), static_cast<int>(export_props.addresses[7]));
-    addresses_object.insert(QStringLiteral("entities"), static_cast<int>(export_props.entitiesAddress));
+    addresses_object.insert(QStringLiteral("charset"), static_cast<int>(export_properties.addresses[0]));
+    addresses_object.insert(QStringLiteral("map"), static_cast<int>(export_properties.addresses[1]));
+    addresses_object.insert(QStringLiteral("colors"), static_cast<int>(export_properties.addresses[2]));
+    addresses_object.insert(QStringLiteral("tiles"), static_cast<int>(export_properties.addresses[3]));
+    addresses_object.insert(QStringLiteral("screenColors"), static_cast<int>(export_properties.addresses[4]));
+    addresses_object.insert(QStringLiteral("kerning"), static_cast<int>(export_properties.addresses[5]));
+    addresses_object.insert(QStringLiteral("materials"), static_cast<int>(export_properties.addresses[6]));
+    addresses_object.insert(QStringLiteral("tileTags"), static_cast<int>(export_properties.addresses[7]));
+    addresses_object.insert(QStringLiteral("entities"), static_cast<int>(export_properties.entitiesAddress));
     export_object.insert(QStringLiteral("addresses"), addresses_object);
     QJsonObject addresses_hex_object;
-    addresses_hex_object.insert(QStringLiteral("charset"), FormatHexAddress(export_props.addresses[0]));
-    addresses_hex_object.insert(QStringLiteral("map"), FormatHexAddress(export_props.addresses[1]));
-    addresses_hex_object.insert(QStringLiteral("colors"), FormatHexAddress(export_props.addresses[2]));
-    addresses_hex_object.insert(QStringLiteral("tiles"), FormatHexAddress(export_props.addresses[3]));
-    addresses_hex_object.insert(QStringLiteral("screenColors"), FormatHexAddress(export_props.addresses[4]));
-    addresses_hex_object.insert(QStringLiteral("kerning"), FormatHexAddress(export_props.addresses[5]));
-    addresses_hex_object.insert(QStringLiteral("materials"), FormatHexAddress(export_props.addresses[6]));
-    addresses_hex_object.insert(QStringLiteral("tileTags"), FormatHexAddress(export_props.addresses[7]));
-    addresses_hex_object.insert(QStringLiteral("entities"), FormatHexAddress(export_props.entitiesAddress));
+    addresses_hex_object.insert(QStringLiteral("charset"), FormatHexAddress(export_properties.addresses[0]));
+    addresses_hex_object.insert(QStringLiteral("map"), FormatHexAddress(export_properties.addresses[1]));
+    addresses_hex_object.insert(QStringLiteral("colors"), FormatHexAddress(export_properties.addresses[2]));
+    addresses_hex_object.insert(QStringLiteral("tiles"), FormatHexAddress(export_properties.addresses[3]));
+    addresses_hex_object.insert(QStringLiteral("screenColors"), FormatHexAddress(export_properties.addresses[4]));
+    addresses_hex_object.insert(QStringLiteral("kerning"), FormatHexAddress(export_properties.addresses[5]));
+    addresses_hex_object.insert(QStringLiteral("materials"), FormatHexAddress(export_properties.addresses[6]));
+    addresses_hex_object.insert(QStringLiteral("tileTags"), FormatHexAddress(export_properties.addresses[7]));
+    addresses_hex_object.insert(QStringLiteral("entities"), FormatHexAddress(export_properties.entitiesAddress));
     export_object.insert(QStringLiteral("addressesHex"), addresses_hex_object);
     json_object.insert(QStringLiteral("export"), export_object);
 
@@ -899,10 +899,10 @@ struct ProjectInfoSummary {
         set_object.insert(QStringLiteral("emptyTile"), static_cast<int>(terrain_set.emptyTile));
         set_object.insert(QStringLiteral("taggedTileCount"), static_cast<int>(terrain_set.tileMasks.size()));
         QJsonArray terrains_array;
-        for (size_t t = 0U; t < terrain_set.terrains.size(); ++t) {
-            const vchar64::TerrainEntry& entry = terrain_set.terrains[t];
+        for (size_t terrain_index = 0U; terrain_index < terrain_set.terrains.size(); ++terrain_index) {
+            const vchar64::TerrainEntry& entry = terrain_set.terrains[terrain_index];
             QJsonObject terrain_object;
-            terrain_object.insert(QStringLiteral("id"), static_cast<int>(t + 1U));
+            terrain_object.insert(QStringLiteral("id"), static_cast<int>(terrain_index + 1U));
             terrain_object.insert(QStringLiteral("name"), entry.name);
             terrain_object.insert(QStringLiteral("color"), FormatHexColor(entry.color, false));
             terrains_array.append(terrain_object);
@@ -923,9 +923,9 @@ struct ProjectInfoSummary {
         type_object.insert(QStringLiteral("paramCount"), static_cast<int>(entity_type.paramCount));
         QJsonArray param_names_array;
         QJsonArray default_params_array;
-        for (size_t p = 0U; p < static_cast<size_t>(vchar64::EntityType::kMaxParams); ++p) {
-            param_names_array.append(entity_type.paramNames[p]);
-            default_params_array.append(static_cast<int>(entity_type.defaultParams[p]));
+        for (size_t param_index = 0U; param_index < static_cast<size_t>(vchar64::EntityType::kMaxParams); ++param_index) {
+            param_names_array.append(entity_type.paramNames[param_index]);
+            default_params_array.append(static_cast<int>(entity_type.defaultParams[param_index]));
         }
         type_object.insert(QStringLiteral("paramNames"), param_names_array);
         type_object.insert(QStringLiteral("defaultParams"), default_params_array);
@@ -986,7 +986,7 @@ struct ProjectInfoSummary {
     // Always emit all Charset/Tileset banks (`0..bankCount()-1`).
     QJsonArray banks_array;
     for (int bank_index = 0; bank_index < summary.bank_count; ++bank_index) {
-        const State::TileProperties bank_props = state.tilePropertiesForBank(bank_index);
+        const State::TileProperties bank_properties = state.tilePropertiesForBank(bank_index);
         const BankMetrics& metrics = summary.bank_metrics[static_cast<size_t>(bank_index)];
         QJsonObject bank_object;
         bank_object.insert(QStringLiteral("index"), bank_index);
@@ -1003,12 +1003,12 @@ struct ProjectInfoSummary {
             QStringLiteral("charsetBytes"),
             static_cast<qint64>(state.getCharsetBufferForBank(bank_index).size()));
         bank_object.insert(QStringLiteral("tiles"), state.maxTilesForBank(bank_index));
-        bank_object.insert(QStringLiteral("tileWidth"), bank_props.size.width());
-        bank_object.insert(QStringLiteral("tileHeight"), bank_props.size.height());
+        bank_object.insert(QStringLiteral("tileWidth"), bank_properties.size.width());
+        bank_object.insert(QStringLiteral("tileHeight"), bank_properties.size.height());
         bank_object.insert(
             QStringLiteral("tileLayoutMode"),
-            QString::fromLatin1(TileLayoutModeName(bank_props.layoutMode)));
-        bank_object.insert(QStringLiteral("tileInterleaved"), bank_props.interleaved);
+            QString::fromLatin1(TileLayoutModeName(bank_properties.layoutMode)));
+        bank_object.insert(QStringLiteral("tileInterleaved"), bank_properties.interleaved);
         bank_object.insert(QStringLiteral("arbitraryLayout"), state.isArbitraryTileLayoutForBank(bank_index));
         bank_object.insert(
             QStringLiteral("tileTableEntries"),
@@ -1139,7 +1139,7 @@ void PrintInfoText(
     const vchar64::HardwareProfile& hardware = state.hardwareProfile();
     const vchar64::KeyMapConfig& keymap = state.keyMapConfig();
     const State::RoomGridConfig& room_grid = state.roomGrid();
-    const State::ExportProperties export_props = state.exportProperties();
+    const State::ExportProperties export_properties = state.exportProperties();
     const vchar64::FontKerningTable& kerning = state.fontKerning();
     const vchar64::MaterialPalette& material_palette = state.materialPalette();
     const std::vector<vchar64::TerrainSet>& terrain_sets = state.terrainSets();
@@ -1228,24 +1228,24 @@ void PrintInfoText(
               << " (" << room_grid.roomSize.width() << "x" << room_grid.roomSize.height()
               << " tiles, show-indices: " << (room_grid.showRoomIndices ? "yes" : "no") << ")\n";
 
-    std::cout << "Export:  format=" << ExportFormatName(export_props.format)
-              << ", dialect=" << vchar64::GetAsmDialectSpec(export_props.asmDialect).cliName
-              << ", map-order=" << MapExportOrderName(export_props.mapExportOrder)
-              << ", map-width=" << MapExportWidthName(export_props.mapWidth)
-              << ", rle=" << (export_props.rleCompressMap ? "yes" : "no")
-              << ", bundle=" << (export_props.bundleSingleFile ? "yes" : "no")
-              << ", entity-sort=" << EntitySortOrderName(export_props.entitySortOrder) << "\n";
-    std::cout << "  Features:  " << FormatHexMask(export_props.features, 4).toStdString()
+    std::cout << "Export:  format=" << ExportFormatName(export_properties.format)
+              << ", dialect=" << vchar64::GetAsmDialectSpec(export_properties.asmDialect).cliName
+              << ", map-order=" << MapExportOrderName(export_properties.mapExportOrder)
+              << ", map-width=" << MapExportWidthName(export_properties.mapWidth)
+              << ", rle=" << (export_properties.rleCompressMap ? "yes" : "no")
+              << ", bundle=" << (export_properties.bundleSingleFile ? "yes" : "no")
+              << ", entity-sort=" << EntitySortOrderName(export_properties.entitySortOrder) << "\n";
+    std::cout << "  Features:  " << FormatHexMask(export_properties.features, 4).toStdString()
               << " [" << summary.enabled_sections.join(QStringLiteral(", ")).toStdString() << "]\n";
-    std::cout << "  Addresses: charset=" << FormatHexAddress(export_props.addresses[0]).toStdString()
-              << ", map=" << FormatHexAddress(export_props.addresses[1]).toStdString()
-              << ", colors=" << FormatHexAddress(export_props.addresses[2]).toStdString()
-              << ", tiles=" << FormatHexAddress(export_props.addresses[3]).toStdString()
-              << ", screen-colors=" << FormatHexAddress(export_props.addresses[4]).toStdString()
-              << ", kerning=" << FormatHexAddress(export_props.addresses[5]).toStdString()
-              << ", materials=" << FormatHexAddress(export_props.addresses[6]).toStdString()
-              << ", tile-tags=" << FormatHexAddress(export_props.addresses[7]).toStdString()
-              << ", entities=" << FormatHexAddress(export_props.entitiesAddress).toStdString() << "\n";
+    std::cout << "  Addresses: charset=" << FormatHexAddress(export_properties.addresses[0]).toStdString()
+              << ", map=" << FormatHexAddress(export_properties.addresses[1]).toStdString()
+              << ", colors=" << FormatHexAddress(export_properties.addresses[2]).toStdString()
+              << ", tiles=" << FormatHexAddress(export_properties.addresses[3]).toStdString()
+              << ", screen-colors=" << FormatHexAddress(export_properties.addresses[4]).toStdString()
+              << ", kerning=" << FormatHexAddress(export_properties.addresses[5]).toStdString()
+              << ", materials=" << FormatHexAddress(export_properties.addresses[6]).toStdString()
+              << ", tile-tags=" << FormatHexAddress(export_properties.addresses[7]).toStdString()
+              << ", entities=" << FormatHexAddress(export_properties.entitiesAddress).toStdString() << "\n";
 
     if (kerning.enabled) {
         std::cout << "Kerning: enabled (tracking: " << static_cast<int>(kerning.defaultTrackingPx)
@@ -1290,10 +1290,10 @@ void PrintInfoText(
                   << ", tagged-tiles: " << terrain_set.tileMasks.size() << ")\n";
         if (!terrain_set.terrains.empty()) {
             std::cout << "      terrains:";
-            for (size_t t = 0U; t < terrain_set.terrains.size(); ++t) {
-                std::cout << (t == 0U ? " " : ", ")
-                          << "[" << (t + 1U) << "] " << terrain_set.terrains[t].name.toStdString()
-                          << " (" << FormatHexColor(terrain_set.terrains[t].color, false).toStdString() << ")";
+            for (size_t terrain_index = 0U; terrain_index < terrain_set.terrains.size(); ++terrain_index) {
+                std::cout << (terrain_index == 0U ? " " : ", ")
+                          << "[" << (terrain_index + 1U) << "] " << terrain_set.terrains[terrain_index].name.toStdString()
+                          << " (" << FormatHexColor(terrain_set.terrains[terrain_index].color, false).toStdString() << ")";
             }
             std::cout << "\n";
         }
@@ -1312,12 +1312,12 @@ void PrintInfoText(
             const size_t active_params = std::min<size_t>(
                 entity_type.paramCount,
                 static_cast<size_t>(vchar64::EntityType::kMaxParams));
-            for (size_t p = 0U; p < active_params; ++p) {
-                if (p > 0U) {
+            for (size_t param_index = 0U; param_index < active_params; ++param_index) {
+                if (param_index > 0U) {
                     std::cout << ", ";
                 }
-                std::cout << entity_type.paramNames[p].toStdString()
-                          << "=" << static_cast<int>(entity_type.defaultParams[p]);
+                std::cout << entity_type.paramNames[param_index].toStdString()
+                          << "=" << static_cast<int>(entity_type.defaultParams[param_index]);
             }
             std::cout << "]";
         }
@@ -1337,11 +1337,11 @@ void PrintInfoText(
                   << ", loop: " << vchar64::ComputeTileAnimationLoopFrames(anim) << " ticks)";
         if (!anim.frames.empty()) {
             std::cout << ": ";
-            for (size_t f = 0U; f < anim.frames.size(); ++f) {
-                if (f > 0U) {
+            for (size_t frame_index = 0U; frame_index < anim.frames.size(); ++frame_index) {
+                if (frame_index > 0U) {
                     std::cout << ", ";
                 }
-                std::cout << anim.frames[f].tileIndex << "(" << anim.frames[f].durationFrames << ")";
+                std::cout << anim.frames[frame_index].tileIndex << "(" << anim.frames[frame_index].durationFrames << ")";
             }
         }
         std::cout << "\n";
@@ -1360,17 +1360,17 @@ void PrintInfoText(
     // summary line format expected by existing tooling and unit tests.
     std::cout << "Banks:   " << summary.bank_count << "\n";
     for (int bank_index = 0; bank_index < summary.bank_count; ++bank_index) {
-        const State::TileProperties bank_props = state.tilePropertiesForBank(bank_index);
+        const State::TileProperties bank_properties = state.tilePropertiesForBank(bank_index);
         const BankMetrics& metrics = summary.bank_metrics[static_cast<size_t>(bank_index)];
         std::cout << "  [" << bank_index << "] " << state.bankName(bank_index).toStdString()
                   << " (" << CharacterModeName(state.characterModeForBank(bank_index))
                   << ", " << ForegroundColorModeName(state.foregroundColorModeForBank(bank_index))
                   << ", " << state.activeCharCountForBank(bank_index) << " chars"
-                  << ", " << bank_props.size.width() << "x" << bank_props.size.height()
-                  << " " << TileLayoutModeName(bank_props.layoutMode)
+                  << ", " << bank_properties.size.width() << "x" << bank_properties.size.height()
+                  << " " << TileLayoutModeName(bank_properties.layoutMode)
                   << ", tiles: " << state.maxTilesForBank(bank_index) << ")\n";
         std::cout << "      bytes: " << state.getCharsetBufferForBank(bank_index).size()
-                  << ", interleaved: " << bank_props.interleaved
+                  << ", interleaved: " << bank_properties.interleaved
                   << ", tile-table: " << state.getTileTableForBank(bank_index).size()
                   << ", refs: " << state.bankReferenceCount(bank_index)
                   << ", char-colors: " << metrics.non_default_char_colors << " non-default"
@@ -1384,10 +1384,10 @@ void PrintInfoText(
                   << ", named-tiles: " << metrics.named_tiles.size() << "\n";
         if (!metrics.named_tiles.empty()) {
             std::cout << "      tile-names:";
-            for (size_t n = 0U; n < metrics.named_tiles.size(); ++n) {
-                std::cout << (n == 0U ? " " : ", ")
-                          << "[" << metrics.named_tiles[n].first << "]=\""
-                          << metrics.named_tiles[n].second.toStdString() << "\"";
+            for (size_t named_tile_index = 0U; named_tile_index < metrics.named_tiles.size(); ++named_tile_index) {
+                std::cout << (named_tile_index == 0U ? " " : ", ")
+                          << "[" << metrics.named_tiles[named_tile_index].first << "]=\""
+                          << metrics.named_tiles[named_tile_index].second.toStdString() << "\"";
             }
             std::cout << "\n";
         }
@@ -1535,9 +1535,15 @@ int main(int argc, char* argv[])
     const QCommandLineOption rle_option(
         QStringLiteral("rle"),
         QStringLiteral("Compress exported map and color planes with 6502-friendly RLE."));
+    const QCommandLineOption no_rle_option(
+        QStringLiteral("no-rle"),
+        QStringLiteral("Disable RLE compression for exported map and color planes."));
     const QCommandLineOption bundle_option(
         QStringLiteral("bundle"),
         QStringLiteral("Emit all enabled ASM or C sections into a single output file."));
+    const QCommandLineOption no_bundle_option(
+        QStringLiteral("no-bundle"),
+        QStringLiteral("Emit each enabled ASM or C section into a separate output file."));
     const QCommandLineOption sections_option(
         QStringLiteral("sections"),
         QStringLiteral("Comma-separated sections (all | charset,map,colors,char-colors,tiles,screen-colors,materials,tile-tags,kerning,entities)."),
@@ -1571,7 +1577,9 @@ int main(int argc, char* argv[])
         dialect_option,
         map_order_option,
         rle_option,
+        no_rle_option,
         bundle_option,
+        no_bundle_option,
         sections_option,
         ecm_full_charset_option,
         no_ecm_full_charset_option,
@@ -1584,13 +1592,33 @@ int main(int argc, char* argv[])
     parser.process(app);
 
     const QStringList positional = parser.positionalArguments();
-    if (positional.size() < 2) {
+    if (positional.size() != 2) {
         std::cerr << "Usage: vchar64-cli <export|info> <project> [options]\n";
         return 2;
     }
 
     const QString command = positional[0].trimmed().toLower();
     const QString project_path = positional[1];
+
+    const bool is_info_command = (command == QLatin1StringView("info"));
+    const bool is_export_command = (command == QLatin1StringView("export"));
+    if (!is_info_command && !is_export_command) {
+        std::cerr << "Unknown command '" << command.toStdString() << "' (expected 'export' or 'info').\n";
+        return 2;
+    }
+
+    QString raw_output_path;
+    if (is_export_command) {
+        if (!parser.isSet(out_option)) {
+            std::cerr << "Error: --out <path> is required for 'export'.\n";
+            return 2;
+        }
+        raw_output_path = parser.value(out_option);
+        if (raw_output_path.trimmed().isEmpty()) {
+            std::cerr << "Error: --out <path> must not be empty.\n";
+            return 2;
+        }
+    }
 
     State state;
     const vchar64::Result<vchar64::ImportReport> load_result = state.openFile(project_path);
@@ -1600,25 +1628,10 @@ int main(int argc, char* argv[])
         return 1;
     }
 
-    if (command == QLatin1StringView("info")) {
+    if (is_info_command) {
         return RunInfoCommand(state, project_path, load_result.value(), parser.isSet(json_option));
     }
 
-    if (command != QLatin1StringView("export")) {
-        std::cerr << "Unknown command '" << command.toStdString() << "' (expected 'export' or 'info').\n";
-        return 2;
-    }
-
-    if (!parser.isSet(out_option)) {
-        std::cerr << "Error: --out <path> is required for 'export'.\n";
-        return 2;
-    }
-
-    const QString raw_output_path = parser.value(out_option);
-    if (raw_output_path.trimmed().isEmpty()) {
-        std::cerr << "Error: --out <path> must not be empty.\n";
-        return 2;
-    }
     const QFileInfo input_file_info(project_path);
     const QFileInfo output_file_info(raw_output_path);
 
@@ -1670,11 +1683,23 @@ int main(int argc, char* argv[])
             return 2;
         }
     }
+    if (parser.isSet(rle_option) && parser.isSet(no_rle_option)) {
+        std::cerr << "Error: --rle and --no-rle cannot be combined.\n";
+        return 2;
+    }
     if (parser.isSet(rle_option)) {
         export_properties.rleCompressMap = true;
+    } else if (parser.isSet(no_rle_option)) {
+        export_properties.rleCompressMap = false;
+    }
+    if (parser.isSet(bundle_option) && parser.isSet(no_bundle_option)) {
+        std::cerr << "Error: --bundle and --no-bundle cannot be combined.\n";
+        return 2;
     }
     if (parser.isSet(bundle_option)) {
         export_properties.bundleSingleFile = true;
+    } else if (parser.isSet(no_bundle_option)) {
+        export_properties.bundleSingleFile = false;
     }
     if (parser.isSet(entity_sort_option)) {
         if (!vchar64::ParseEntitySortOrderName(parser.value(entity_sort_option), &export_properties.entitySortOrder)) {
