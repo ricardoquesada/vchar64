@@ -29,6 +29,7 @@ limitations under the License.
 #include <utility>
 #include <vector>
 
+#include <QByteArray>
 #include <QColor>
 #include <QPoint>
 #include <QSize>
@@ -144,8 +145,9 @@ void RemapFontKerningForBank(
     return key;
 }
 
-// Resolves the character index (`0..255`, or `-1` if out of bounds) at `(sub_x, sub_y)`
-// within `tile_index` on `work`.
+// Resolves the character index (`0..work.char_count - 1`, up to `4,095` in
+// Bitmap modes, or `-1` if out of bounds) at `(sub_x, sub_y)` within
+// `tile_index` on `work`.
 [[nodiscard]] int GetTileCellChar(
     const WorkingState& work,
     int tile_index,
@@ -190,35 +192,37 @@ void RemapFontKerningForBank(
 }
 
 // Marks physical glyph slots (`0..pool_size - 1`) that are either referenced by
-// active tiles (or `_maps` in `1x1` non-ECM Formulaic), hold non-zero bytes, or
-// are slot `0` pinned by `keep_index_zero`.
-void MarkActivePhysicalSlots(
+// active tiles (or placed 1x1 map/animation tiles when `use_one_by_one_map_predicate`
+// is true), hold non-zero bytes, or are slot `0` pinned by `keep_index_zero`.
+void MarkActivePhysicalSlotsWithPredicate(
     const WorkingState& work,
     bool is_ecm,
     bool keep_index_zero,
+    bool use_one_by_one_map_predicate,
     std::vector<bool>& out_active)
 {
     const int pool_size = is_ecm ? State::ECM_CHAR_COUNT : work.char_count;
     out_active.assign(static_cast<size_t>(pool_size), false);
 
-    const bool is_one_by_one_formula = IsOneByOneNonEcmFormulaic(work, is_ecm);
-
-    if (is_one_by_one_formula) {
+    if (use_one_by_one_map_predicate) {
+        const bool is_arbitrary = (work.tile_properties.layoutMode == State::TILE_LAYOUT_ARBITRARY);
+        const auto mark_tile_char = [&](uint16_t tile_index) noexcept {
+            const int char_index = is_arbitrary
+                ? GetTileCellChar(work, static_cast<int>(tile_index), 0, 0)
+                : ((static_cast<int>(tile_index) < pool_size) ? static_cast<int>(tile_index) : -1);
+            if (char_index >= 0 && char_index < pool_size) {
+                out_active[static_cast<size_t>(char_index)] = true;
+            }
+        };
         for (const State::MapBuffer& map_buffer : work.maps) {
             for (const uint16_t cell : map_buffer) {
-                if (static_cast<int>(cell) < pool_size) {
-                    out_active[static_cast<size_t>(cell)] = true;
-                }
+                mark_tile_char(cell);
             }
         }
         for (const vchar64::TileAnimation& animation : work.animation_set.tileAnimations) {
-            if (static_cast<int>(animation.sourceTile) < pool_size) {
-                out_active[static_cast<size_t>(animation.sourceTile)] = true;
-            }
+            mark_tile_char(animation.sourceTile);
             for (const vchar64::TileAnimationFrame& frame : animation.frames) {
-                if (static_cast<int>(frame.tileIndex) < pool_size) {
-                    out_active[static_cast<size_t>(frame.tileIndex)] = true;
-                }
+                mark_tile_char(frame.tileIndex);
             }
         }
     } else {
@@ -260,15 +264,37 @@ void MarkActivePhysicalSlots(
     }
 }
 
-// Returns the number of active physical glyph slots in `0..pool_size - 1`,
-// matching the active-slot definition in `MarkActivePhysicalSlots`.
+// Marks physical glyph slots (`0..pool_size - 1`) using the live layout predicate
+// (`IsOneByOneNonEcmFormulaic(work, is_ecm)`).
+void MarkActivePhysicalSlots(
+    const WorkingState& work,
+    bool is_ecm,
+    bool keep_index_zero,
+    std::vector<bool>& out_active)
+{
+    MarkActivePhysicalSlotsWithPredicate(
+        work,
+        is_ecm,
+        keep_index_zero,
+        IsOneByOneNonEcmFormulaic(work, is_ecm),
+        out_active);
+}
+
+// Returns the number of active physical glyph slots in `0..pool_size - 1`
+// under `use_one_by_one_map_predicate`.
 [[nodiscard]] int CountActivePhysicalSlots(
     const WorkingState& work,
     bool is_ecm,
-    bool keep_index_zero)
+    bool keep_index_zero,
+    bool use_one_by_one_map_predicate)
 {
     std::vector<bool> active;
-    MarkActivePhysicalSlots(work, is_ecm, keep_index_zero, active);
+    MarkActivePhysicalSlotsWithPredicate(
+        work,
+        is_ecm,
+        keep_index_zero,
+        use_one_by_one_map_predicate,
+        active);
     int active_count = 0;
     for (const bool is_slot_active : active) {
         if (is_slot_active) {
@@ -571,7 +597,7 @@ void RemapCharIndexedBuffers(
 
 // Builds a binary canonical key capturing every sub-cell's ECM bank + 8-byte physical
 // glyph + per-char colors/material + char-cycle signature and the tile's gated Color RAM,
-// Screen RAM, tag bytes, and tile-animation source signature.
+// Screen RAM, tag bytes, tile-animation source signature, terrain signature, and tile name.
 // Dormant color entries in `GLOBAL`/`PER_CHAR` modes are masked to `0` so they do
 // not block deduplication, whereas `PER_TILE` and `PER_CHAR_DEF` retain active color planes.
 [[nodiscard]] std::string BuildTileKey(
@@ -661,6 +687,22 @@ void RemapCharIndexedBuffers(
     std::memcpy(key.data() + write_pos, &tile_anim_signature, sizeof(uint32_t));
     write_pos += sizeof(uint32_t);
     std::memcpy(key.data() + write_pos, &tile_terrain_signature, sizeof(uint32_t));
+    if (!work.tile_names.empty()) {
+        const QByteArray name_utf8 = (tile_index >= 0
+                                         && static_cast<size_t>(tile_index) < work.tile_names.size())
+            ? work.tile_names[static_cast<size_t>(tile_index)].toUtf8()
+            : QByteArray { };
+        const uint32_t name_length = static_cast<uint32_t>(name_utf8.size());
+        const size_t suffix_offset = key.size();
+        key.resize(suffix_offset + sizeof(uint32_t) + static_cast<size_t>(name_length));
+        std::memcpy(key.data() + suffix_offset, &name_length, sizeof(uint32_t));
+        if (name_length > 0U) {
+            std::memcpy(
+                key.data() + suffix_offset + sizeof(uint32_t),
+                name_utf8.constData(),
+                static_cast<size_t>(name_length));
+        }
+    }
     return key;
 }
 
@@ -1220,9 +1262,9 @@ void ApplyUnusedCharsStage(
 }
 
 // Returns true when `1x1` non-ECM Formulaic has two active duplicate glyphs
-// with differing per-tile colors (`PER_TILE`), tile tags, TileAnimation
-// sourceTile participation, or TerrainSet masks/emptyTile roles, requiring
-// conversion to Arbitrary layout so each tile keeps its own metadata.
+// with differing per-tile colors (`PER_TILE`), tile tags, tile names,
+// TileAnimation sourceTile participation, or TerrainSet masks/emptyTile roles,
+// requiring conversion to Arbitrary layout so each tile keeps its own metadata.
 [[nodiscard]] bool HasPerTileDuplicateColorConflict(
     const WorkingState& work,
     const std::vector<bool>& active,
@@ -1232,10 +1274,11 @@ void ApplyUnusedCharsStage(
     struct TileMetadataSignature {
         uint64_t core = 0ULL;
         uint32_t terrain = 0U;
+        QString tile_name;
 
-        [[nodiscard]] bool operator!=(const TileMetadataSignature& other) const noexcept
+        [[nodiscard]] bool operator!=(const TileMetadataSignature& other) const
         {
-            return core != other.core || terrain != other.terrain;
+            return core != other.core || terrain != other.terrain || tile_name != other.tile_name;
         }
     };
 
@@ -1273,13 +1316,16 @@ void ApplyUnusedCharsStage(
         if (static_cast<size_t>(char_index) < tile_terrain_signatures.size()) {
             metadata_signature.terrain = tile_terrain_signatures[static_cast<size_t>(char_index)];
         }
+        if (static_cast<size_t>(char_index) < work.tile_names.size()) {
+            metadata_signature.tile_name = work.tile_names[static_cast<size_t>(char_index)];
+        }
         const auto existing = seen_tile_metadata.find(key);
         if (existing != seen_tile_metadata.end()) {
             if (existing->second != metadata_signature) {
                 return true;
             }
         } else {
-            seen_tile_metadata.emplace(key, metadata_signature);
+            seen_tile_metadata.emplace(key, std::move(metadata_signature));
         }
     }
     return false;
@@ -1304,12 +1350,14 @@ void ApplyDuplicateCharsStage(
     std::vector<bool> pre_conflict_active = active;
 
     // In `1x1` non-ECM Formulaic mode, tile `i` is locked to char `i`. If two
-    // duplicate glyphs carry different tile colors, tile tags, TileAnimation
-    // sourceTile participation, or TerrainSet rules, collapsing them onto one
-    // physical char requires `Arbitrary` layout so each tile keeps its own metadata.
+    // duplicate glyphs carry different tile colors, tile tags, tile names,
+    // TileAnimation sourceTile participation, or TerrainSet rules, collapsing
+    // them onto one physical char requires `Arbitrary` layout so each tile keeps
+    // its own metadata.
     if (was_one_by_one_formula
         && (foreground_mode == State::FOREGROUND_COLOR_PER_TILE
             || !work.tile_tags.empty()
+            || !work.tile_names.empty()
             || !work.animation_set.tileAnimations.empty()
             || !work.terrain_sets.empty())) {
         if (HasPerTileDuplicateColorConflict(work, active, foreground_mode, char_cycle_signatures)) {
@@ -1912,7 +1960,17 @@ struct SingleBankPlanResult {
         }
     }
 
-    out.stats.activeCharsBefore = CountActivePhysicalSlots(work, is_ecm, options.keepIndexZero);
+    // Capture the active-slot counting predicate once before stages run so
+    // Formulaic-to-Arbitrary transitions (Stage 2 or Stage 4 on 1x1 Formulaic)
+    // compare before/after counts on a consistent basis and never inflate
+    // `activeCharsAfter` above `activeCharsBefore` with newly materialized
+    // unplaced blank-tile slots.
+    const bool use_one_by_one_map_predicate = IsOneByOneNonEcmFormulaic(work, is_ecm);
+    out.stats.activeCharsBefore = CountActivePhysicalSlots(
+        work,
+        is_ecm,
+        options.keepIndexZero,
+        use_one_by_one_map_predicate);
     out.stats.tilesBefore = tiles_before;
 
     if (any_operation_requested) {
@@ -1964,7 +2022,11 @@ struct SingleBankPlanResult {
         out.stats.convertedToArbitrary = false;
         out.stats.changed = false;
     } else {
-        out.stats.activeCharsAfter = CountActivePhysicalSlots(work, is_ecm, options.keepIndexZero);
+        out.stats.activeCharsAfter = CountActivePhysicalSlots(
+            work,
+            is_ecm,
+            options.keepIndexZero,
+            use_one_by_one_map_predicate);
         out.stats.tilesAfter = work.tile_count;
         out.stats.convertedToArbitrary = work.converted_to_arbitrary;
         out.stats.changed = out.stats.convertedToArbitrary

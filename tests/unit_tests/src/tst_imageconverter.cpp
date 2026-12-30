@@ -157,6 +157,7 @@ private slots:
     void testPonytailAuditAlphaPreScaleNoHaloAndOriginal();
     void testWave3PetsciiPreserveFullCanvasInvertedCropAndSpeed();
     void testWave4IndexedDoubleWideAndPetsciiRejection();
+    void testPetsciiSolidBackgroundCellsKeepBlankSlotAndDefaultFg();
 
 private:
     int _savedPalette = Palette::PEPTO;
@@ -2988,6 +2989,63 @@ void TestImageConverter::testWave4IndexedDoubleWideAndPetsciiRejection()
         const vchar64::Result<vchar64::ImageConversionOutput> result = vchar64::convertIndexedToState(indexed, options);
         QVERIFY(!result.isOk());
         QCOMPARE(result.error().code, vchar64::ErrorCode::UnsupportedFormat);
+    }
+}
+
+void TestImageConverter::testPetsciiSolidBackgroundCellsKeepBlankSlotAndDefaultFg()
+{
+    // 1. Bundled C64 ROM: solid-background cells keep `blank_slot == 0x20` and exact
+    //    `default_blank_fg` (`0` when `bg == 1`, `1` otherwise), even when `bg > 1`
+    //    (where evaluating `fg == 0` would otherwise tie-break and overwrite `best_fg`).
+    for (const uint8_t bg_index : { uint8_t { 0U }, uint8_t { 1U }, uint8_t { 6U }, uint8_t { 14U } }) {
+        QImage image(16, 8, QImage::Format_ARGB32);
+        image.fill(Palette::getColor(static_cast<int>(bg_index)));
+
+        vchar64::ImageConversionOptions options;
+        options.scaleMode = vchar64::ImageScaleMode::kOriginal;
+        options.petsciiMode = true;
+        options.registerMode = vchar64::RegisterSelectionMode::kManual;
+        options.manualBgColors[0] = bg_index;
+
+        const vchar64::Result<vchar64::ImageConversionOutput> result = vchar64::convertImageToState(image, options);
+        QVERIFY2(result.isOk(), qPrintable(result.errorMessage()));
+        const State& state = *result.value().state;
+        const int expected_blank_fg = (bg_index == 1U) ? 0 : 1;
+        QCOMPARE(state.getTileIndexFromMap(QPoint(0, 0)), 0x20);
+        QCOMPARE(state.getColorFromMap(QPoint(0, 0)), expected_blank_fg);
+        QCOMPARE(state.getTileIndexFromMap(QPoint(1, 0)), 0x20);
+        QCOMPARE(state.getColorFromMap(QPoint(1, 0)), expected_blank_fg);
+    }
+
+    // 2. Custom ROM with BOTH glyph 0x00 and glyph 0x20 all-zero: solid-background cell
+    //    must keep preferred `blank_slot = 0x20` and `default_blank_fg = 1` instead of
+    //    overwriting with lower-index blank glyph `0x00` or `fg = 0`, while non-blank cells
+    //    still match exact glyphs.
+    {
+        std::vector<uint8_t> custom_rom(static_cast<size_t>(State::CHAR_BUFFER_SIZE), 0U);
+        for (size_t row = 0U; row < 8U; ++row) {
+            custom_rom[0x05U * 8U + row] = static_cast<uint8_t>(0x80U >> row);
+        }
+        QImage image(16, 8, QImage::Format_ARGB32);
+        image.fill(Palette::getColor(6)); // Blue background
+        for (int row = 0; row < 8; ++row) {
+            image.setPixelColor(8 + row, row, Palette::getColor(7)); // Yellow diagonal in cell (1, 0)
+        }
+
+        vchar64::ImageConversionOptions options;
+        options.scaleMode = vchar64::ImageScaleMode::kOriginal;
+        options.petsciiMode = true;
+        options.customFixedCharset = custom_rom;
+        options.registerMode = vchar64::RegisterSelectionMode::kManual;
+        options.manualBgColors[0] = 6U;
+
+        const vchar64::Result<vchar64::ImageConversionOutput> result = vchar64::convertImageToState(image, options);
+        QVERIFY2(result.isOk(), qPrintable(result.errorMessage()));
+        const State& state = *result.value().state;
+        QCOMPARE(state.getTileIndexFromMap(QPoint(0, 0)), 0x20);
+        QCOMPARE(state.getColorFromMap(QPoint(0, 0)), 1);
+        QCOMPARE(state.getTileIndexFromMap(QPoint(1, 0)), 0x05);
+        QCOMPARE(state.getColorFromMap(QPoint(1, 0)), 7);
     }
 }
 

@@ -74,6 +74,7 @@ private slots:
     void testWave3EntityClampCrtNanVplWhitespaceAndCliOutputGuards();
     void testCliPerBankInfoJsonAndExportAllSections();
     void testCliInfoReportsAllV6Metadata();
+    void testEntityLayerScrollRegionWrapsContainedZones();
 };
 
 void TestEntitiesExportAndCli::testAsmDialectsMapOrderAndRle()
@@ -1778,6 +1779,89 @@ void TestEntitiesExportAndCli::testCliInfoReportsAllV6Metadata()
         QCOMPARE(root.value(QStringLiteral("bankCount")).toInt(), 1);
         QCOMPARE(root.value(QStringLiteral("banks")).toArray().size(), 1);
     }
+}
+
+void TestEntitiesExportAndCli::testEntityLayerScrollRegionWrapsContainedZones()
+{
+    using vchar64::MapEntity;
+    using vchar64::MapEntityLayer;
+    using vchar64::MapTriggerZone;
+
+    // Non-square region (x in 2..8, y in 1..5; width 7, height 5) so width/height swaps fail.
+    const QRect region(2, 1, 7, 5);
+    MapEntityLayer layer;
+    layer.entities.push_back(MapEntity { 8U, 5U, 1U, { 1U, 2U, 0U, 0U } }); // Inside, bottom-right.
+    layer.entities.push_back(MapEntity { 0U, 0U, 2U, { 3U, 4U, 0U, 0U } }); // Outside.
+
+    // Contained non-square zone flush with right and top edges (span_x=5, span_y=4).
+    layer.zones.push_back(MapTriggerZone { 6U, 1U, 3U, 2U, 10U, QStringLiteral("RightEdge") });
+    // Contained 1x1 zone flush with left and bottom edges.
+    layer.zones.push_back(MapTriggerZone { 2U, 5U, 1U, 1U, 11U, QStringLiteral("Tiny") });
+    // Full-span zone matching `region` exactly (span_x=1, span_y=1 -> stays pinned).
+    layer.zones.push_back(MapTriggerZone { 2U, 1U, 7U, 5U, 12U, QStringLiteral("FullSpan") });
+    // Partially overlapping zone (extends past left edge -> untouched).
+    layer.zones.push_back(MapTriggerZone { 1U, 2U, 3U, 2U, 13U, QStringLiteral("Partial") });
+    // Completely external zone (-> untouched).
+    layer.zones.push_back(MapTriggerZone { 10U, 3U, 2U, 2U, 14U, QStringLiteral("External") });
+
+    // Scroll right (+1, 0): flush-right 3x2 zone wraps to flush-left (x=2) as a rigid rectangle.
+    layer.scrollRegion(region, 1, 0);
+    QCOMPARE(layer.entities[0].x, uint16_t { 2U });
+    QCOMPARE(layer.entities[0].y, uint16_t { 5U });
+    QCOMPARE(layer.entities[1].x, uint16_t { 0U });
+    QCOMPARE(layer.entities[1].y, uint16_t { 0U });
+
+    QCOMPARE(layer.zones[0].x, uint16_t { 2U });
+    QCOMPARE(layer.zones[0].y, uint16_t { 1U });
+    QCOMPARE(layer.zones[0].width, uint16_t { 3U });
+    QCOMPARE(layer.zones[0].height, uint16_t { 2U });
+    QCOMPARE(layer.zones[1].x, uint16_t { 3U });
+    QCOMPARE(layer.zones[1].y, uint16_t { 5U });
+    QCOMPARE(layer.zones[2].x, uint16_t { 2U });
+    QCOMPARE(layer.zones[2].y, uint16_t { 1U });
+    QCOMPARE(layer.zones[3].x, uint16_t { 1U });
+    QCOMPARE(layer.zones[3].y, uint16_t { 2U });
+    QCOMPARE(layer.zones[4].x, uint16_t { 10U });
+    QCOMPARE(layer.zones[4].y, uint16_t { 3U });
+
+    // Scroll left (-1, 0): single-step inverse restores original X positions.
+    layer.scrollRegion(region, -1, 0);
+    QCOMPARE(layer.entities[0].x, uint16_t { 8U });
+    QCOMPARE(layer.zones[0].x, uint16_t { 6U });
+    QCOMPARE(layer.zones[0].y, uint16_t { 1U });
+    QCOMPARE(layer.zones[1].x, uint16_t { 2U });
+    QCOMPARE(layer.zones[2].x, uint16_t { 2U });
+
+    // Scroll up (0, -1): flush-top 3x2 zone wraps to flush-bottom (y=4, occupying y=4..5).
+    layer.scrollRegion(region, 0, -1);
+    QCOMPARE(layer.entities[0].x, uint16_t { 8U });
+    QCOMPARE(layer.entities[0].y, uint16_t { 4U });
+    QCOMPARE(layer.zones[0].x, uint16_t { 6U });
+    QCOMPARE(layer.zones[0].y, uint16_t { 4U });
+    QCOMPARE(layer.zones[1].x, uint16_t { 2U });
+    QCOMPARE(layer.zones[1].y, uint16_t { 4U });
+    QCOMPARE(layer.zones[2].y, uint16_t { 1U });
+    QCOMPARE(layer.zones[3].y, uint16_t { 2U });
+    QCOMPARE(layer.zones[4].y, uint16_t { 3U });
+
+    // Scroll down (0, +1): single-step inverse restores original Y positions.
+    layer.scrollRegion(region, 0, 1);
+    QCOMPARE(layer.entities[0].y, uint16_t { 5U });
+    QCOMPARE(layer.zones[0].y, uint16_t { 1U });
+    QCOMPARE(layer.zones[1].y, uint16_t { 5U });
+
+    // End-to-end check through State::mapScroll + undo/redo.
+    State state;
+    state.setMapSize(QSize(12, 8));
+    state.setMapEntityLayer(0, layer);
+    state.mapScroll(region, 1, 0);
+    QCOMPARE(state.entityLayer(0).zones[0].x, uint16_t { 2U });
+    QCOMPARE(state.entityLayer(0).zones[3].x, uint16_t { 1U });
+    QCOMPARE(state.entityLayer(0).zones[4].x, uint16_t { 10U });
+    state.undo();
+    QCOMPARE(state.entityLayer(0).zones[0].x, uint16_t { 6U });
+    state.redo();
+    QCOMPARE(state.entityLayer(0).zones[0].x, uint16_t { 2U });
 }
 
 QTEST_GUILESS_MAIN(TestEntitiesExportAndCli)

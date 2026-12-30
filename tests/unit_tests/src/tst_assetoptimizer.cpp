@@ -157,6 +157,8 @@ private slots:
     void testAuditWave6MultiBankFastPathMixedRoomOverridesAndNonOverrides();
     void testPonytailAuditMultiBankEqualSizePreservesInactiveBankKerning();
     void testPerBankHeterogeneousOptimizeSingleAndAllBanksUndo();
+    void testFormulaicToArbitraryActiveCharAccounting();
+    void testTileNameDistinctnessPreservedInStage2AndStage4();
 
 private:
     int _savedPalette = Palette::PEPTO;
@@ -1694,7 +1696,7 @@ void TestAssetOptimizer::testPerCharDefAndMetadataPreservationAndConflictGuards(
         // Tiles (1x1 Arbitrary):
         // Tile 0: char 0 (blank)
         // Tile 1: char 1 (color 2, mat 3, tag 10, name "Wall")
-        // Tile 2: char 5 (identical to Tile 1, tag 10 -> duplicate tile, merges into Tile 1)
+        // Tile 2: char 5 (identical to Tile 1, tag 10, name "Wall" -> duplicate tile, merges into Tile 1)
         // Tile 3: char 6 (identical glyph/color/mat to Tile 1, tag 20 -> DIFFERENT tileTag, must NOT merge!)
         // Tile 4: char 2 (color 9 -> must NOT merge with Tile 1)
         // Tile 5: char 3 (mat 1)
@@ -1729,6 +1731,7 @@ void TestAssetOptimizer::testPerCharDefAndMetadataPreservationAndConflictGuards(
         state.setTileTagDirect(2, 10U);
         state.setTileTagDirect(3, 20U);
         state.setTileNameDirect(1, QStringLiteral("Wall"));
+        state.setTileNameDirect(2, QStringLiteral("Wall"));
         state.setTileNameDirect(3, QStringLiteral("SecretWall"));
         state.clearUndoStack();
 
@@ -3374,6 +3377,290 @@ void TestAssetOptimizer::testPerBankHeterogeneousOptimizeSingleAndAllBanksUndo()
     QVERIFY(spyHasPen(color_spy, State::PEN_MULTICOLOR1));
     QVERIFY(spyHasPen(color_spy, State::PEN_MULTICOLOR2));
     QVERIFY(spyHasPen(tile_color_spy, -1));
+}
+
+void TestAssetOptimizer::testFormulaicToArbitraryActiveCharAccounting()
+{
+    // 1. Stage 2 converting 1x1 Formulaic to Arbitrary with keepIndexZero = false:
+    //    newly materialized blank Tile 0 in `_tileTable` must not inflate `activeCharsAfter`
+    //    above `activeCharsBefore`.
+    {
+        State state;
+        state.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
+        state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_GLOBAL);
+        State::CharsetBuffer charset = State::makeDefaultCharsetBuffer();
+        const State::CharGlyph shared_glyph = MakeGlyph(0x31U);
+        WriteGlyph(charset, 1, shared_glyph);
+        WriteGlyph(charset, 2, shared_glyph);
+        QVERIFY(state.assignImportedBuffers(
+            charset,
+            State::makeDefaultTileColorsBuffer(),
+            QSize(2, 1),
+            { State::MapBuffer { 1U, 2U } },
+            { },
+            State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 },
+            { }));
+
+        vchar64::AssetOptimizationOptions options;
+        options.removeDuplicateTiles = true;
+        options.keepIndexZero = false;
+        const vchar64::AssetOptimizationStats stats = state.optimizeAssets(options);
+        QVERIFY(stats.changed);
+        QVERIFY(stats.convertedToArbitrary);
+        QCOMPARE(stats.activeCharsBefore, 2);
+        QCOMPARE(stats.activeCharsAfter, 2);
+        QVERIFY(stats.activeCharsAfter <= stats.activeCharsBefore);
+    }
+
+    // 2. Stage 2 converting 1x1 Formulaic to Arbitrary when an unplaced blank tile carries
+    //    distinct metadata (`tile_tags[3] = 5`): surviving blank Tile 3 in `_tileTable`
+    //    must not push `activeCharsAfter > activeCharsBefore`.
+    {
+        State state;
+        state.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
+        state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_GLOBAL);
+        State::CharsetBuffer charset = State::makeDefaultCharsetBuffer();
+        const State::CharGlyph shared_glyph = MakeGlyph(0x47U);
+        WriteGlyph(charset, 1, shared_glyph);
+        WriteGlyph(charset, 2, shared_glyph);
+        QVERIFY(state.assignImportedBuffers(
+            charset,
+            State::makeDefaultTileColorsBuffer(),
+            QSize(2, 1),
+            { State::MapBuffer { 1U, 2U } },
+            { },
+            State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 },
+            { }));
+        state.setTileTagDirect(3, 5U);
+
+        vchar64::AssetOptimizationOptions options;
+        options.removeDuplicateTiles = true;
+        options.keepIndexZero = true;
+        const vchar64::AssetOptimizationStats stats = state.optimizeAssets(options);
+        QVERIFY(stats.changed);
+        QVERIFY(stats.convertedToArbitrary);
+        QCOMPARE(stats.activeCharsBefore, 3);
+        QCOMPARE(stats.activeCharsAfter, 3);
+        QVERIFY(stats.activeCharsAfter <= stats.activeCharsBefore);
+    }
+
+    // 3. Stage 4 converting 1x1 Formulaic to Arbitrary on a PER_TILE color conflict with
+    //    non-blank slot 0 (`@`): the unplaced blank fallback char slot must not mask the
+    //    reclaimed duplicate char or inflate `activeCharsAfter`.
+    {
+        State state;
+        state.setCharacterModeDirect(State::CHARACTER_MODE_MULTICOLOR);
+        state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
+        State::CharsetBuffer charset = State::makeDefaultCharsetBuffer();
+        WriteGlyph(charset, 0, MakeGlyph(99U));
+        const State::CharGlyph shared_glyph = MakeGlyph(42U);
+        WriteGlyph(charset, 1, shared_glyph);
+        WriteGlyph(charset, 2, shared_glyph);
+        State::TileColorsBuffer tile_colors = State::makeDefaultTileColorsBuffer();
+        tile_colors[0] = 0x08U;
+        tile_colors[1] = 0x09U;
+        tile_colors[2] = 0x0BU;
+        QVERIFY(state.assignImportedBuffers(
+            charset,
+            tile_colors,
+            QSize(3, 1),
+            { State::MapBuffer { 0U, 1U, 2U } },
+            { },
+            State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 },
+            { }));
+
+        vchar64::AssetOptimizationOptions options;
+        options.removeDuplicateChars = true;
+        options.keepIndexZero = true;
+        const vchar64::AssetOptimizationStats stats = state.optimizeAssets(options);
+        QVERIFY(stats.changed);
+        QVERIFY(stats.convertedToArbitrary);
+        QCOMPARE(stats.duplicateCharsRemoved, 1);
+        QCOMPARE(stats.activeCharsBefore, 3);
+        QCOMPARE(stats.activeCharsAfter, 2);
+        QCOMPARE(
+            stats.activeCharsBefore - stats.activeCharsAfter,
+            stats.unusedCharsRemoved + stats.duplicateCharsRemoved);
+    }
+
+    // 4. Stage 4 conflict in 1x1 Formulaic with blank slot 0 and keepIndexZero = false.
+    {
+        State state;
+        state.setCharacterModeDirect(State::CHARACTER_MODE_MULTICOLOR);
+        state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
+        State::CharsetBuffer charset = State::makeDefaultCharsetBuffer();
+        const State::CharGlyph shared_glyph = MakeGlyph(63U);
+        WriteGlyph(charset, 1, shared_glyph);
+        WriteGlyph(charset, 2, shared_glyph);
+        State::TileColorsBuffer tile_colors = State::makeDefaultTileColorsBuffer();
+        tile_colors[1] = 0x09U;
+        tile_colors[2] = 0x0CU;
+        QVERIFY(state.assignImportedBuffers(
+            charset,
+            tile_colors,
+            QSize(2, 1),
+            { State::MapBuffer { 1U, 2U } },
+            { },
+            State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 },
+            { }));
+
+        vchar64::AssetOptimizationOptions options;
+        options.removeDuplicateChars = true;
+        options.keepIndexZero = false;
+        const vchar64::AssetOptimizationStats stats = state.optimizeAssets(options);
+        QVERIFY(stats.changed);
+        QVERIFY(stats.convertedToArbitrary);
+        QCOMPARE(stats.duplicateCharsRemoved, 1);
+        QCOMPARE(stats.activeCharsBefore, 2);
+        QCOMPARE(stats.activeCharsAfter, 1);
+        QCOMPARE(
+            stats.activeCharsBefore - stats.activeCharsAfter,
+            stats.unusedCharsRemoved + stats.duplicateCharsRemoved);
+    }
+}
+
+void TestAssetOptimizer::testTileNameDistinctnessPreservedInStage2AndStage4()
+{
+    // 1. Stage 2 (`removeDuplicateTiles`): distinct tile names (`"Wall"` vs `"SecretWall"`
+    //    and `"Wall"` vs `""`) block merging, while identical names (`"Wall"` vs `"Wall"`) merge.
+    {
+        State state;
+        state.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
+        state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_GLOBAL);
+        State::CharsetBuffer charset = State::makeDefaultCharsetBuffer();
+        const State::CharGlyph shared_glyph = MakeGlyph(0x55U);
+        WriteGlyph(charset, 1, shared_glyph);
+        WriteGlyph(charset, 2, shared_glyph);
+        WriteGlyph(charset, 3, shared_glyph);
+        WriteGlyph(charset, 4, shared_glyph);
+
+        const State::TileProperties props { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 5 };
+        QVERIFY(state.assignImportedBuffers(
+            charset,
+            State::makeDefaultTileColorsBuffer(),
+            QSize(5, 1),
+            { State::MapBuffer { 0U, 1U, 2U, 3U, 4U } },
+            { },
+            props,
+            { 0U, 1U, 2U, 3U, 4U }));
+        state.setTileNameDirect(1, QStringLiteral("Wall"));
+        state.setTileNameDirect(2, QStringLiteral("SecretWall"));
+        // Tile 3 stays unnamed (`""`).
+        state.setTileNameDirect(4, QStringLiteral("Wall"));
+        state.clearUndoStack();
+
+        const MapRenderSnapshot before_pixels = SnapshotMaps(state);
+        vchar64::AssetOptimizationOptions options;
+        options.removeDuplicateTiles = true;
+        options.keepIndexZero = true;
+        const vchar64::AssetOptimizationStats stats = state.optimizeAssets(options);
+
+        QVERIFY(stats.changed);
+        QCOMPARE(stats.duplicateTilesRemoved, 1); // Only Tile 4 ("Wall") -> Tile 1 ("Wall")
+        QCOMPARE(state.maxTiles(), 4);
+        const uint16_t wall_tile = state.map()[1];
+        const uint16_t secret_tile = state.map()[2];
+        const uint16_t unnamed_tile = state.map()[3];
+        QCOMPARE(state.map()[4], wall_tile);
+        QVERIFY(wall_tile != secret_tile);
+        QVERIFY(wall_tile != unnamed_tile);
+        QVERIFY(secret_tile != unnamed_tile);
+        QCOMPARE(state.getTileName(wall_tile), QStringLiteral("Wall"));
+        QCOMPARE(state.getTileName(secret_tile), QStringLiteral("SecretWall"));
+        QVERIFY(state.getTileName(unnamed_tile).isEmpty());
+        AssertMapPixelsEqual(state, before_pixels);
+
+        state.undo();
+        QCOMPARE(state.maxTiles(), 5);
+        QCOMPARE(state.getTileName(2), QStringLiteral("SecretWall"));
+        QCOMPARE(state.getTileName(4), QStringLiteral("Wall"));
+    }
+
+    // 2. Stage 4 (`removeDuplicateChars`) in 1x1 non-ECM Formulaic `GLOBAL` color mode
+    //    (no tags/animations/terrains): distinct names (`"Wall"` vs `"SecretWall"` and
+    //    `"Wall"` vs `""`) convert to Arbitrary so both tiles share the physical char
+    //    while keeping distinct tile indices and names.
+    for (const QString& second_name : { QStringLiteral("SecretWall"), QString() }) {
+        State state;
+        state.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
+        state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_GLOBAL);
+        State::CharsetBuffer charset = State::makeDefaultCharsetBuffer();
+        const State::CharGlyph shared_glyph = MakeGlyph(0x6AU);
+        WriteGlyph(charset, 1, shared_glyph);
+        WriteGlyph(charset, 2, shared_glyph);
+
+        QVERIFY(state.assignImportedBuffers(
+            charset,
+            State::makeDefaultTileColorsBuffer(),
+            QSize(3, 1),
+            { State::MapBuffer { 0U, 1U, 2U } },
+            { },
+            State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 },
+            { }));
+        state.setTileNameDirect(1, QStringLiteral("Wall"));
+        if (!second_name.isEmpty()) {
+            state.setTileNameDirect(2, second_name);
+        }
+        state.clearUndoStack();
+
+        const MapRenderSnapshot before_pixels = SnapshotMaps(state);
+        vchar64::AssetOptimizationOptions options;
+        options.removeDuplicateChars = true;
+        options.keepIndexZero = true;
+        const vchar64::AssetOptimizationStats stats = state.optimizeAssets(options);
+
+        QVERIFY(stats.changed);
+        QVERIFY(stats.convertedToArbitrary);
+        QVERIFY(state.isArbitraryTileLayout());
+        QCOMPARE(stats.duplicateCharsRemoved, 1);
+        QCOMPARE(stats.activeCharsBefore - stats.activeCharsAfter, 1);
+        const uint16_t tile_one = state.map()[1];
+        const uint16_t tile_two = state.map()[2];
+        QVERIFY(tile_one != tile_two);
+        QCOMPARE(state.getTileCharIndex(tile_one, 0, 0), state.getTileCharIndex(tile_two, 0, 0));
+        QCOMPARE(state.getTileName(tile_one), QStringLiteral("Wall"));
+        QCOMPARE(state.getTileName(tile_two), second_name);
+        AssertMapPixelsEqual(state, before_pixels);
+
+        state.undo();
+        QVERIFY(!state.isArbitraryTileLayout());
+        QCOMPARE(state.getTileName(1), QStringLiteral("Wall"));
+        QCOMPARE(state.getTileName(2), second_name);
+    }
+
+    // 3. Stage 4 control: identical names (`"Wall"` vs `"Wall"`) in 1x1 Formulaic stay Formulaic.
+    {
+        State state;
+        state.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
+        state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_GLOBAL);
+        State::CharsetBuffer charset = State::makeDefaultCharsetBuffer();
+        const State::CharGlyph shared_glyph = MakeGlyph(0x7CU);
+        WriteGlyph(charset, 1, shared_glyph);
+        WriteGlyph(charset, 2, shared_glyph);
+
+        QVERIFY(state.assignImportedBuffers(
+            charset,
+            State::makeDefaultTileColorsBuffer(),
+            QSize(3, 1),
+            { State::MapBuffer { 0U, 1U, 2U } },
+            { },
+            State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 },
+            { }));
+        state.setTileNameDirect(1, QStringLiteral("Wall"));
+        state.setTileNameDirect(2, QStringLiteral("Wall"));
+
+        vchar64::AssetOptimizationOptions options;
+        options.removeDuplicateChars = true;
+        options.keepIndexZero = true;
+        const vchar64::AssetOptimizationStats stats = state.optimizeAssets(options);
+
+        QVERIFY(stats.changed);
+        QVERIFY(!stats.convertedToArbitrary);
+        QCOMPARE(state.tileProperties().layoutMode, State::TILE_LAYOUT_FORMULA);
+        QCOMPARE(stats.duplicateCharsRemoved, 1);
+        QCOMPARE(state.map()[1], state.map()[2]);
+        QCOMPARE(state.getTileName(state.map()[1]), QStringLiteral("Wall"));
+    }
 }
 
 QTEST_GUILESS_MAIN(TestAssetOptimizer)

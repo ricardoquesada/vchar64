@@ -82,7 +82,7 @@ struct KerningPair {
 // Complete document-level proportional spacing and sparse pairwise kerning
 // table. When `enabled` is false, `glyphs` and `pairs` stay empty and
 // `isEmpty()` returns true. When `enabled` is true, `glyphs.size()` matches
-// `State::maxTiles()`, and `pairs` stores strictly sorted unique
+// `State::maxTilesAcrossBanks()`, and `pairs` stores strictly sorted unique
 // `(leftTile, rightTile)` entries with non-zero `deltaPx`.
 struct FontKerningTable {
     static constexpr int kMaxTrackingPx = 64;
@@ -94,7 +94,7 @@ struct FontKerningTable {
 
     bool enabled = false;
     uint8_t defaultTrackingPx = 1U;
-    // Empty when disabled; matches `State::maxTiles()` when enabled.
+    // Empty when disabled; matches `State::maxTilesAcrossBanks()` when enabled.
     std::vector<GlyphSpacingMetric> glyphs;
     // Strictly sorted unique `(leftTile, rightTile)` entries with non-zero
     // `deltaPx`.
@@ -173,8 +173,8 @@ struct OpticalKerningResult {
 
 // Maps Unicode sample `text` into valid in-bounds tile indices for preview
 // rendering. Matches labeled `table.glyphs[i].codePoint` entries first (exact
-// match, then ASCII case-fold). Falls back to C64 uppercase screen codes
-// (`'A'..'Z' -> 1..26`) and `utilsAsciiToScreenCode()` for unlabeled projects.
+// match, then ASCII case-fold), and falls back to `utilsAsciiToScreenCode()`
+// for unlabeled projects.
 [[nodiscard]] std::vector<uint16_t> mapSampleTextToTiles(
     const State& state,
     const FontKerningTable& table,

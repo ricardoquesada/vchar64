@@ -1263,7 +1263,8 @@ void QuantizeKoalaCell(
 }
 
 // Precomputes per-pixel distances to all 16 C64 palette colors for the active cells
-// of a WxH tile placement (at most 8*8*64 = 4,096 pixels).
+// of a WxH tile placement (at most `State::MAX_TILE_WIDTH * State::MAX_TILE_HEIGHT * 64`
+// = 32*32*64 = 65,536 pixels).
 [[nodiscard]] std::vector<std::array<double, kColorCount>> BuildPlacementPixelDistances(
     const SampleGrid& grid,
     int base_char_x,
@@ -3362,6 +3363,13 @@ Result<ImageConversionOutput> convertImageToState(
                         }
                     }
                     if (min_possible_delta > best_delta + 1e-9) {
+                        continue;
+                    }
+                    // Solid-background cells already achieve exact 0.0 delta with
+                    // `blank_slot` (preferring 0x20 Space) and `default_blank_fg`,
+                    // so skip LUT construction and glyph sweeps when this foreground
+                    // color offers no negative pixel deltas.
+                    if (has_blank_slot && best_delta == 0.0 && min_possible_delta == 0.0) {
                         continue;
                     }
 

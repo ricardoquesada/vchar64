@@ -17,7 +17,7 @@ limitations under the License.
 #include "core/gridselection.h"
 
 #include <algorithm>
-#include <cmath>
+#include <cstdlib>
 
 #include <QPoint>
 #include <QRect>

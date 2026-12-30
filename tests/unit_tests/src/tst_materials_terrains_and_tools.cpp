@@ -136,6 +136,9 @@ private slots:
     void testProjectV6PersistenceMtnmAndTrrn();
     void testCorner4ErasePreservesUntaggedNeighbors();
     void testWave3PaintMapCellsCropAndTransformUndoRedo();
+    void testCorner4MultiTerrainPartialMatchingNeverSubstitutesForeignTerrain();
+    void testCorner4DeserializeStripsBaseTerrainAndCapsCoverage();
+    void testTerrainPaintRespectsDomainIsolation();
 };
 
 void TestMaterialsTerrainsAndTools::testTileStampAndMemory()
@@ -943,6 +946,212 @@ void TestMaterialsTerrainsAndTools::testWave3PaintMapCellsCropAndTransformUndoRe
         QCOMPARE(state.getMapSize(1), QSize(8, 5));
         QCOMPARE(state.getTileIndexFromMap(0, QPoint(0, 0)), 13);
         QCOMPARE(state.getTileIndexFromMap(1, QPoint(7, 4)), 29);
+    }
+}
+
+void TestMaterialsTerrainsAndTools::testCorner4MultiTerrainPartialMatchingNeverSubstitutesForeignTerrain()
+{
+    const QSize map_size(5, 5);
+    vchar64::TerrainSet terrain_set = MakeFullCorner4TerrainSet(16U, 0U);
+    terrain_set.terrains.push_back(vchar64::TerrainEntry {
+        QStringLiteral("Water"),
+        vchar64::TerrainSet::defaultTerrainColor(2) });
+
+    // 1. Untagged Terrain 2 must never substitute any Terrain 1 tile.
+    {
+        const std::vector<uint16_t> empty_map(25U, 0U);
+        const std::vector<vchar64::TerrainCellUpdate> updates = vchar64::ComputeTerrainPaintUpdates(
+            empty_map, map_size, 64, terrain_set, QPoint(2, 2), 2U, false);
+        QVERIFY(updates.empty());
+    }
+
+    // 2. Partial Terrain 2 with lower-ID mixed Terrain 1+2 transition tiles:
+    //    Terrain 2 strokes must prefer pure Terrain 2 tiles over mixed tiles
+    //    carrying foreign Terrain 1 corners, and prefer missing corners over
+    //    extra requested corners.
+    terrain_set.tileMasks[5U] = vchar64::TerrainTileMask { 0U, { 1U, 1U, 2U, 2U } };
+    terrain_set.tileMasks[6U] = vchar64::TerrainTileMask { 0U, { 0U, 0U, 1U, 2U } };
+    terrain_set.tileMasks[40U] = vchar64::TerrainTileMask { 0U, { 2U, 2U, 2U, 2U } };
+    terrain_set.tileMasks[41U] = vchar64::TerrainTileMask { 0U, { 2U, 0U, 0U, 0U } };
+
+    {
+        std::vector<uint16_t> map(25U, 0U);
+        const std::vector<vchar64::TerrainCellUpdate> updates = vchar64::ComputeTerrainPaintUpdates(
+            map, map_size, 64, terrain_set, QPoint(2, 2), 2U, false);
+        QVERIFY(!updates.empty());
+        ApplyTerrainUpdates(map, map_size, updates);
+
+        // Exact matches for center {2,2,2,2} and SE neighbor {2,0,0,0}.
+        QCOMPARE(map[2U * 5U + 2U], uint16_t { 40U });
+        QCOMPARE(map[3U * 5U + 3U], uint16_t { 41U });
+        // N neighbor {0,0,2,2} prefers tile 40 (2 extra Terrain 2 = 8) over lower-ID mixed tile 5 (2 foreign = 32).
+        QCOMPARE(map[1U * 5U + 2U], uint16_t { 40U });
+        // NW neighbor {0,0,0,2} prefers tile 40 (3 extra Terrain 2 = 12) over lower-ID mixed tile 6 (1 foreign = 16).
+        QCOMPARE(map[1U * 5U + 1U], uint16_t { 40U });
+        // S neighbor {2,2,0,0} and E neighbor {2,0,2,0} prefer tile 41 (1 missing = 1) over tile 40 (2 extra = 8).
+        QCOMPARE(map[3U * 5U + 2U], uint16_t { 41U });
+        QCOMPARE(map[2U * 5U + 3U], uint16_t { 41U });
+
+        // Every touched cell in the 3x3 neighborhood uses only Terrain 2 tiles (40 or 41).
+        for (int y = 1; y <= 3; ++y) {
+            for (int x = 1; x <= 3; ++x) {
+                const uint16_t placed = map[static_cast<size_t>(y) * 5U + static_cast<size_t>(x)];
+                QVERIFY2(
+                    placed == 40U || placed == 41U,
+                    qPrintable(QStringLiteral("Unexpected foreign tile %1 at (%2,%3)").arg(placed).arg(x).arg(y)));
+            }
+        }
+    }
+
+    // 3. Single-terrain partial Wang matching still resolves cleanly.
+    {
+        vchar64::TerrainSet partial_single;
+        partial_single.name = QStringLiteral("PartialSingle");
+        partial_single.matchType = vchar64::TerrainMatchType::kCorner4;
+        partial_single.emptyTile = 0U;
+        partial_single.terrains.push_back(vchar64::TerrainEntry {
+            QStringLiteral("Grass"),
+            vchar64::TerrainSet::defaultTerrainColor(1) });
+        partial_single.tileMasks[50U] = vchar64::TerrainTileMask { 0U, { 1U, 1U, 1U, 1U } };
+        partial_single.tileMasks[51U] = vchar64::TerrainTileMask { 0U, { 1U, 1U, 0U, 0U } };
+
+        std::vector<uint16_t> map(25U, 0U);
+        const std::vector<vchar64::TerrainCellUpdate> updates = vchar64::ComputeTerrainPaintUpdates(
+            map, map_size, 64, partial_single, QPoint(2, 2), 1U, false);
+        ApplyTerrainUpdates(map, map_size, updates);
+
+        QCOMPARE(map[2U * 5U + 2U], uint16_t { 50U }); // Center {1,1,1,1}.
+        QCOMPARE(map[3U * 5U + 2U], uint16_t { 51U }); // S {1,1,0,0} exact.
+        QCOMPARE(map[3U * 5U + 1U], uint16_t { 51U }); // SW {0,1,0,0}: 1 extra (4) beats 3 extra (12).
+        QCOMPARE(map[3U * 5U + 3U], uint16_t { 51U }); // SE {1,0,0,0}: 1 extra (4) beats 3 extra (12).
+        QCOMPARE(map[1U * 5U + 2U], uint16_t { 50U }); // N {0,0,1,1}: tile 51 has 0 nonzero matches, picks tile 50.
+    }
+}
+
+void TestMaterialsTerrainsAndTools::testCorner4DeserializeStripsBaseTerrainAndCapsCoverage()
+{
+    vchar64::TerrainSet corner_set = MakeFullCorner4TerrainSet(16U, 3U);
+    // Inject stray in-range baseTerrain (1 <= terrain_count) on an all-zero-corners
+    // entry and on a valid corner entry.
+    corner_set.tileMasks[10U] = vchar64::TerrainTileMask { 1U, { 0U, 0U, 0U, 0U } };
+    corner_set.tileMasks[17U].baseTerrain = 1U;
+
+    // Even before round-trip deserialization, empty corner masks must not inflate coverage past 15.
+    QCOMPARE(corner_set.coveredPatternCount(1U), 15);
+
+    // Erasing in kCorner4 must use emptyTile (3) rather than an in-memory stray-baseTerrain entry (10).
+    {
+        std::vector<uint16_t> map(9U, 3U);
+        map[1U * 3U + 1U] = 31U;
+        const std::vector<vchar64::TerrainCellUpdate> erase_updates = vchar64::ComputeTerrainPaintUpdates(
+            map, QSize(3, 3), 64, corner_set, QPoint(1, 1), 1U, true);
+        ApplyTerrainUpdates(map, QSize(3, 3), erase_updates);
+        QCOMPARE(map[1U * 3U + 1U], uint16_t { 3U });
+    }
+
+    const QByteArray payload = vchar64::SerializeTerrainSetsChunk(
+        std::vector<vchar64::TerrainSet> { corner_set });
+    std::vector<vchar64::TerrainSet> decoded;
+    QVERIFY(vchar64::DeserializeTerrainSetsChunk(payload, 64, &decoded));
+    QCOMPARE(decoded.size(), size_t { 1U });
+
+    // The stray-baseTerrain-only entry must be dropped, and valid entries must have baseTerrain cleared to 0.
+    QVERIFY(decoded[0].tileMasks.find(10U) == decoded[0].tileMasks.end());
+    QVERIFY(decoded[0].tileMasks.find(17U) != decoded[0].tileMasks.end());
+    QCOMPARE(decoded[0].tileMasks.at(17U).baseTerrain, uint8_t { 0U });
+    QCOMPARE(decoded[0].tileMasks.at(17U).sides, (std::array<uint8_t, 4> { 1U, 0U, 0U, 0U }));
+    QCOMPARE(decoded[0].coveredPatternCount(1U), 15);
+}
+
+void TestMaterialsTerrainsAndTools::testTerrainPaintRespectsDomainIsolation()
+{
+    const QSize map_size(6, 4);
+    bool saw_out_of_bounds = false;
+    const auto is_left_room = [&](QPoint coord) -> bool {
+        if (coord.x() < 0 || coord.y() < 0 || coord.x() >= map_size.width() || coord.y() >= map_size.height()) {
+            saw_out_of_bounds = true;
+            return false;
+        }
+        return coord.x() < 3;
+    };
+
+    // 1. kEdge4 domain isolation across x=2 | x=3 seam.
+    {
+        const vchar64::TerrainSet edge_set = MakeFullEdge4TerrainSet(16U, 0U);
+        std::vector<uint16_t> map(24U, 0U);
+        map[1U * 6U + 1U] = 16U; // In-domain neighbor (1, 1).
+        map[1U * 6U + 3U] = 16U; // Out-of-domain neighbor (3, 1) across seam.
+
+        const std::vector<vchar64::TerrainCellUpdate> updates = vchar64::ComputeTerrainPaintUpdates(
+            map, map_size, 64, edge_set, QPoint(2, 1), 1U, false, is_left_room);
+        QVERIFY(!saw_out_of_bounds);
+        for (const vchar64::TerrainCellUpdate& update : updates) {
+            QVERIFY(update.coord.x() < 3);
+        }
+        ApplyTerrainUpdates(map, map_size, updates);
+
+        // (2, 1) connects West to (1, 1) only; (3, 1) is ignored and unmodified.
+        QCOMPARE(map[1U * 6U + 1U], uint16_t { 16U + 2U });
+        QCOMPARE(map[1U * 6U + 2U], uint16_t { 16U + 8U });
+        QCOMPARE(map[1U * 6U + 3U], uint16_t { 16U });
+
+        // Painting an out-of-domain center produces no updates.
+        const std::vector<vchar64::TerrainCellUpdate> blocked = vchar64::ComputeTerrainPaintUpdates(
+            map, map_size, 64, edge_set, QPoint(3, 1), 1U, false, is_left_room);
+        QVERIFY(blocked.empty());
+
+        // Painting on the map border (0, 0) must not pass out-of-bounds neighbors to the predicate.
+        QVERIFY(!vchar64::ComputeTerrainPaintUpdates(
+            map, map_size, 64, edge_set, QPoint(0, 0), 1U, false, is_left_room)
+                .empty());
+        QVERIFY(!saw_out_of_bounds);
+    }
+
+    // 2. kCorner4 domain isolation across x=2 | x=3 seam (both paint and erase).
+    {
+        const vchar64::TerrainSet corner_set = MakeFullCorner4TerrainSet(16U, 0U);
+        std::vector<uint16_t> map(24U, 0U);
+        map[1U * 6U + 3U] = 31U; // Out-of-domain tagged Wang tile (3, 1).
+        map[0U * 6U + 3U] = 28U; // Out-of-domain tagged Wang tile (3, 0).
+
+        const std::vector<vchar64::TerrainCellUpdate> paint_updates = vchar64::ComputeTerrainPaintUpdates(
+            map, map_size, 64, corner_set, QPoint(2, 1), 1U, false, is_left_room);
+        QVERIFY(!saw_out_of_bounds);
+        QVERIFY(!paint_updates.empty());
+        for (const vchar64::TerrainCellUpdate& update : paint_updates) {
+            QVERIFY(update.coord.x() < 3);
+        }
+        ApplyTerrainUpdates(map, map_size, paint_updates);
+
+        QCOMPARE(map[1U * 6U + 2U], uint16_t { 31U }); // Center (2, 1).
+        QCOMPARE(map[1U * 6U + 1U], uint16_t { 16U + 10U }); // W neighbor NE|SE.
+        QCOMPARE(map[0U * 6U + 2U], uint16_t { 16U + 12U }); // N neighbor SW|SE.
+        QCOMPARE(map[1U * 6U + 3U], uint16_t { 31U }); // Out-of-domain untouched.
+        QCOMPARE(map[0U * 6U + 3U], uint16_t { 28U }); // Out-of-domain untouched.
+        QCOMPARE(map[2U * 6U + 3U], uint16_t { 0U }); // Out-of-domain untouched.
+
+        const std::vector<vchar64::TerrainCellUpdate> erase_updates = vchar64::ComputeTerrainPaintUpdates(
+            map, map_size, 64, corner_set, QPoint(2, 1), 1U, true, is_left_room);
+        for (const vchar64::TerrainCellUpdate& update : erase_updates) {
+            QVERIFY(update.coord.x() < 3);
+        }
+        ApplyTerrainUpdates(map, map_size, erase_updates);
+
+        QCOMPARE(map[1U * 6U + 2U], uint16_t { 0U });
+        QCOMPARE(map[1U * 6U + 1U], uint16_t { 0U });
+        QCOMPARE(map[0U * 6U + 2U], uint16_t { 0U });
+        QCOMPARE(map[1U * 6U + 3U], uint16_t { 31U });
+        QCOMPARE(map[0U * 6U + 3U], uint16_t { 28U });
+
+        const std::vector<vchar64::TerrainCellUpdate> blocked = vchar64::ComputeTerrainPaintUpdates(
+            map, map_size, 64, corner_set, QPoint(3, 1), 1U, false, is_left_room);
+        QVERIFY(blocked.empty());
+
+        // Painting on the map border (0, 0) must not pass out-of-bounds neighbors to the predicate.
+        QVERIFY(!vchar64::ComputeTerrainPaintUpdates(
+            map, map_size, 64, corner_set, QPoint(0, 0), 1U, false, is_left_room)
+                .empty());
+        QVERIFY(!saw_out_of_bounds);
     }
 }
 

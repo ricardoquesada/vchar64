@@ -39,6 +39,7 @@ limitations under the License.
 #include <QRgb>
 #include <QSize>
 #include <QString>
+#include <Qt>
 #include <QtGlobal>
 
 #include "core/budgetmerger.h"
@@ -956,22 +957,57 @@ Result<FontImportOutput> convertRasterizedFontToState(
                     kerning_table.glyphs[index].leftMargin = 0;
                 } else {
                     const int optical_ink_min_x = static_cast<int>(kerning_table.glyphs[index].leftMargin);
-                    const int native_left_bearing = has_left_bearings ? rasterized.nativeLeftBearingsPx[index] : 0;
-                    const int clamped_left_margin = std::clamp(
+                    int native_left_bearing = has_left_bearings ? rasterized.nativeLeftBearingsPx[index] : 0;
+                    native_left_bearing = std::clamp(
+                        native_left_bearing,
+                        -FontKerningTable::kMaxAdvancePx,
+                        FontKerningTable::kMaxAdvancePx);
+                    if (is_multicolor && ((native_left_bearing % 2) != 0)) {
+                        // Snap odd bearings consistently toward +infinity so flooring
+                        // `leftMargin = optical_ink_min_x - native_left_bearing` shifts
+                        // both positive and negative odd bearings in the same direction
+                        // and preserves inter-glyph spacing on the 2px Multicolor grid.
+                        ++native_left_bearing;
+                    }
+                    int clamped_left_margin = std::clamp(
                         optical_ink_min_x - native_left_bearing,
                         -tile_pixel_width,
                         tile_pixel_width);
+                    if (is_multicolor && ((clamped_left_margin % 2) != 0)) {
+                        --clamped_left_margin;
+                    }
                     kerning_table.glyphs[index].leftMargin = static_cast<int16_t>(clamped_left_margin);
                 }
 
-                const int clamped_advance = std::clamp(
+                int clamped_advance = std::clamp(
                     rasterized.nativeAdvancesPx[index],
-                    1,
+                    is_multicolor ? 2 : 1,
                     FontKerningTable::kMaxAdvancePx);
+                if (is_multicolor && ((clamped_advance % 2) != 0)) {
+                    clamped_advance = std::min(FontKerningTable::kMaxAdvancePx, clamped_advance + 1);
+                }
                 kerning_table.glyphs[index].advanceWidth = static_cast<uint16_t>(clamped_advance);
             }
 
-            kerning_table.pairs = rasterized.nativeKerningPairs;
+            if (!is_multicolor) {
+                kerning_table.pairs = rasterized.nativeKerningPairs;
+            } else {
+                std::vector<KerningPair> snapped_pairs;
+                snapped_pairs.reserve(rasterized.nativeKerningPairs.size());
+                for (const KerningPair& pair : rasterized.nativeKerningPairs) {
+                    // Truncate pair deltas toward zero by 2px so Multicolor kerning
+                    // stays aligned on 2px boundaries without over-tucking.
+                    const int snapped_delta = (static_cast<int>(pair.deltaPx) / 2) * 2;
+                    if (snapped_delta == 0) {
+                        continue;
+                    }
+                    snapped_pairs.push_back(KerningPair {
+                        pair.leftTile,
+                        pair.rightTile,
+                        static_cast<int16_t>(snapped_delta) });
+                }
+                kerning_table.pairs = std::move(snapped_pairs);
+            }
         } else {
             // Preserve the optical 8px-aligned table as the collision-safe floor so
             // every metric stays an exact multiple of 8px and never violates the

@@ -913,6 +913,43 @@ QRgb DocumentImageRenderer::sampleTileCenterPixel(
     return SampleCharCenterPixelWithColors(state, char_index, colors, resolved_bg_rgb, bank_index);
 }
 
+QRgb DocumentImageRenderer::sampleTileCenterPixelForBank(
+    const State& state,
+    int bank_index,
+    int tile_index,
+    int room_index)
+{
+    const int resolved_bank = (bank_index >= 0) ? bank_index : state.activeBankIndex();
+    const QRgb resolved_bg_rgb = ResolveBackgroundRgb(
+        state,
+        /*transparent_background=*/false,
+        /*map_index=*/-1,
+        room_index);
+    const QSize tile_size = state.tilePropertiesForBank(resolved_bank).size;
+    const int tile_width = std::max(1, tile_size.width());
+    const int tile_height = std::max(1, tile_size.height());
+    const int char_index = state.getTileCharIndexForBank(
+        resolved_bank,
+        tile_index,
+        tile_width / 2,
+        tile_height / 2);
+    if (char_index < 0 || char_index >= state.activeCharCountForBank(resolved_bank)) {
+        return resolved_bg_rgb;
+    }
+
+    const ResolvedCharColors colors = ResolveCharColors(
+        state,
+        char_index,
+        tile_index,
+        /*transparent_background=*/false,
+        /*forced_foreground_color=*/-1,
+        /*forced_screen_color=*/-1,
+        /*map_index=*/-1,
+        room_index,
+        resolved_bank);
+    return SampleCharCenterPixelWithColors(state, char_index, colors, resolved_bg_rgb, resolved_bank);
+}
+
 void DocumentImageRenderer::rasterizeTileMicroThumbnail(
     const State& state,
     QImage& micro_buffer,

@@ -67,9 +67,9 @@ namespace {
 
 MaterialPalette::MaterialPalette()
 {
-    for (int i = 0; i < kMaterialCount; ++i) {
-        const DefaultMaterialSpec& spec = kDefaultMaterials[static_cast<size_t>(i)];
-        entries[static_cast<size_t>(i)] = MaterialDefinition {
+    for (size_t material_index = 0U; material_index < static_cast<size_t>(kMaterialCount); ++material_index) {
+        const DefaultMaterialSpec& spec = kDefaultMaterials[material_index];
+        entries[material_index] = MaterialDefinition {
             QString::fromLatin1(spec.name.data(), static_cast<qsizetype>(spec.name.size())),
             QColor(spec.red, spec.green, spec.blue, spec.alpha),
         };
@@ -109,9 +109,9 @@ QString MaterialPalette::nameForId(int id) const
 
 bool MaterialPalette::isDefault() const noexcept
 {
-    for (size_t i = 0U; i < static_cast<size_t>(kMaterialCount); ++i) {
-        const DefaultMaterialSpec& spec = kDefaultMaterials[i];
-        const MaterialDefinition& entry = entries[i];
+    for (size_t material_index = 0U; material_index < static_cast<size_t>(kMaterialCount); ++material_index) {
+        const DefaultMaterialSpec& spec = kDefaultMaterials[material_index];
+        const MaterialDefinition& entry = entries[material_index];
         if (entry.name != spec.name
             || entry.color != QColor(spec.red, spec.green, spec.blue, spec.alpha)) {
             return false;
@@ -175,7 +175,7 @@ bool MaterialPalette::deserializeChunk(const QByteArray& payload, MaterialPalett
 
     MaterialPalette parsed = makeDefault();
     const size_t payload_size = static_cast<size_t>(payload.size());
-    for (int i = 0; i < static_cast<int>(material_count); ++i) {
+    for (size_t material_index = 0U; material_index < static_cast<size_t>(material_count); ++material_index) {
         uint8_t red = 0U;
         uint8_t green = 0U;
         uint8_t blue = 0U;
@@ -197,7 +197,7 @@ bool MaterialPalette::deserializeChunk(const QByteArray& payload, MaterialPalett
                 static_cast<qsizetype>(name_length)));
             offset += static_cast<size_t>(name_length);
         }
-        parsed.entries[static_cast<size_t>(i)] = MaterialDefinition {
+        parsed.entries[material_index] = MaterialDefinition {
             name,
             QColor(red, green, blue, alpha),
         };

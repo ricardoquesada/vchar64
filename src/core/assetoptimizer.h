@@ -65,8 +65,12 @@ struct AssetOptimizationOptions {
 
 // Before/after asset metrics and conversion flags reported by
 // `planAssetOptimization()`. Active physical char slots count slots
-// `0..poolSize - 1` that are either referenced by active tiles (`_tileTable` or
-// 1x1 maps) or contain at least one non-zero byte, guaranteeing
+// `0..poolSize - 1` using a consistent predicate across Formulaic-to-Arbitrary
+// transitions (placed 1x1 map/animation references for banks starting in 1x1
+// non-ECM Formulaic, or active tile references otherwise, plus char-cycle
+// animations, non-zero glyph bytes, and slot 0 when `keepIndexZero` is true),
+// ensuring `activeCharsAfter <= activeCharsBefore`. When tile stages do not
+// release unreferenced blank glyph references,
 // `activeCharsBefore - activeCharsAfter == unusedCharsRemoved + duplicateCharsRemoved`.
 struct AssetOptimizationStats {
     // Active physical glyph slots before optimization.
@@ -115,10 +119,15 @@ struct AssetOptimizationPlan {
 // Unused Chars -> Duplicate Chars -> Sort Tiles), automatically converting
 // `TILE_LAYOUT_FORMULA` to `TILE_LAYOUT_ARBITRARY` whenever ECM banks,
 // overlapping or overflowing interleaved strides, multi-char compaction, or
-// 1x1 `PER_TILE` duplicate color conflicts require per-cell indirection. Stage
-// 4 keys character deduplication on glyph bytes, per-character colors
+// 1x1 per-tile metadata conflicts (colors in `PER_TILE`, tile tags, tile names,
+// animations, or terrains) require per-cell indirection. Stage 2 preserves
+// tiles with distinct tile names (including named vs unnamed), and Stage 4
+// keys character deduplication on glyph bytes, per-character colors
 // (`FOREGROUND_COLOR_PER_CHAR_DEF`), and 4-bit character materials, while tile
-// stages remap tile tags and tile names alongside surviving tiles. Returns an
+// stages remap tile tags and tile names alongside surviving tiles. Duplicate
+// tile and character deduplication intentionally merges visually identical
+// glyphs even when `FontKerningTable` metrics or kerning pairs differ,
+// preserving the lower-index survivor's kerning metrics and pairs. Returns an
 // `AssetOptimizationPlan` whose `afterSnapshot` matches `state` verbatim when
 // `stats.changed` is false.
 [[nodiscard]] AssetOptimizationPlan planAssetOptimization(

@@ -91,7 +91,8 @@ void TileAtlasCache::markTilesDirtyForChars(int first_char, int char_count, cons
     const State::TileProperties tile_properties = state.tilePropertiesForBank(cached_bank);
     const int active_tile_count = std::clamp(state.maxTilesForBank(cached_bank), 1, kMaxTiles);
     const int active_char_count = std::clamp(state.activeCharCountForBank(cached_bank), 1, State::kMaxBitmapChars);
-    if (_cachedTileTableRevision != state.tileTableRevision()
+    const bool tile_table_changed = (_cachedTileTableRevision != state.tileTableRevision());
+    if (tile_table_changed
         || _cachedContext.characterMode != state.characterModeForBank(cached_bank)
         || _cachedContext.layoutMode != tile_properties.layoutMode
         || _cachedContext.tileCount != active_tile_count
@@ -99,7 +100,15 @@ void TileAtlasCache::markTilesDirtyForChars(int first_char, int char_count, cons
         || _cachedContext.tileSize != tile_properties.size
         || _cachedContext.interleaved != std::clamp(tile_properties.interleaved, 1, State::kMaxBitmapChars)
         || _charToTiles.empty()) {
-        rebuildReverseIndex(state, cached_bank);
+        // Pending per-tile expansion (`_tilesToExpandChars`) resolves sibling tiles
+        // against the current tile table in `sync()`, so a topology change would lose
+        // any old char referenced by a marked tile; fall back to full invalidation.
+        const bool had_pending_tile_expansion = _tilesToExpandChars.any();
+        const bool diffed_signatures = rebuildReverseIndex(state, cached_bank);
+        if (!diffed_signatures || (tile_table_changed && had_pending_tile_expansion)) {
+            markAllDirty();
+            return;
+        }
     }
 
     std::bitset<State::kMaxBitmapChars> visited_chars { };
@@ -232,8 +241,8 @@ void TileAtlasCache::sync(const State& state, int room_index, int bank_index)
     if (context_or_state_changed
         || tile_table_changed
         || _charToTiles.empty()) {
-        rebuildReverseIndex(state, resolved_bank);
-        if (tile_table_changed) {
+        const bool diffed_signatures = rebuildReverseIndex(state, resolved_bank);
+        if (tile_table_changed && (!diffed_signatures || _tilesToExpandChars.any())) {
             _allDirty = true;
         }
     }
@@ -512,7 +521,7 @@ bool TileAtlasCache::hasContextChanged(const State& state, int room_index, int b
         || hasGlobalForegroundChanged(_cachedContext, current);
 }
 
-void TileAtlasCache::rebuildReverseIndex(const State& state, int bank_index)
+bool TileAtlasCache::rebuildReverseIndex(const State& state, int bank_index)
 {
     const int resolved_bank = (bank_index >= 0) ? bank_index : state.activeBankIndex();
     const int active_chars = std::clamp(state.activeCharCountForBank(resolved_bank), 1, State::kMaxBitmapChars);
@@ -561,6 +570,7 @@ void TileAtlasCache::rebuildReverseIndex(const State& state, int bank_index)
 
     _hasTileSignatures = true;
     _cachedTileTableRevision = state.tileTableRevision();
+    return diff_existing_signatures;
 }
 
 void TileAtlasCache::rasterizeTile(

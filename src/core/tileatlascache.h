@@ -179,7 +179,10 @@ private:
         const AtlasContext& current) noexcept;
 
     [[nodiscard]] bool hasContextChanged(const State& state, int roomIndex = -1, int bankIndex = -1) const noexcept;
-    void rebuildReverseIndex(const State& state, int bankIndex = -1);
+    // Rebuilds `_charToTiles` and per-tile FNV-1a signatures for `bankIndex`.
+    // Returns true when prior signatures for the same state, bank, and tile
+    // geometry were diffed and modified tiles were marked in `_dirtyTiles`.
+    [[nodiscard]] bool rebuildReverseIndex(const State& state, int bankIndex = -1);
     void rasterizeTile(
         const State& state,
         QImage& targetAtlas,

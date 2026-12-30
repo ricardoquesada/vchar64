@@ -16,11 +16,20 @@ limitations under the License.
 
 #include "ui/activedocumentrelay.h"
 
+#include <cstddef>
+
 #include <QMetaObject>
 #include <QObject>
 #include <QUndoStack>
 
 #include "state.h"
+
+namespace {
+
+// 35 State signals + 6 QUndoStack signals + 1 QObject::destroyed forwarder.
+constexpr size_t kExpectedConnectionCount = 42U;
+
+} // namespace
 
 ActiveDocumentRelay::ActiveDocumentRelay(QObject* parent)
     : QObject(parent)
@@ -47,7 +56,7 @@ void ActiveDocumentRelay::setActiveState(State* next_state)
         return;
     }
 
-    _activeConnections.reserve(35);
+    _activeConnections.reserve(kExpectedConnectionCount);
 
     _activeConnections.push_back(
         connect(next_state, &State::tilePropertiesUpdated, this, &ActiveDocumentRelay::tilePropertiesUpdated));

@@ -29,6 +29,8 @@ limitations under the License.
 #include <QList>
 #include <QString>
 #include <QStringList>
+#include <Qt>
+#include <QtGlobal>
 
 #include "state.h"
 

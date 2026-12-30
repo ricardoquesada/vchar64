@@ -256,6 +256,21 @@ void MapEntityLayer::scrollRegion(const QRect& region, int dx, int dy)
         entity.x = static_cast<uint16_t>(region.left() + local_x);
         entity.y = static_cast<uint16_t>(region.top() + local_y);
     }
+    for (MapTriggerZone& zone : zones) {
+        const int zone_width = static_cast<int>(zone.width);
+        const int zone_height = static_cast<int>(zone.height);
+        if (zone_width <= 0 || zone_height <= 0 || !region.contains(zone.rect())) {
+            continue;
+        }
+        const int zone_x = static_cast<int>(zone.x);
+        const int zone_y = static_cast<int>(zone.y);
+        const int span_x = region_width - zone_width + 1;
+        const int span_y = region_height - zone_height + 1;
+        const int rel_x = ((zone_x - region.left() + dx) % span_x + span_x) % span_x;
+        const int rel_y = ((zone_y - region.top() + dy) % span_y + span_y) % span_y;
+        zone.x = static_cast<uint16_t>(std::max(0, region.left() + rel_x));
+        zone.y = static_cast<uint16_t>(std::max(0, region.top() + rel_y));
+    }
 }
 
 std::vector<MapEntity> SortEntitiesForExport(
@@ -391,8 +406,8 @@ QByteArray SerializeEntityLayerChunk(
         std::min<size_t>(types.size(), static_cast<size_t>(EntityType::kMaxTypes)));
     AppendUint16Le(payload, type_count);
 
-    for (size_t i = 0U; i < static_cast<size_t>(type_count); ++i) {
-        const EntityType& type = types[i];
+    for (size_t type_index = 0U; type_index < static_cast<size_t>(type_count); ++type_index) {
+        const EntityType& type = types[type_index];
         payload.append(static_cast<char>(type.typeId));
         const QColor badge_color = type.color.isValid() ? type.color : EntityType::defaultColor(type.typeId);
         payload.append(static_cast<char>(static_cast<uint8_t>(std::clamp(badge_color.red(), 0, 255))));
@@ -466,7 +481,7 @@ bool DeserializeEntityLayerChunk(
 
     std::vector<EntityType> parsed_types;
     parsed_types.reserve(type_count);
-    for (uint16_t i = 0U; i < type_count; ++i) {
+    for (uint16_t type_index = 0U; type_index < type_count; ++type_index) {
         EntityType type;
         uint8_t red = 0U;
         uint8_t green = 0U;

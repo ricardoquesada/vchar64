@@ -26,6 +26,7 @@ limitations under the License.
 #include <QPoint>
 #include <QPointF>
 #include <Qt>
+#include <QtGlobal>
 
 namespace vchar64::nav {
 

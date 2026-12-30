@@ -168,7 +168,9 @@ struct MapEntityLayer {
     // Mirrors entities and zones vertically inside `region`.
     void flipVertically(const QRect& region);
 
-    // Wraps entities inside `region` by `(dx, dy)` cells.
+    // Wraps entities inside `region` by `(dx, dy)` cells; a zone fully
+    // contained in `region` moves with the scroll and wraps as a rigid
+    // rectangle when it would cross the region edge.
     void scrollRegion(const QRect& region, int dx, int dy);
 
     [[nodiscard]] bool operator==(const MapEntityLayer& other) const noexcept

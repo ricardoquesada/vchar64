@@ -26,6 +26,7 @@ limitations under the License.
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <vector>
 
@@ -127,8 +128,9 @@ struct TerrainSet {
     // Returns the default vibrant color for 1-based `terrainId` (1..15).
     [[nodiscard]] static QColor defaultTerrainColor(int terrainId) noexcept;
 
-    // Counts how many of the 16 distinct 4-bit patterns are tagged for 1-based
-    // `terrainId`.
+    // Counts how many distinct 4-bit patterns are tagged for 1-based
+    // `terrainId` (up to 16 for `kEdge4`, or up to 15 non-empty patterns for
+    // `kCorner4`).
     [[nodiscard]] int coveredPatternCount(uint8_t terrainId) const noexcept;
 
     // Remaps tile indices in `tileMasks` and `emptyTile` using `oldToNew`.
@@ -183,6 +185,11 @@ struct TerrainCellUpdate {
 // - For `kCorner4`: sets all 4 corners of `center` to `terrainId` (or 0 when
 //   erasing) and reconciles touching corners on the 8 surrounding neighbors.
 //
+// - When `isCellInDomain` is non-empty, it is only queried for in-map
+//   coordinates; cells where `!isCellInDomain(coord)` behave like cells
+//   outside the map (treated as untagged `0` when inspecting neighbors and
+//   never emitted in the returned updates).
+//
 // Returns the list of `(coord, newTileIndex)` edits that actually change `map`.
 [[nodiscard]] std::vector<TerrainCellUpdate> ComputeTerrainPaintUpdates(
     const std::vector<uint16_t>& map,
@@ -191,7 +198,8 @@ struct TerrainCellUpdate {
     const TerrainSet& set,
     const QPoint& center,
     uint8_t terrainId,
-    bool erase = false);
+    bool erase = false,
+    const std::function<bool(QPoint)>& isCellInDomain = { });
 
 // Serializes a project's `TerrainSet` list into a v6 "TRRN" metadata chunk
 // payload.

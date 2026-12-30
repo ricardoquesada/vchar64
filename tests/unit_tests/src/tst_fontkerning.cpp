@@ -2935,10 +2935,17 @@ void TestFontKerning::testMapSampleTextRespectsCustomKeyMaps()
     unlabeled_table.enabled = true;
     unlabeled_table.glyphs.assign(256U, vchar64::GlyphSpacingMetric { 0, 8U, 0U });
 
-    // 1. Default C64 Upper/Graphics mapping keeps 'A'..'Z' -> 1..26.
+    // 1. Default C64 Upper/Graphics mapping keeps 'A'..'Z' -> 1..26 via utilsAsciiToScreenCode().
+    QString alphabet;
+    std::vector<uint16_t> expected_alphabet;
+    expected_alphabet.reserve(26U);
+    for (int offset = 0; offset < 26; ++offset) {
+        alphabet.append(QChar(static_cast<char16_t>(u'A' + offset)));
+        expected_alphabet.push_back(static_cast<uint16_t>(1 + offset));
+    }
     QCOMPARE(
-        vchar64::mapSampleTextToTiles(state, unlabeled_table, QStringLiteral("AZ")),
-        (std::vector<uint16_t> { 1U, 26U }));
+        vchar64::mapSampleTextToTiles(state, unlabeled_table, alphabet),
+        expected_alphabet);
 
     // 2. C64 Lower/Upper keymap maps 'A' -> 65 and 'a' -> 1 (must NOT bypass to 1..26).
     vchar64::KeyMapConfig lower_cfg;

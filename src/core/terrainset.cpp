@@ -20,6 +20,7 @@ limitations under the License.
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <map>
 #include <optional>
@@ -43,6 +44,12 @@ namespace {
     constexpr uint8_t kTerrainChunkVersionV1 = 1U;
     constexpr uint8_t kTerrainChunkVersionV2 = 2U;
     constexpr size_t kMaxSerializedTileMasks = 4096U;
+    // Dominant three-tier mismatch penalties for partial `kCorner4` matching:
+    // at most 3 mismatches can occur once at least 1 requested corner matches,
+    // so 3 * 1 < 4 and 3 * 4 < 16 guarantee strict tier dominance.
+    constexpr int kMissingCornerPenalty = 1;
+    constexpr int kExtraRequestedCornerPenalty = 4;
+    constexpr int kForeignCornerPenalty = 16;
 
     struct DefaultColorRgb {
         uint8_t red;
@@ -75,6 +82,29 @@ namespace {
             && coord.y() >= 0
             && coord.x() < map_size.width()
             && coord.y() < map_size.height();
+    }
+
+    // Returns true when `coord` is inside `map_size` and satisfies
+    // `is_cell_in_domain` (when provided). Always checks bounds before invoking
+    // the predicate so callers only receive valid map coordinates.
+    [[nodiscard]] bool IsCellAllowed(
+        const QPoint& coord,
+        const QSize& map_size,
+        const std::function<bool(QPoint)>& is_cell_in_domain)
+    {
+        return IsInsideMap(coord, map_size)
+            && (!is_cell_in_domain || is_cell_in_domain(coord));
+    }
+
+    // Returns true when `terrain_id` appears in at least one corner of `corners`.
+    [[nodiscard]] bool ContainsCornerTerrain(
+        const std::array<uint8_t, 4>& corners,
+        uint8_t terrain_id) noexcept
+    {
+        return std::any_of(
+            corners.begin(),
+            corners.end(),
+            [terrain_id](uint8_t corner_terrain) { return corner_terrain == terrain_id; });
     }
 
     // Returns the row-major linear cell index for `coord` inside a map of size `map_size`.
@@ -125,39 +155,63 @@ namespace {
     }
 
     // Finds the best tile in `set` matching 4 corner terrains `[NW, NE, SW, SE]`.
-    // Prefers exact matches; falls back to minimal mismatched-corner count.
+    // When all 4 corners are empty (`0`), returns the clamped `set.emptyTile`.
+    // Otherwise requires candidates to match at least one requested non-zero
+    // corner and weights mismatches in three dominant tiers: missing terrain
+    // (`0` where non-zero requested) < extra requested terrain on an empty
+    // corner < wrong or foreign non-zero terrain.
     [[nodiscard]] std::optional<uint16_t> ResolveBestCornerTile(
         const TerrainSet& set,
         int max_tiles,
         const std::array<uint8_t, 4>& desired_corners)
     {
-        // If all 4 corners are 0 (empty), prefer an explicitly tagged all-zero tile if present,
-        // otherwise fall back to `set.emptyTile`.
+        const bool has_requested_terrain = std::any_of(
+            desired_corners.begin(),
+            desired_corners.end(),
+            [](uint8_t corner_terrain) { return corner_terrain != 0U; });
+        if (!has_requested_terrain) {
+            return static_cast<uint16_t>(
+                std::clamp(static_cast<int>(set.emptyTile), 0, std::max(0, max_tiles - 1)));
+        }
+
         std::optional<uint16_t> best_tile;
-        int best_mismatches = std::numeric_limits<int>::max();
+        int best_penalty = std::numeric_limits<int>::max();
 
         for (const auto& [tile_id, mask] : set.tileMasks) {
             if (static_cast<int>(tile_id) >= max_tiles) {
                 continue;
             }
-            int mismatches = 0;
-            for (size_t i = 0U; i < 4U; ++i) {
-                if (mask.sides[i] != desired_corners[i]) {
-                    ++mismatches;
+            int matched_requested_nonzero = 0;
+            int penalty = 0;
+            for (size_t corner_index = 0U; corner_index < 4U; ++corner_index) {
+                const uint8_t desired = desired_corners[corner_index];
+                const uint8_t candidate = mask.sides[corner_index];
+                if (candidate == desired) {
+                    if (desired != 0U) {
+                        ++matched_requested_nonzero;
+                    }
+                    continue;
+                }
+                if (candidate == 0U) {
+                    penalty += kMissingCornerPenalty;
+                } else if (desired == 0U && ContainsCornerTerrain(desired_corners, candidate)) {
+                    penalty += kExtraRequestedCornerPenalty;
+                } else {
+                    penalty += kForeignCornerPenalty;
                 }
             }
-            if (mismatches < best_mismatches) {
-                best_mismatches = mismatches;
+            if (matched_requested_nonzero == 0) {
+                continue;
+            }
+            if (penalty < best_penalty) {
+                best_penalty = penalty;
                 best_tile = tile_id;
-                if (mismatches == 0) {
+                if (penalty == 0) {
                     break;
                 }
             }
         }
 
-        if (desired_corners == std::array<uint8_t, 4> { 0U, 0U, 0U, 0U } && best_mismatches > 0) {
-            return static_cast<uint16_t>(std::clamp(static_cast<int>(set.emptyTile), 0, std::max(0, max_tiles - 1)));
-        }
         return best_tile;
     }
 
@@ -190,14 +244,18 @@ namespace {
         const TerrainSet& set,
         const QPoint& center,
         uint8_t target_terrain,
-        bool erase)
+        bool erase,
+        const std::function<bool(QPoint)>& is_cell_in_domain)
     {
+        if (!IsCellAllowed(center, map_size, is_cell_in_domain)) {
+            return { };
+        }
         const uint8_t new_center_terrain = erase ? uint8_t { 0U } : target_terrain;
         const uint16_t safe_empty_tile = static_cast<uint16_t>(
             std::clamp(static_cast<int>(set.emptyTile), 0, std::max(0, max_tiles - 1)));
 
         const auto terrain_at = [&](const QPoint& coord) -> uint8_t {
-            if (!IsInsideMap(coord, map_size)) {
+            if (!IsCellAllowed(coord, map_size, is_cell_in_domain)) {
                 return 0U;
             }
             if (coord == center) {
@@ -218,7 +276,7 @@ namespace {
         updates.reserve(candidates.size());
 
         for (const QPoint& cell : candidates) {
-            if (!IsInsideMap(cell, map_size)) {
+            if (!IsCellAllowed(cell, map_size, is_cell_in_domain)) {
                 continue;
             }
             const uint16_t current_tile = map[CellOffset(cell, map_size)];
@@ -263,8 +321,12 @@ namespace {
         const TerrainSet& set,
         const QPoint& center,
         uint8_t target_terrain,
-        bool erase)
+        bool erase,
+        const std::function<bool(QPoint)>& is_cell_in_domain)
     {
+        if (!IsCellAllowed(center, map_size, is_cell_in_domain)) {
+            return { };
+        }
         const uint8_t fill_id = erase ? uint8_t { 0U } : target_terrain;
 
         // Painting `center` sets all four of its corners to `fill_id` and updates the
@@ -284,7 +346,7 @@ namespace {
         for (int dy = -1; dy <= 1; ++dy) {
             for (int dx = -1; dx <= 1; ++dx) {
                 const QPoint cell(center.x() + dx, center.y() + dy);
-                if (!IsInsideMap(cell, map_size)) {
+                if (!IsCellAllowed(cell, map_size, is_cell_in_domain)) {
                     continue;
                 }
                 const uint16_t current_tile = map[CellOffset(cell, map_size)];
@@ -349,15 +411,15 @@ int TerrainSet::coveredPatternCount(uint8_t terrain_id) const noexcept
         } else {
             uint8_t bits = 0U;
             bool only_target_or_zero = true;
-            for (size_t i = 0U; i < 4U; ++i) {
-                if (mask.sides[i] == terrain_id) {
-                    bits = static_cast<uint8_t>(bits | (1U << i));
-                } else if (mask.sides[i] != 0U) {
+            for (size_t corner_index = 0U; corner_index < 4U; ++corner_index) {
+                if (mask.sides[corner_index] == terrain_id) {
+                    bits = static_cast<uint8_t>(bits | (1U << corner_index));
+                } else if (mask.sides[corner_index] != 0U) {
                     only_target_or_zero = false;
                     break;
                 }
             }
-            if (only_target_or_zero) {
+            if (only_target_or_zero && bits != 0U) {
                 seen[bits] = true;
             }
         }
@@ -456,14 +518,15 @@ std::vector<TerrainCellUpdate> ComputeTerrainPaintUpdates(
     const TerrainSet& set,
     const QPoint& center,
     uint8_t terrain_id,
-    bool erase)
+    bool erase,
+    const std::function<bool(QPoint)>& is_cell_in_domain)
 {
     if (map_size.width() <= 0 || map_size.height() <= 0 || max_tiles <= 0) {
         return { };
     }
     const size_t expected_cells = static_cast<size_t>(map_size.width())
         * static_cast<size_t>(map_size.height());
-    if (map.size() != expected_cells || !IsInsideMap(center, map_size)) {
+    if (map.size() != expected_cells || !IsCellAllowed(center, map_size, is_cell_in_domain)) {
         return { };
     }
     if (!erase && (terrain_id == 0U || static_cast<size_t>(terrain_id) > set.terrains.size())) {
@@ -471,9 +534,11 @@ std::vector<TerrainCellUpdate> ComputeTerrainPaintUpdates(
     }
 
     if (set.matchType == TerrainMatchType::kEdge4) {
-        return SolveEdge4Paint(map, map_size, max_tiles, set, center, terrain_id, erase);
+        return SolveEdge4Paint(
+            map, map_size, max_tiles, set, center, terrain_id, erase, is_cell_in_domain);
     }
-    return SolveCorner4Paint(map, map_size, max_tiles, set, center, terrain_id, erase);
+    return SolveCorner4Paint(
+        map, map_size, max_tiles, set, center, terrain_id, erase, is_cell_in_domain);
 }
 
 QByteArray SerializeTerrainSetsChunk(const std::vector<TerrainSet>& sets)
@@ -643,7 +708,9 @@ bool DeserializeTerrainSetsChunk(
                 return false;
             }
             if (static_cast<int>(tile_id) < max_tiles && !mask.isEmpty()) {
-                if (mask.baseTerrain > terrain_count) {
+                if (set.matchType == TerrainMatchType::kCorner4) {
+                    mask.baseTerrain = 0U;
+                } else if (mask.baseTerrain > terrain_count) {
                     mask.baseTerrain = 0U;
                 }
                 for (uint8_t& side : mask.sides) {

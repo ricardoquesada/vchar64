@@ -17,9 +17,9 @@ limitations under the License.
 #include "core/tilestamp.h"
 
 #include <algorithm>
-#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <optional>
 #include <vector>
 

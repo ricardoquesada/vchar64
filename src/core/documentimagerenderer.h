@@ -147,6 +147,16 @@ public:
         bool usePerCharColors,
         QRgb globalBgRgb);
 
+    // Samples representative pixel `(4, 4)` of the center sub-character of
+    // `tileIndex` in `bankIndex` (active bank when `< 0`) across all five VIC-II
+    // modes without allocating an atlas or performing map room-bank lookup. When
+    // `roomIndex >= 0`, applies that room's VIC-II pen overrides.
+    [[nodiscard]] static QRgb sampleTileCenterPixelForBank(
+        const State& state,
+        int bankIndex,
+        int tileIndex,
+        int roomIndex = -1);
+
     // Rasterizes a 1-pixel-per-sub-character (`tileWidth x tileHeight`)
     // micro-thumbnail into `microBuffer` when each 8x8 character shrinks to
     // <= 1 screen pixel. When `roomIndex >= 0`, resolves room-level color

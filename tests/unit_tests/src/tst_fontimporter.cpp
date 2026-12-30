@@ -234,6 +234,7 @@ private slots:
     void testHuge32x32TilesSpecimenScrollerMapsAndV6RoundTrip();
     void testErrorHandlingAndInputValidation();
     void testOpticalAndTrueTypeKerningAssembly();
+    void testTrueTypePixelKerningSnapsToEvenGridInMulticolor();
 
 private:
     int _savedPalette = Palette::PEPTO;
@@ -1474,6 +1475,96 @@ void TestFontImporter::testOpticalAndTrueTypeKerningAssembly()
         QCOMPARE(ttf_cell_table.pairDelta(1U, 2U), int16_t { -8 });
         QCOMPARE(ttf_cell_table.pairDelta(1U, 3U), int16_t { 0 });
         QCOMPARE(ttf_cell_table.pairDelta(3U, 2U), int16_t { 8 });
+    }
+}
+
+void TestFontImporter::testTrueTypePixelKerningSnapsToEvenGridInMulticolor()
+{
+    for (const State::CharacterMode mode : {
+             State::CHARACTER_MODE_MULTICOLOR,
+             State::CHARACTER_MODE_BITMAP_MULTICOLOR,
+         }) {
+        vchar64::RasterizedFontSet font_set;
+        font_set.tileWidthChars = 4;
+        font_set.tileHeightChars = 4;
+        font_set.cellPixelWidth = 4;
+
+        // Tile 0: Blank Space (all pixels 0).
+        vchar64::RasterizedGlyphBitmap space_glyph = MakeSyntheticRasterizedGlyph(U' ', 4, 4, 4);
+        // Tile 1: 'A' with ink starting at mc_x == 0 (optical_ink_min_x == 0).
+        vchar64::RasterizedGlyphBitmap glyph_a = MakeSyntheticRasterizedGlyph(U'A', 4, 4, 4);
+        FillCoverageRect(glyph_a.coverage, 0, 2, 5, 29);
+        // Tile 2: 'B' with ink starting at mc_x == 1 (optical_ink_min_x == 2).
+        vchar64::RasterizedGlyphBitmap glyph_b = MakeSyntheticRasterizedGlyph(U'B', 4, 4, 4);
+        FillCoverageRect(glyph_b.coverage, 1, 2, 6, 29);
+        // Tile 3: 'C' with ink starting at mc_x == 0 (optical_ink_min_x == 0), negative odd lsb -1.
+        vchar64::RasterizedGlyphBitmap glyph_c = MakeSyntheticRasterizedGlyph(U'C', 4, 4, 4);
+        FillCoverageRect(glyph_c.coverage, 0, 2, 2, 29);
+        // Tile 4: 'D' with ink starting at mc_x == 0 (optical_ink_min_x == 0), positive odd lsb +1.
+        vchar64::RasterizedGlyphBitmap glyph_d = MakeSyntheticRasterizedGlyph(U'D', 4, 4, 4);
+        FillCoverageRect(glyph_d.coverage, 0, 2, 3, 29);
+
+        font_set.glyphs.push_back(std::move(space_glyph));
+        font_set.glyphs.push_back(std::move(glyph_a));
+        font_set.glyphs.push_back(std::move(glyph_b));
+        font_set.glyphs.push_back(std::move(glyph_c));
+        font_set.glyphs.push_back(std::move(glyph_d));
+
+        font_set.nativeLeftBearingsPx = { -3, -3, 3, -1, 1 };
+        font_set.nativeAdvancesPx = { 1, 11, 511, 6, 8 };
+        font_set.nativeKerningPairs = {
+            vchar64::KerningPair { 1U, 2U, -1 }, // Snaps to 0 -> dropped
+            vchar64::KerningPair { 2U, 1U, 1 }, // Snaps to 0 -> dropped
+            vchar64::KerningPair { 1U, 3U, -3 }, // Truncates toward zero -> -2
+            vchar64::KerningPair { 3U, 1U, 3 }, // Truncates toward zero -> +2
+            vchar64::KerningPair { 2U, 4U, -4 }, // Already even -> -4
+        };
+
+        vchar64::FontImportOptions options;
+        options.characterMode = mode;
+        options.kerningAlgorithm = vchar64::FontKerningAlgorithm::kTrueType;
+        options.kerningGridAlignment = vchar64::FontKerningGridAlignment::kPixel;
+
+        const vchar64::Result<vchar64::FontImportOutput> result = vchar64::convertRasterizedFontToState(font_set, options);
+        QVERIFY2(result.isOk(), qPrintable(result.errorMessage()));
+
+        const vchar64::FontKerningTable& table = result.value().state->fontKerning();
+        QCOMPARE(table.glyphs.size(), size_t { 5U });
+        for (const vchar64::GlyphSpacingMetric& glyph : table.glyphs) {
+            QCOMPARE(static_cast<int>(glyph.leftMargin) % 2, 0);
+            QCOMPARE(static_cast<int>(glyph.advanceWidth) % 2, 0);
+            QVERIFY(glyph.advanceWidth >= 2U);
+            QVERIFY(glyph.advanceWidth <= static_cast<uint16_t>(vchar64::FontKerningTable::kMaxAdvancePx));
+        }
+
+        // Verify exact even-snapped leftMargins and advanceWidths:
+        // - Space: leftMargin == 0, advance 1 -> 2
+        // - 'A' (min_x=0, lsb=-3 -> -2): leftMargin = 0 - (-2) = +2, advance 11 -> 12
+        // - 'B' (min_x=2, lsb=+3 -> +4): leftMargin = 2 - 4 = -2, advance 511 -> 512
+        // - 'C' (min_x=0, lsb=-1 -> 0): leftMargin = 0, advance 6 -> 6
+        // - 'D' (min_x=0, lsb=+1 -> +2): leftMargin = -2, advance 8 -> 8 (consistent-direction gap preserved)
+        QCOMPARE(table.glyphs[0].leftMargin, int16_t { 0 });
+        QCOMPARE(table.glyphs[0].advanceWidth, uint16_t { 2U });
+        QCOMPARE(table.glyphs[1].leftMargin, int16_t { 2 });
+        QCOMPARE(table.glyphs[1].advanceWidth, uint16_t { 12U });
+        QCOMPARE(table.glyphs[2].leftMargin, int16_t { -2 });
+        QCOMPARE(table.glyphs[2].advanceWidth, uint16_t { 512U });
+        QCOMPARE(table.glyphs[3].leftMargin, int16_t { 0 });
+        QCOMPARE(table.glyphs[3].advanceWidth, uint16_t { 6U });
+        QCOMPARE(table.glyphs[4].leftMargin, int16_t { -2 });
+        QCOMPARE(table.glyphs[4].advanceWidth, uint16_t { 8U });
+
+        // Pairs with +/-1 delta dropped; remaining deltas snapped to even multiples of 2.
+        QCOMPARE(table.pairs.size(), size_t { 3U });
+        QCOMPARE(table.pairDelta(1U, 2U), int16_t { 0 });
+        QCOMPARE(table.pairDelta(2U, 1U), int16_t { 0 });
+        QCOMPARE(table.pairDelta(1U, 3U), int16_t { -2 });
+        QCOMPARE(table.pairDelta(3U, 1U), int16_t { 2 });
+        QCOMPARE(table.pairDelta(2U, 4U), int16_t { -4 });
+        for (const vchar64::KerningPair& pair : table.pairs) {
+            QCOMPARE(static_cast<int>(pair.deltaPx) % 2, 0);
+            QVERIFY(pair.deltaPx != 0);
+        }
     }
 }
 

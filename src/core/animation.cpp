@@ -193,7 +193,7 @@ QByteArray SerializeAnimationChunk(const AnimationSet& animation_set)
     const bool has_non_zero_bank = std::any_of(
                                        animation_set.tileAnimations.begin(),
                                        animation_set.tileAnimations.end(),
-                                       [](const TileAnimation& anim) { return anim.bankIndex != 0; })
+                                       [](const TileAnimation& animation) { return animation.bankIndex != 0; })
         || std::any_of(
             animation_set.charCycles.begin(),
             animation_set.charCycles.end(),
@@ -209,8 +209,8 @@ QByteArray SerializeAnimationChunk(const AnimationSet& animation_set)
     AppendUint16Le(payload, static_cast<uint16_t>(tile_count));
     AppendUint16Le(payload, static_cast<uint16_t>(cycle_count));
 
-    for (size_t i = 0U; i < tile_count; ++i) {
-        const TileAnimation& animation = animation_set.tileAnimations[i];
+    for (size_t animation_index = 0U; animation_index < tile_count; ++animation_index) {
+        const TileAnimation& animation = animation_set.tileAnimations[animation_index];
         const QByteArray name = SanitizePrintableAsciiBytes(
             animation.name, static_cast<size_t>(kMaxNameLength));
         payload.append(static_cast<char>(static_cast<uint8_t>(name.size())));
@@ -228,8 +228,8 @@ QByteArray SerializeAnimationChunk(const AnimationSet& animation_set)
         }
     }
 
-    for (size_t i = 0U; i < cycle_count; ++i) {
-        const CharCycleAnimation& cycle = animation_set.charCycles[i];
+    for (size_t cycle_index = 0U; cycle_index < cycle_count; ++cycle_index) {
+        const CharCycleAnimation& cycle = animation_set.charCycles[cycle_index];
         const QByteArray name = SanitizePrintableAsciiBytes(
             cycle.name, static_cast<size_t>(kMaxNameLength));
         payload.append(static_cast<char>(static_cast<uint8_t>(name.size())));
@@ -278,7 +278,7 @@ bool DeserializeAnimationChunk(
     parsed.charCycles.reserve(cycle_count);
 
     const size_t payload_size = static_cast<size_t>(payload.size());
-    for (uint16_t i = 0U; i < tile_count; ++i) {
+    for (uint16_t animation_index = 0U; animation_index < tile_count; ++animation_index) {
         uint8_t name_length = 0U;
         if (!ReadUint8(payload, offset, &name_length)
             || static_cast<int>(name_length) > kMaxNameLength
@@ -327,7 +327,7 @@ bool DeserializeAnimationChunk(
         }
     }
 
-    for (uint16_t i = 0U; i < cycle_count; ++i) {
+    for (uint16_t cycle_index = 0U; cycle_index < cycle_count; ++cycle_index) {
         uint8_t name_length = 0U;
         if (!ReadUint8(payload, offset, &name_length)
             || static_cast<int>(name_length) > kMaxNameLength
