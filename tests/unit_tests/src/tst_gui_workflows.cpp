@@ -22,6 +22,7 @@ limitations under the License.
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -138,9 +139,12 @@ limitations under the License.
 #include "core/hardwareprofile.h"
 #include "core/keymap.h"
 #include "core/materialpalette.h"
+#include "core/navigationinput.h"
 #include "core/result.h"
 #include "core/terrainset.h"
 #include "core/tileatlascache.h"
+#include "core/tilestamp.h"
+#include "core/viewportcamera.h"
 #include "entityeditordialog.h"
 #include "exportdialog.h"
 #include "exportimagedialog.h"
@@ -2163,6 +2167,7 @@ private slots:
     void testPerBankMapWidgetInspectDecouplingAndScrollbarRefresh();
     void testPerBankDialogsExportMapPropertiesTilePropertiesBanksAndAnims();
     void testViceShiftFineStepAndMapAltEyedropper();
+    void testWave4MainWindowAndCanvasRegressions();
     void testCaptureDocumentationScreenshots();
 
 private:
@@ -13395,11 +13400,14 @@ void TestGuiWorkflows::testPerBankMapWidgetInspectDecouplingAndScrollbarRefresh(
     map_widget->repaint();
     QApplication::processEvents();
 
-    // setActiveStamp must clamp against Map 1's bank (120 tiles), NOT Bank 0's 600 tiles!
+    // setActiveStamp preserves multi-bank tile indices up to maxTilesAcrossBanks()
+    // (600 tiles) instead of truncating early to Map 1's 120-tile bank; writing to
+    // Map 1 still clamps the painted cell cleanly to 119.
     map_widget->setActiveStamp(vchar64::TileStamp::fromSingleTile(500U));
-    QCOMPARE(map_widget->activeStamp().tiles[0], uint16_t { 119U });
+    QCOMPARE(map_widget->activeStamp().tiles[0], uint16_t { 500U });
 
-    // Painting on Map 1 while inspecting incompatible Bank 0 must sync activeBankIndex to Bank 1.
+    // Painting on Map 1 while inspecting incompatible Bank 0 must sync activeBankIndex
+    // to Bank 1 and clamp the written Map 1 cell to 119 while keeping the active stamp intact.
     map_widget->setMode(MapWidget::PAINT_MODE);
     QApplication::processEvents();
     const QPointF widget_pos(
@@ -13423,6 +13431,8 @@ void TestGuiWorkflows::testPerBankMapWidgetInspectDecouplingAndScrollbarRefresh(
     QCoreApplication::sendEvent(map_widget, &release);
     QApplication::processEvents();
     QCOMPARE(state->activeBankIndex(), 1);
+    QCOMPARE(state->getTileIndexFromMap(1, map_widget->getCursorCoord()), 119);
+    QCOMPARE(map_widget->activeStamp().tiles[0], uint16_t { 500U });
     QCOMPARE(state->screenColorMapAt(1), nullptr);
 
     // Switching to Map 0 (40x25 @ 1x1 Bitmap MC = 320x200 px) updates MapWidget tile size immediately!
@@ -14129,6 +14139,696 @@ void TestGuiWorkflows::testViceShiftFineStepAndMapAltEyedropper()
         QApplication::processEvents();
         QCOMPARE(state->getTileIndex(), 18);
         QCOMPARE(state->getTileIndexFromMap(QPoint(2, 1)), 18);
+    }
+}
+
+void TestGuiWorkflows::testWave4MainWindowAndCanvasRegressions()
+{
+    MainWindow* const main_window = MainWindow::getInstance();
+    main_window->resize(1280, 800);
+    main_window->show();
+    QApplication::processEvents();
+    const auto reset_qpa_modifiers = qScopeGuard([main_window]() {
+        if (main_window->windowHandle() != nullptr) {
+            QTest::keyRelease(main_window->windowHandle(), Qt::Key_Shift, Qt::NoModifier);
+        }
+        QTest::mouseMove(main_window, QPoint(1, 1));
+        QApplication::processEvents();
+    });
+
+    const auto map_cell_center = [](const MapWidget* map_widget, const State* state, const QPoint& cell) -> QPoint {
+        const QSize tile_size = state->tilePropertiesForMap().size;
+        const QPointF logical(
+            (static_cast<qreal>(cell.x()) + 0.5) * static_cast<qreal>(std::max(1, tile_size.width()) * 8),
+            (static_cast<qreal>(cell.y()) + 0.5) * static_cast<qreal>(std::max(1, tile_size.height()) * 8));
+        const ViewportCanvas::CameraState cam = map_widget->cameraState();
+        const QPointF viewport_center(
+            static_cast<qreal>(map_widget->width()) * 0.5,
+            static_cast<qreal>(map_widget->height()) * 0.5);
+        return (viewport_center + (logical - cam.viewCenter) * cam.zoom).toPoint();
+    };
+
+    // 1. P1-11 & P1-12: Multi-bank multi-tile & single-tile stamps preserved across
+    //    Room Grid bank override switches on live MainWindow-wired MapWidget.
+    {
+        auto document = std::make_unique<State>(QString(), QSize(16, 8));
+        State* const state = document.get();
+        QVERIFY(state->setTileTableDirect(
+            State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 200 },
+            std::vector<uint16_t>(200U, uint16_t { 1U })));
+        const int small_bank = state->addCharsetBank(
+            QStringLiteral("SmallRoomBank"),
+            -1,
+            nullptr,
+            -1,
+            -1,
+            State::CHARACTER_MODE_HIRES,
+            State::FOREGROUND_COLOR_GLOBAL,
+            State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 50 });
+        QCOMPARE(small_bank, 1);
+
+        State::RoomGridConfig room_grid;
+        room_grid.enabled = true;
+        room_grid.roomSize = QSize(8, 8);
+        state->setRoomGridDirect(room_grid);
+        state->setRoomBankOverride(0, 1, small_bank);
+        state->clearUndoStack();
+
+        main_window->adoptDocument(std::move(document));
+        QApplication::processEvents();
+
+        MapWidget* const map_widget = main_window->findChild<MapWidget*>();
+        QVERIFY(map_widget != nullptr);
+        map_widget->setMode(MapWidget::PAINT_MODE);
+        map_widget->zoomToFit();
+        QApplication::processEvents();
+
+        // Set a 2x2 stamp with tile indices 150..153 while inspecting the 50-tile bank.
+        state->setActiveBankIndex(small_bank);
+        vchar64::TileStamp multi_stamp;
+        multi_stamp.width = 2;
+        multi_stamp.height = 2;
+        multi_stamp.tiles = { 150U, 151U, 152U, 153U };
+        map_widget->setActiveStamp(multi_stamp);
+        QCOMPARE(map_widget->activeStamp().tiles, multi_stamp.tiles);
+
+        // Paint in Room 1 (50-tile bank): cells clamp to 49, but activeStamp stays intact.
+        QTest::mouseClick(map_widget, Qt::LeftButton, Qt::NoModifier, map_cell_center(map_widget, state, QPoint(10, 2)));
+        QApplication::processEvents();
+        QCOMPARE(state->activeBankIndex(), small_bank);
+        QCOMPARE(state->getTileIndexFromMap(QPoint(10, 2)), 49);
+        QCOMPARE(state->getTileIndexFromMap(QPoint(11, 3)), 49);
+        QCOMPARE(map_widget->activeStamp().tiles, multi_stamp.tiles);
+
+        // Paint in Room 0 (200-tile bank): full 150..153 stamp writes unclamped.
+        QTest::mouseClick(map_widget, Qt::LeftButton, Qt::NoModifier, map_cell_center(map_widget, state, QPoint(2, 2)));
+        QApplication::processEvents();
+        QCOMPARE(state->activeBankIndex(), 0);
+        QCOMPARE(state->getTileIndexFromMap(QPoint(2, 2)), 150);
+        QCOMPARE(state->getTileIndexFromMap(QPoint(3, 2)), 151);
+        QCOMPARE(state->getTileIndexFromMap(QPoint(2, 3)), 152);
+        QCOMPARE(state->getTileIndexFromMap(QPoint(3, 3)), 153);
+
+        // Single-tile consistency: pick tile 155 on Bank 0, paint in Room 1 (clamps to 49),
+        // then paint back in Room 0 (must still paint 155 and re-align state->getTileIndex()).
+        state->setTileIndex(155);
+        QCOMPARE(map_widget->activeStamp().tiles[0], uint16_t { 155U });
+        QTest::mouseClick(map_widget, Qt::LeftButton, Qt::NoModifier, map_cell_center(map_widget, state, QPoint(10, 5)));
+        QApplication::processEvents();
+        QCOMPARE(state->getTileIndexFromMap(QPoint(10, 5)), 49);
+        QCOMPARE(map_widget->activeStamp().tiles[0], uint16_t { 155U });
+
+        QTest::mouseClick(map_widget, Qt::LeftButton, Qt::NoModifier, map_cell_center(map_widget, state, QPoint(2, 5)));
+        QApplication::processEvents();
+        QCOMPARE(state->getTileIndexFromMap(QPoint(2, 5)), 155);
+        QCOMPARE(state->getTileIndex(), 155);
+    }
+
+    // 2. P1-13: Terrain paint does not read or write across a Room Grid bank boundary.
+    {
+        auto document = std::make_unique<State>(QString(), QSize(16, 8));
+        State* const state = document.get();
+        const int room1_bank = state->addCharsetBank(
+            QStringLiteral("TerrainOtherBank"),
+            -1,
+            nullptr,
+            -1,
+            -1,
+            State::CHARACTER_MODE_HIRES,
+            State::FOREGROUND_COLOR_GLOBAL,
+            State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 });
+        QCOMPARE(room1_bank, 1);
+
+        State::RoomGridConfig room_grid;
+        room_grid.enabled = true;
+        room_grid.roomSize = QSize(8, 8);
+        state->setRoomGridDirect(room_grid);
+        state->setRoomBankOverride(0, 1, room1_bank);
+
+        vchar64::TerrainSet terrain_set;
+        terrain_set.name = QStringLiteral("BoundaryWalls");
+        terrain_set.bankIndex = 0;
+        terrain_set.matchType = vchar64::TerrainMatchType::kEdge4;
+        terrain_set.emptyTile = 0U;
+        terrain_set.terrains.push_back(vchar64::TerrainEntry { QStringLiteral("Wall"), QColor(80, 200, 120) });
+        terrain_set.tileMasks[1U] = vchar64::TerrainTileMask { 1U, { 0U, 0U, 0U, 0U } }; // Isolated
+        terrain_set.tileMasks[2U] = vchar64::TerrainTileMask { 1U, { 0U, 1U, 0U, 0U } }; // East
+        terrain_set.tileMasks[3U] = vchar64::TerrainTileMask { 1U, { 0U, 0U, 0U, 1U } }; // West
+        terrain_set.tileMasks[4U] = vchar64::TerrainTileMask { 1U, { 0U, 1U, 0U, 1U } }; // East+West
+        state->setTerrainSetsDirect({ terrain_set });
+
+        // Place tile 1 across the room bank boundary at (8, 2) in Room 1 (Bank 1).
+        state->mapPaint(QPoint(8, 2), 1, false);
+        state->clearUndoStack();
+
+        main_window->adoptDocument(std::move(document));
+        QApplication::processEvents();
+
+        MapWidget* const map_widget = main_window->findChild<MapWidget*>();
+        QVERIFY(map_widget != nullptr);
+        map_widget->setMode(MapWidget::TERRAIN_MODE);
+        map_widget->setActiveTerrain(0, 1U);
+        map_widget->zoomToFit();
+        QApplication::processEvents();
+
+        // Paint terrain at (7, 2) (Room 0 edge adjacent to Room 1's (8, 2)).
+        QTest::mouseClick(map_widget, Qt::LeftButton, Qt::NoModifier, map_cell_center(map_widget, state, QPoint(7, 2)));
+        QApplication::processEvents();
+        QCOMPARE(state->getTileIndexFromMap(QPoint(7, 2)), 1); // Isolated, NOT East-connected tile 2
+        QCOMPARE(state->getTileIndexFromMap(QPoint(8, 2)), 1); // Room 1 cell untouched (NOT tile 3)
+    }
+
+    // 3. P1-14 & P2-65: Bitmap CharsetWidget rejects partial final-row clicks/selections
+    //    and returns normalized top-left from getCursorPos() on reverse selections.
+    {
+        State bmp_state(QString(), QSize(8, 8));
+        QVERIFY(bmp_state.assignImportedBuffers(
+            State::makeDefaultCharsetBuffer(50),
+            State::makeDefaultTileColorsBuffer(50),
+            QSize(8, 8),
+            { State::MapBuffer(64U, uint16_t { 0U }) },
+            { State::ColorMapBuffer(64U, uint8_t { 1U }) },
+            State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 },
+            { },
+            State::CHARACTER_MODE_BITMAP_HIRES,
+            State::makeDefaultTileScreenColorsBuffer(50),
+            { State::ScreenColorMapBuffer(64U, State::kDefaultScreenColor) }));
+        QCOMPARE(bmp_state.activeCharCount(), 50);
+
+        CharsetWidget charset_widget;
+        charset_widget.setActiveState(&bmp_state);
+        QObject::connect(&bmp_state, &State::charIndexUpdated, &charset_widget, &CharsetWidget::onCharIndexUpdated);
+        charset_widget.setZoomFactor(2.0, std::nullopt);
+        charset_widget.resize(600, 120);
+        charset_widget.show();
+        QApplication::processEvents();
+
+        const auto char_cell_pt = [](int col, int row) -> QPoint {
+            return QPoint((col * 8 + 4 + 2) * 2, (row * 8 + 4 + 2) * 2);
+        };
+
+        // Clicking empty trailing slot (20, 1) (char 52 >= 50) must be ignored (not clamp to 49).
+        QTest::mouseClick(&charset_widget, Qt::LeftButton, Qt::NoModifier, char_cell_pt(20, 1));
+        QCOMPARE(bmp_state.getCharIndex(), 0);
+        QCOMPARE(charset_widget.getCursorPos(), 0);
+
+        // Select (20, 0) (char 20); Shift+click (5, 1) forms bottom-right (20, 1) = 52 >= 50 -> rejected.
+        QTest::mouseClick(&charset_widget, Qt::LeftButton, Qt::NoModifier, char_cell_pt(20, 0));
+        QCOMPARE(bmp_state.getCharIndex(), 20);
+        QTest::mouseClick(&charset_widget, Qt::LeftButton, Qt::ShiftModifier, char_cell_pt(5, 1));
+        QCOMPARE(charset_widget.selectedCharIndices().size(), size_t { 1U });
+
+        // Shift+Down from (20, 0) reaches (20, 1) = 52 >= 50 -> rejected.
+        charset_widget.setFocus();
+        QTest::keyClick(&charset_widget, Qt::Key_Down, Qt::ShiftModifier);
+        QCOMPARE(charset_widget.selectedCharIndices().size(), size_t { 1U });
+
+        // Select valid char 49 at (17, 1); Shift+Right reaches (18, 1) = 50 >= 50 -> rejected.
+        QTest::mouseClick(&charset_widget, Qt::LeftButton, Qt::NoModifier, char_cell_pt(17, 1));
+        QCOMPARE(bmp_state.getCharIndex(), 49);
+        QTest::keyClick(&charset_widget, Qt::Key_Right, Qt::ShiftModifier);
+        QCOMPARE(charset_widget.selectedCharIndices().size(), size_t { 1U });
+
+        // Valid Shift+Down from (10, 0) to (10, 1) (char 42 < 50) is accepted.
+        QTest::mouseClick(&charset_widget, Qt::LeftButton, Qt::NoModifier, char_cell_pt(10, 0));
+        QTest::keyClick(&charset_widget, Qt::Key_Down, Qt::ShiftModifier);
+        QCOMPARE(charset_widget.selectedCharIndices().size(), size_t { 2U });
+
+        // P2-65: Reverse selection from (3, 1) (char 35) up-left to (2, 0) (char 2)
+        // must report top-left char 2 from getCursorPos().
+        QTest::mouseClick(&charset_widget, Qt::LeftButton, Qt::NoModifier, char_cell_pt(3, 1));
+        QCOMPARE(charset_widget.getCursorPos(), 35);
+        QTest::keyClick(&charset_widget, Qt::Key_Left, Qt::ShiftModifier);
+        QTest::keyClick(&charset_widget, Qt::Key_Up, Qt::ShiftModifier);
+        State::CopyRange copy_range;
+        charset_widget.getSelectionRange(&copy_range);
+        QCOMPARE(copy_range.offset, 2);
+        QCOMPARE(charset_widget.getCursorPos(), 2);
+        if (charset_widget.windowHandle() != nullptr) {
+            QTest::keyRelease(charset_widget.windowHandle(), Qt::Key_Shift, Qt::NoModifier);
+        }
+        QTest::mouseMove(&charset_widget, QPoint(1, 1));
+        QApplication::processEvents();
+    }
+
+    // 4. P2-45: Status bar `_labelSelectedColor` tracks the selected pen, not unrelated pen updates.
+    {
+        auto document = std::make_unique<State>();
+        State* const state = document.get();
+        main_window->adoptDocument(std::move(document));
+        QApplication::processEvents();
+
+        state->setColorForPen(State::PEN_FOREGROUND, 7);
+        state->setSelectedPen(State::PEN_FOREGROUND);
+        QApplication::processEvents();
+
+        QLabel* color_label = nullptr;
+        for (QLabel* const label : main_window->statusBar()->findChildren<QLabel*>()) {
+            if (label->text().startsWith(QStringLiteral("Color: "))) {
+                color_label = label;
+                break;
+            }
+        }
+        QVERIFY(color_label != nullptr);
+        QVERIFY2(color_label->text().contains(QStringLiteral("7 ($07)")), qPrintable(color_label->text()));
+
+        // Mutating PEN_BACKGROUND must NOT overwrite _labelSelectedColor while PEN_FOREGROUND is selected.
+        state->setColorForPen(State::PEN_BACKGROUND, 2);
+        QApplication::processEvents();
+        QVERIFY2(color_label->text().contains(QStringLiteral("7 ($07)")), qPrintable(color_label->text()));
+    }
+
+    // 5. P2-55: Highlighting > 4,096 visible map cells fills tile interiors cleanly (no 1px dots).
+    {
+        State large_state(QString(), QSize(70, 70));
+        large_state.mapFillRect(QRect(0, 0, 70, 70), 0);
+        large_state.setPenColorDirect(State::PEN_BACKGROUND, 0U);
+
+        MapWidget standalone_map;
+        standalone_map.resize(580, 580);
+        standalone_map.enableMinimap(false);
+        standalone_map.setActiveState(&large_state);
+        standalone_map.setZoomFactor(1.0, std::nullopt);
+        standalone_map.show();
+        QApplication::processEvents();
+
+        QCOMPARE(standalone_map.selectSameTile(0), 4900);
+        QImage rendered(580, 580, QImage::Format_ARGB32);
+        rendered.fill(Qt::black);
+        standalone_map.render(&rendered);
+
+        const QRgb pure_black = Palette::getColor(0).rgba();
+        const QRgb corner_px = rendered.pixel(290, 290);
+        const QRgb interior_px = rendered.pixel(294, 294);
+        QVERIFY(corner_px != pure_black);
+        QCOMPARE(interior_px, corner_px);
+    }
+
+    // 6. P2-56, P2-58 & P2-59: TEXT_MODE room-bank backspace & compact Lower/Upper fold,
+    //    right-drag in SELECT_MODE does not create sticky marquee, and onMapSizeUpdated clears highlights.
+    {
+        auto document = std::make_unique<State>(QString(), QSize(16, 4));
+        State* const state = document.get();
+        const int small_bank = state->addCharsetBank(
+            QStringLiteral("CompactText"),
+            -1,
+            nullptr,
+            -1,
+            -1,
+            State::CHARACTER_MODE_HIRES,
+            State::FOREGROUND_COLOR_GLOBAL,
+            State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 20 });
+        QCOMPARE(small_bank, 1);
+
+        State::RoomGridConfig room_grid;
+        room_grid.enabled = true;
+        room_grid.roomSize = QSize(8, 4);
+        state->setRoomGridDirect(room_grid);
+        state->setRoomBankOverride(0, 1, small_bank);
+        state->mapPaint(QPoint(7, 2), 5, false);
+        state->clearUndoStack();
+
+        main_window->adoptDocument(std::move(document));
+        QApplication::processEvents();
+
+        MapWidget* const map_widget = main_window->findChild<MapWidget*>();
+        QVERIFY(map_widget != nullptr);
+        main_window->activateWindow();
+        map_widget->setMode(MapWidget::TEXT_MODE);
+        map_widget->zoomToFit();
+        map_widget->setFocus();
+        QApplication::processEvents();
+
+        // Click cell (8, 2) (first column of Room 1 below the R1 badge, 20-tile Bank 1),
+        // then Backspace into (7, 2) (Room 0, 256-tile Bank 0).
+        QTest::mouseClick(map_widget, Qt::LeftButton, Qt::NoModifier, map_cell_center(map_widget, state, QPoint(8, 2)));
+        QApplication::processEvents();
+        QCOMPARE(map_widget->getCursorCoord(), QPoint(8, 2));
+        QCOMPARE(state->activeBankIndex(), small_bank);
+
+        QTest::keyClick(map_widget, Qt::Key_Backspace);
+        QApplication::processEvents();
+        QCOMPARE(map_widget->getCursorCoord(), QPoint(7, 2));
+        QCOMPARE(state->activeBankIndex(), 0);
+        QCOMPARE(state->getTileIndexFromMap(QPoint(7, 2)), 32); // C64 space from Bank 0 (not 0 from Bank 1)
+
+        // Under kC64LowerScreen on <= 64-tile Bank 1, typing 'A' (65) folds onto screen code 1.
+        vchar64::KeyMapConfig lower_cfg = state->keyMapConfig();
+        lower_cfg.preset = vchar64::KeyMapPreset::kC64LowerScreen;
+        state->setKeyMapConfigDirect(lower_cfg);
+        QTest::mouseClick(map_widget, Qt::LeftButton, Qt::NoModifier, map_cell_center(map_widget, state, QPoint(8, 2)));
+        QApplication::processEvents();
+        QKeyEvent type_a(QEvent::KeyPress, Qt::Key_A, Qt::ShiftModifier, QStringLiteral("A"));
+        QCoreApplication::sendEvent(map_widget, &type_a);
+        QApplication::processEvents();
+        QCOMPARE(state->getTileIndexFromMap(QPoint(8, 2)), 1);
+
+        // P2-58: Right-drag in SELECT_MODE must NOT leave behind a sticky selection marquee.
+        map_widget->setMode(MapWidget::SELECT_MODE);
+        const QPoint p_start = map_cell_center(map_widget, state, QPoint(2, 1));
+        const QPoint p_end = map_cell_center(map_widget, state, QPoint(5, 3));
+        QMouseEvent r_press(
+            QEvent::MouseButtonPress, QPointF(p_start), map_widget->mapToGlobal(QPointF(p_start)),
+            Qt::RightButton, Qt::RightButton, Qt::NoModifier);
+        QMouseEvent r_move(
+            QEvent::MouseMove, QPointF(p_end), map_widget->mapToGlobal(QPointF(p_end)),
+            Qt::NoButton, Qt::RightButton, Qt::NoModifier);
+        QMouseEvent r_release(
+            QEvent::MouseButtonRelease, QPointF(p_end), map_widget->mapToGlobal(QPointF(p_end)),
+            Qt::RightButton, Qt::NoButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(map_widget, &r_press);
+        QCoreApplication::sendEvent(map_widget, &r_move);
+        QCoreApplication::sendEvent(map_widget, &r_release);
+        QApplication::processEvents();
+        QCOMPARE(map_widget->selectedCellRect().size(), QSize(1, 1));
+
+        // P2-59: Resizing the map must clear stale highlighted cells.
+        map_widget->setHighlightedCells({ QPoint(1, 1), QPoint(2, 2) });
+        QCOMPARE(map_widget->highlightedCells().size(), size_t { 2U });
+        state->setMapSize(QSize(12, 6));
+        QApplication::processEvents();
+        QVERIFY(map_widget->highlightedCells().empty());
+    }
+
+    // 7. P2-60 & P2-61: ScrollAreaZoomController::fitWidthZoom scrollbar accounting,
+    //    ViewportCanvas snap-animation interruption & auto-fit preference toggle,
+    //    and ScrollAreaZoomController snap-preference reaction.
+    {
+        const bool saved_snap = Preferences::getInstance().getSnapZoomToPixels();
+        const auto restore_snap = qScopeGuard([saved_snap]() {
+            Preferences::getInstance().setSnapZoomToPixels(saved_snap);
+            QApplication::processEvents();
+        });
+        Preferences::getInstance().setSnapZoomToPixels(false);
+        QApplication::processEvents();
+
+        // P2-60: Visible vertical scrollbar must not be subtracted twice from viewport()->width().
+        {
+            QScrollArea scroll_area;
+            scroll_area.resize(300, 200);
+            auto* const content = new QWidget;
+            content->setMinimumSize(100, 800);
+            scroll_area.setWidget(content);
+            scroll_area.setWidgetResizable(true);
+            scroll_area.show();
+            QApplication::processEvents();
+
+            QVERIFY(scroll_area.verticalScrollBar()->isVisible());
+            const std::optional<qreal> fit_visible = ScrollAreaZoomController::fitWidthZoom(content, 200.0);
+            QVERIFY(fit_visible.has_value());
+            const qreal expected_visible = std::clamp(
+                static_cast<qreal>(scroll_area.viewport()->width()) / 200.0,
+                ScrollAreaZoomController::kMinBrowserZoom,
+                ScrollAreaZoomController::kMaxBrowserZoom);
+            QVERIFY(std::abs(*fit_visible - expected_visible) < 1e-6);
+
+            // When vertical scrollbar is hidden, reserve scrollbar extent iff non-transient.
+            content->setMinimumSize(100, 50);
+            content->resize(100, 50);
+            QApplication::processEvents();
+            QVERIFY(!scroll_area.verticalScrollBar()->isVisible());
+            const bool is_transient = scroll_area.style()->styleHint(
+                                          QStyle::SH_ScrollBar_Transient, nullptr, &scroll_area)
+                != 0;
+            const int expected_extent = is_transient ? 0 : scroll_area.verticalScrollBar()->sizeHint().width();
+            const qreal expected_hidden = std::clamp(
+                static_cast<qreal>(scroll_area.viewport()->width() - expected_extent) / 200.0,
+                ScrollAreaZoomController::kMinBrowserZoom,
+                ScrollAreaZoomController::kMaxBrowserZoom);
+            const std::optional<qreal> fit_hidden = ScrollAreaZoomController::fitWidthZoom(content, 200.0);
+            QVERIFY(fit_hidden.has_value());
+            QVERIFY(std::abs(*fit_hidden - expected_hidden) < 1e-6);
+        }
+
+        // P2-61a & P2-61b: ViewportCanvas stops snap animation on onNavigatorZoomBy()
+        // and keeps auto-fit canvas fitted when snapZoomToPixels toggles on.
+        {
+            class FixedViewportCanvas final : public ViewportCanvas {
+            public:
+                FixedViewportCanvas(QSizeF content_sz, bool auto_fit)
+                    : _contentSize(content_sz)
+                {
+                    setAutoFitPreferred(auto_fit);
+                }
+
+            protected:
+                [[nodiscard]] QSizeF contentSize() const override { return _contentSize; }
+
+            private:
+                QSizeF _contentSize;
+            };
+
+            const QPointingDevice* const device = QPointingDevice::primaryPointingDevice();
+            const QPointF anchor(120.0, 100.0);
+
+            // P2-61a: SmartZoom (fit) -> BeginNativeGesture -> SmartZoom (starts 120ms restore animation)
+            // -> ZoomNativeGesture must stop the running animation instead of being overwritten by it.
+            FixedViewportCanvas manual_canvas(QSizeF(320.0, 200.0), false);
+            manual_canvas.resize(320, 200);
+            manual_canvas.setZoomFactor(3.0, std::nullopt);
+            manual_canvas.show();
+            QApplication::processEvents();
+
+            QNativeGestureEvent smart_fit(
+                Qt::SmartZoomNativeGesture, device, 2, anchor, anchor, manual_canvas.mapToGlobal(anchor), 0.0, QPointF());
+            QCoreApplication::sendEvent(&manual_canvas, &smart_fit);
+            QVERIFY(manual_canvas.zoomFactor() < 1.5);
+
+            QNativeGestureEvent begin_gesture(
+                Qt::BeginNativeGesture, device, 2, anchor, anchor, manual_canvas.mapToGlobal(anchor), 0.0, QPointF());
+            QCoreApplication::sendEvent(&manual_canvas, &begin_gesture);
+
+            QNativeGestureEvent smart_restore(
+                Qt::SmartZoomNativeGesture, device, 2, anchor, anchor, manual_canvas.mapToGlobal(anchor), 0.0, QPointF());
+            QCoreApplication::sendEvent(&manual_canvas, &smart_restore);
+
+            QNativeGestureEvent pinch_step(
+                Qt::ZoomNativeGesture, device, 2, anchor, anchor, manual_canvas.mapToGlobal(anchor), 0.05, QPointF());
+            QCoreApplication::sendEvent(&manual_canvas, &pinch_step);
+            const qreal zoom_after_pinch = manual_canvas.zoomFactor();
+            QVERIFY(zoom_after_pinch < 2.0);
+
+            QTest::qWait(220);
+            QVERIFY(std::abs(manual_canvas.zoomFactor() - zoom_after_pinch) < 1e-6);
+
+            // P2-61b: Auto-fit canvas at fractional fit zoom 2.64 floors to 2.0 (staying fitted),
+            // NOT snapping up to 3.0 and overflowing the 280x280 viewport.
+            FixedViewportCanvas auto_fit_canvas(QSizeF(100.0, 100.0), true);
+            auto_fit_canvas.resize(280, 280);
+            auto_fit_canvas.zoomToFit();
+            auto_fit_canvas.show();
+            QApplication::processEvents();
+            const qreal fit_before = auto_fit_canvas.zoomFactor();
+            QVERIFY(fit_before > 2.5 && fit_before < 2.8);
+
+            // P2-61c: ScrollAreaZoomController also snaps cleanly when snapZoomToPixels enables.
+            class StubBrowserView final : public QWidget, public ZoomableView {
+            public:
+                [[nodiscard]] qreal zoomFactor() const override { return _zoom; }
+                void setZoomFactor(qreal zoom, std::optional<QPointF> anchor_px) override
+                {
+                    Q_UNUSED(anchor_px)
+                    if (const std::optional<qreal> clamped = ScrollAreaZoomController::clampBrowserZoom(zoom)) {
+                        _zoom = *clamped;
+                    }
+                }
+                void zoomToFit() override { }
+
+            private:
+                qreal _zoom = 2.3;
+            };
+            QScrollArea browser_scroll;
+            browser_scroll.resize(260, 200);
+            auto* const browser_content = new StubBrowserView;
+            browser_scroll.setWidget(browser_content);
+            auto* const browser_controller = new ScrollAreaZoomController(browser_content, browser_content);
+            Q_UNUSED(browser_controller)
+            browser_scroll.show();
+            QApplication::processEvents();
+
+            const qreal expected_fit_crisp = vchar64::nav::FloorCrispZoom(
+                fit_before,
+                auto_fit_canvas.devicePixelRatioF(),
+                ViewportCamera::kMinZoom,
+                ViewportCamera::kMaxZoom);
+            const qreal expected_browser_crisp = vchar64::nav::NearestCrispZoom(
+                2.3,
+                browser_content->devicePixelRatioF(),
+                ScrollAreaZoomController::kMinBrowserZoom,
+                ScrollAreaZoomController::kMaxBrowserZoom);
+            Preferences::getInstance().setSnapZoomToPixels(true);
+            QApplication::processEvents();
+            QVERIFY(auto_fit_canvas.zoomFactor() <= fit_before + 1e-6);
+            QVERIFY(std::abs(auto_fit_canvas.zoomFactor() - expected_fit_crisp) < 1e-6);
+            QVERIFY(std::abs(browser_content->zoomFactor() - expected_browser_crisp) < 1e-6);
+        }
+    }
+
+    // 8. P2-63: TilesetWidget rejects partial final-row selections across click/drag/Shift+Arrow
+    //    and clears invalid selection in syncCursorToState() when maxTiles shrinks.
+    {
+        State ts_state;
+        QVERIFY(ts_state.setTileTableDirect(
+            State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 18 },
+            std::vector<uint16_t>(18U, uint16_t { 1U })));
+
+        QScrollArea ts_scroll;
+        ts_scroll.resize(160, 200);
+        auto* const tileset_widget = new TilesetWidget;
+        ts_scroll.setWidget(tileset_widget);
+        ts_scroll.setWidgetResizable(true);
+        tileset_widget->setActiveState(&ts_state);
+        tileset_widget->setZoomFactor(2.0, std::nullopt);
+        ts_scroll.show();
+        QApplication::processEvents();
+
+        State::CopyRange range;
+        tileset_widget->getSelectionRange(&range);
+        const int cols = range.sourceRowWidth;
+        QVERIFY(cols >= 3);
+
+        // Set tileCount = cols + 2 so row 0 is full (0..cols-1) and row 1 has only 2 valid tiles.
+        const int initial_tiles = cols + 2;
+        QVERIFY(ts_state.setTileTableDirect(
+            State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, initial_tiles },
+            std::vector<uint16_t>(static_cast<size_t>(initial_tiles), uint16_t { 1U })));
+        tileset_widget->onTilePropertiesUpdated();
+        QApplication::processEvents();
+
+        const auto tile_cell_pt = [](int col, int row) -> QPoint {
+            return QPoint((col * 8 + 4 + 2) * 2, (row * 8 + 4 + 2) * 2);
+        };
+
+        // Select last column of row 0; Shift+click (0, 1) forms bottom-right (cols-1, 1) >= maxTiles -> rejected.
+        QTest::mouseClick(tileset_widget, Qt::LeftButton, Qt::NoModifier, tile_cell_pt(cols - 1, 0));
+        QCOMPARE(ts_state.getTileIndex(), cols - 1);
+        QTest::mouseClick(tileset_widget, Qt::LeftButton, Qt::ShiftModifier, tile_cell_pt(0, 1));
+        QCOMPARE(tileset_widget->buildStampFromSelection().width, 1);
+        QCOMPARE(tileset_widget->buildStampFromSelection().height, 1);
+
+        // Shift+Down from (cols - 1, 0) also rejected.
+        tileset_widget->setFocus();
+        QTest::keyClick(tileset_widget, Qt::Key_Down, Qt::ShiftModifier);
+        QCOMPARE(tileset_widget->buildStampFromSelection().height, 1);
+
+        // Valid 2x2 selection (0, 0)..(1, 1) is accepted.
+        QTest::mouseClick(tileset_widget, Qt::LeftButton, Qt::NoModifier, tile_cell_pt(0, 0));
+        QTest::mouseClick(tileset_widget, Qt::LeftButton, Qt::ShiftModifier, tile_cell_pt(1, 1));
+        QCOMPARE(tileset_widget->buildStampFromSelection().width, 2);
+        QCOMPARE(tileset_widget->buildStampFromSelection().height, 2);
+
+        // Shrinking maxTiles to cols + 1 invalidates (1, 1): syncCursorToState() must clear selection.
+        QVERIFY(ts_state.setTileTableDirect(
+            State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, cols + 1 },
+            std::vector<uint16_t>(static_cast<size_t>(cols + 1), uint16_t { 1U })));
+        tileset_widget->onTilePropertiesUpdated();
+        QApplication::processEvents();
+        QCOMPARE(tileset_widget->buildStampFromSelection().width, 1);
+        QCOMPARE(tileset_widget->buildStampFromSelection().height, 1);
+        if (ts_scroll.windowHandle() != nullptr) {
+            QTest::keyRelease(ts_scroll.windowHandle(), Qt::Key_Shift, Qt::NoModifier);
+        }
+        QTest::mouseMove(tileset_widget, QPoint(1, 1));
+        QApplication::processEvents();
+    }
+
+    // 9. P2-66 & P2-69: BigCharWidget unhandled key does not clobber status bar,
+    //    2x2 brush stroke across PER_CHAR_DEF Multicolor/Hi-Res seam coalesces into 1 undo entry,
+    //    and PIXEL_FILL_MODE keyboard painting uses 1x1 brush.
+    {
+        auto document = std::make_unique<State>();
+        State* const state = document.get();
+        state->setCharacterModeDirect(State::CHARACTER_MODE_MULTICOLOR);
+        state->setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR_DEF);
+        QVERIFY(state->setTilePropertiesDirect(
+            State::TileProperties { QSize(2, 1), 1, State::TILE_LAYOUT_FORMULA, 0 }));
+        // Sub-char 0 (x in 0..7): Multicolor (color 9); Sub-char 1 (x in 8..15): Hi-Res (color 1).
+        state->setColorForPenForChar(State::PEN_FOREGROUND, 9, 0);
+        state->setColorForPenForChar(State::PEN_FOREGROUND, 1, 1);
+        state->setCharIndex(0);
+        state->setSelectedPen(State::PEN_MULTICOLOR1);
+        state->tileClear(0);
+        state->clearUndoStack();
+
+        BigCharWidget* const big_char = main_window->adoptDocument(std::move(document));
+        QVERIFY(big_char != nullptr);
+        big_char->zoomToFit();
+        QApplication::processEvents();
+        QCOMPARE(state->getSelectedPen(), static_cast<int>(State::PEN_MULTICOLOR1));
+
+        // P2-66: Unhandled key (F12) must not fall through and overwrite the status bar.
+        main_window->showMessageOnStatusBar(QStringLiteral("SENTINEL_P2_66"));
+        big_char->setFocus();
+        QTest::keyClick(big_char, Qt::Key_F12);
+        QApplication::processEvents();
+        QCOMPARE(main_window->statusBar()->currentMessage(), QStringLiteral("SENTINEL_P2_66"));
+
+        // P2-69a: 2x2 drag stroke from (2, 2) [Multicolor] -> (6, 2) [straddles MC/Hi-Res seam]
+        // -> (8, 2) [Hi-Res] must coalesce into ONE single undo entry and undo cleanly in one step.
+        big_char->setEditMode(BigCharWidget::PIXEL_PAINT_MODE);
+        big_char->setBrushSize(2);
+        state->clearUndoStack();
+
+        const auto tile_px_to_screen = [big_char](int px_x, int px_y) -> QPointF {
+            const ViewportCanvas::CameraState cam = big_char->cameraState();
+            const QPointF viewport_center(
+                static_cast<qreal>(big_char->width()) * 0.5,
+                static_cast<qreal>(big_char->height()) * 0.5);
+            const QPointF logical(static_cast<qreal>(px_x) + 0.5, static_cast<qreal>(px_y) + 0.5);
+            return viewport_center + (logical - cam.viewCenter) * cam.zoom;
+        };
+
+        const QPointF p22 = tile_px_to_screen(2, 2);
+        const QPointF p62 = tile_px_to_screen(6, 2);
+        const QPointF p82 = tile_px_to_screen(8, 2);
+        QMouseEvent press(
+            QEvent::MouseButtonPress, p22, big_char->mapToGlobal(p22),
+            Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+        QMouseEvent move_seam(
+            QEvent::MouseMove, p62, big_char->mapToGlobal(p62),
+            Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+        QMouseEvent move_hires(
+            QEvent::MouseMove, p82, big_char->mapToGlobal(p82),
+            Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+        QMouseEvent release(
+            QEvent::MouseButtonRelease, p82, big_char->mapToGlobal(p82),
+            Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(big_char, &press);
+        QCoreApplication::sendEvent(big_char, &move_seam);
+        QCoreApplication::sendEvent(big_char, &move_hires);
+        QCoreApplication::sendEvent(big_char, &release);
+        QApplication::processEvents();
+
+        QCOMPARE(state->undoStack()->count(), 1);
+        QCOMPARE(state->tileGetPen(0, QPoint(2, 2)), static_cast<int>(State::PEN_MULTICOLOR1));
+        QCOMPARE(state->tileGetPen(0, QPoint(6, 2)), static_cast<int>(State::PEN_MULTICOLOR1));
+        QCOMPARE(state->tileGetPen(0, QPoint(8, 2)), 1);
+        QCOMPARE(state->tileGetPen(0, QPoint(9, 2)), 1);
+
+        state->undo();
+        QCOMPARE(state->tileGetPen(0, QPoint(2, 2)), 0);
+        QCOMPARE(state->tileGetPen(0, QPoint(6, 2)), 0);
+        QCOMPARE(state->tileGetPen(0, QPoint(8, 2)), 0);
+        QCOMPARE(state->tileGetPen(0, QPoint(9, 2)), 0);
+
+        // P2-69b: Keyboard painting in PIXEL_FILL_MODE must use 1x1 even when brushSize == 2.
+        const QPointF p80 = tile_px_to_screen(8, 0);
+        QMouseEvent move_cursor_80(
+            QEvent::MouseButtonPress, p80, big_char->mapToGlobal(p80),
+            Qt::RightButton, Qt::RightButton, Qt::NoModifier);
+        QMouseEvent release_80(
+            QEvent::MouseButtonRelease, p80, big_char->mapToGlobal(p80),
+            Qt::RightButton, Qt::NoButton, Qt::NoModifier);
+        QCoreApplication::sendEvent(big_char, &move_cursor_80);
+        QCoreApplication::sendEvent(big_char, &release_80);
+        big_char->setEditMode(BigCharWidget::PIXEL_FILL_MODE);
+        big_char->setFocus();
+        QTest::keyClick(big_char, Qt::Key_2);
+        QApplication::processEvents();
+        QCOMPARE(state->tileGetPen(0, QPoint(8, 0)), 1);
+        QCOMPARE(state->tileGetPen(0, QPoint(9, 0)), 0);
+        QCOMPARE(state->tileGetPen(0, QPoint(8, 1)), 0);
+        QCOMPARE(state->tileGetPen(0, QPoint(9, 1)), 0);
     }
 }
 

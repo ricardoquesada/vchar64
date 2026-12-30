@@ -35,6 +35,7 @@ limitations under the License.
 #include <QVariant>
 #include <QVariantAnimation>
 #include <QWidget>
+#include <Qt>
 #include <QtGlobal>
 
 #include "core/navigationinput.h"
@@ -80,9 +81,16 @@ ViewportCanvas::ViewportCanvas(QWidget* parent)
     connect(_navigator, &ViewportNavigator::gestureStarted, this, &ViewportCanvas::onNavigatorGestureStarted);
     connect(_navigator, &ViewportNavigator::gestureEnded, this, &ViewportCanvas::onNavigatorGestureEnded);
     connect(&Preferences::getInstance(), &Preferences::snapZoomToPixelsChanged, this, [this](bool enabled) {
-        if (enabled) {
-            onNavigatorGestureEnded();
+        if (_autoFitActive) {
+            fitToViewport();
+            return;
         }
+        if (!enabled) {
+            return;
+        }
+        const qreal crisp_zoom = vchar64::nav::NearestCrispZoom(
+            _camera.zoom(), devicePixelRatioF(), ViewportCamera::kMinZoom, ViewportCamera::kMaxZoom);
+        animateZoomTo(crisp_zoom, std::nullopt);
     });
 }
 
@@ -207,6 +215,7 @@ bool ViewportCanvas::isInsideContent(const QPointF& screen_px) const
 
 void ViewportCanvas::ensureContentVisible(const QRectF& content_rect)
 {
+    stopSnapAnimation();
     if (_camera.ensureVisible(content_rect, viewportSize(), contentSize(), kViewportMarginPx)) {
         _autoFitActive = false;
         update();
@@ -223,6 +232,7 @@ void ViewportCanvas::resizeEvent(QResizeEvent* event)
 
 void ViewportCanvas::onNavigatorZoomBy(qreal factor, QPointF anchor_px)
 {
+    stopSnapAnimation();
     _autoFitActive = false;
     _zoomBeforeSmartFit.reset();
     _lastGestureAnchor = anchor_px;
@@ -279,6 +289,7 @@ void ViewportCanvas::applyZoom(qreal zoom, std::optional<QPointF> anchor_px)
 
 void ViewportCanvas::fitToViewport()
 {
+    stopSnapAnimation();
     const std::optional<qreal> fit_zoom = _camera.fitZoom(viewportSize(), contentSize(), kViewportMarginPx);
     if (fit_zoom.has_value()) {
         const qreal target_zoom = Preferences::getInstance().getSnapZoomToPixels()

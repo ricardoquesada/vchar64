@@ -86,6 +86,7 @@ private slots:
     void onPanBy(QPointF deltaPx);
     void onSmartZoom(QPointF anchorPx);
     void onGestureEnded();
+    void onSnapZoomToPixelsChanged(bool enabled);
 
 private:
     QPointer<QWidget> _content;

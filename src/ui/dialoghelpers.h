@@ -19,7 +19,8 @@ limitations under the License.
 
 // Shared dialog UI helper primitives for styling muted helper text, rendering
 // native color swatch icons, formatting hexadecimal indices, resolving owning
-// tile colors, and running live-preview palette color pickers (`vchar64_ui`).
+// tile colors, running live-preview palette color pickers, and guarding input
+// Return/Enter key propagation in modal dialogs (`vchar64_ui`).
 
 #include <cstdint>
 #include <functional>
@@ -29,6 +30,7 @@ limitations under the License.
 #include <QString>
 
 QT_BEGIN_NAMESPACE
+class QDialog;
 class QLabel;
 class QWidget;
 QT_END_NAMESPACE
@@ -54,10 +56,14 @@ void ApplyMutedLabelPalette(QLabel* label);
 // hex digits).
 [[nodiscard]] QString FormatHexIndex(int index);
 
-// Resolves an owning tile index for `charIndex` in Formulaic non-interleaved
-// `PER_TILE` mode on `bankIndex` (`-1` = active bank) so charset thumbnails
-// reflect each tile's authentic Color RAM foreground color. Returns `-1` when
-// no formulaic owning tile exists.
+// Resolves an owning tile index for `charIndex` on `bankIndex` (`-1` = active
+// bank) so charset thumbnails and hover readouts reflect each tile's authentic
+// Color RAM foreground color. For Formulaic linear, interleaved, and 2D Sheet
+// layouts, delegates to `State::formulaTileFromCharIndex()` (clamping trailing
+// non-multiple characters to the last tile, matching
+// `DocumentImageRenderer::renderCharset()`). For Arbitrary layout, returns the
+// lowest referencing tile matching the effective character slot, or `-1` when
+// unreferenced or out of range.
 [[nodiscard]] int ResolveOwningTileIndex(
     const State* state,
     int charIndex,
@@ -74,6 +80,13 @@ bool PickLiveColorSwatch(
     const std::function<void()>& onPreviewChanged,
     bool forceRefreshOnUnchangedAccept = false,
     const std::function<void()>& onCancelRestore = { });
+
+// Installs an idempotent, dialog-owned event filter on `dialog` that consumes
+// unmodified Return/Enter (including keypad Enter) key presses bubbling up from
+// focused `QLineEdit` or `QAbstractSpinBox` children after they commit edits,
+// preventing `QDialog` from activating its default accept button unexpectedly.
+// Return/Enter with Control or Meta modifiers passes through unchanged.
+void InstallInputReturnKeyGuard(QDialog* dialog);
 
 } // namespace vchar64::ui
 

@@ -18,6 +18,7 @@ limitations under the License.
 #define VCHAR64_VCHAR64APPLICATION_H_
 
 #include <QApplication>
+#include <QEvent>
 #include <QString>
 #include <QStringList>
 

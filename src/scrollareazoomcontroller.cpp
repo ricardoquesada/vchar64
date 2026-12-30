@@ -26,7 +26,9 @@ limitations under the License.
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QSize>
+#include <QStyle>
 #include <QWidget>
+#include <Qt>
 #include <QtGlobal>
 
 #include "core/navigationinput.h"
@@ -46,6 +48,11 @@ ScrollAreaZoomController::ScrollAreaZoomController(QWidget* content, ZoomableVie
     connect(_navigator, &ViewportNavigator::panBy, this, &ScrollAreaZoomController::onPanBy);
     connect(_navigator, &ViewportNavigator::smartZoomRequested, this, &ScrollAreaZoomController::onSmartZoom);
     connect(_navigator, &ViewportNavigator::gestureEnded, this, &ScrollAreaZoomController::onGestureEnded);
+    connect(
+        &Preferences::getInstance(),
+        &Preferences::snapZoomToPixelsChanged,
+        this,
+        &ScrollAreaZoomController::onSnapZoomToPixelsChanged);
 }
 
 QScrollArea* ScrollAreaZoomController::findEnclosingScrollArea(const QWidget* content)
@@ -80,8 +87,14 @@ std::optional<qreal> ScrollAreaZoomController::fitWidthZoom(const QWidget* conte
         return std::nullopt;
     }
 
-    // Reserve room for the vertical scrollbar so fitting never adds a horizontal one.
-    const int scrollbar_extent = scroll_area->verticalScrollBar()->sizeHint().width();
+    // Reserve room for the vertical scrollbar only when it is currently hidden
+    // (not yet subtracted from viewport()->width()), can appear, and is not transient.
+    const QScrollBar* const vertical_bar = scroll_area->verticalScrollBar();
+    const bool reserve_scrollbar = (vertical_bar != nullptr)
+        && !vertical_bar->isVisible()
+        && (scroll_area->verticalScrollBarPolicy() != Qt::ScrollBarAlwaysOff)
+        && (scroll_area->style()->styleHint(QStyle::SH_ScrollBar_Transient, nullptr, scroll_area) == 0);
+    const int scrollbar_extent = reserve_scrollbar ? vertical_bar->sizeHint().width() : 0;
     const qreal available_width = static_cast<qreal>(scroll_area->viewport()->width() - scrollbar_extent);
     if (available_width <= 0.0) {
         return std::nullopt;
@@ -177,4 +190,21 @@ void ScrollAreaZoomController::onGestureEnded()
         ? std::optional<QPointF>(*_lastAnchorViewport - QPointF(_content->pos()))
         : std::nullopt;
     _view->setZoomFactor(crisp_zoom, anchor_content);
+}
+
+void ScrollAreaZoomController::onSnapZoomToPixelsChanged(bool enabled)
+{
+    if (_content == nullptr) {
+        return;
+    }
+    if (_zoomBeforeSmartFit.has_value()) {
+        _view->zoomToFit();
+        return;
+    }
+    if (!enabled) {
+        return;
+    }
+    const qreal crisp_zoom = vchar64::nav::NearestCrispZoom(
+        _view->zoomFactor(), _content->devicePixelRatioF(), kMinBrowserZoom, kMaxBrowserZoom);
+    _view->setZoomFactor(crisp_zoom, std::nullopt);
 }

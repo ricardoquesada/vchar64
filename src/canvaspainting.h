@@ -70,6 +70,10 @@ struct TileGridPaintParams {
     bool usePerCharColors = false;
     QRgb backgroundRgb = 0;
     QRgb backgroundRgba = 0;
+    // Optional caller-owned single-tile scratch buffer reused by
+    // `RenderTileGridToBuffer()` for room/bank override fallback cells
+    // (falls back to a local `QImage` when null).
+    QImage* roomScratchImage = nullptr;
 };
 
 // Reusable caller-owned scratch images avoiding per-frame heap allocations.

@@ -38,6 +38,7 @@ limitations under the License.
 #include <QMainWindow>
 #include <QMenu>
 #include <QMetaObject>
+#include <QObject>
 #include <QPointer>
 #include <QResizeEvent>
 #include <QSize>
@@ -49,6 +50,8 @@ limitations under the License.
 #include <QToolButton>
 #include <QUndoView>
 #include <QVector>
+#include <QWidget>
+#include <QtGlobal>
 
 #include "fileutils.h"
 #include "mapwidget.h"
@@ -480,6 +483,7 @@ private:
     void watchActiveModalWidget(QWidget* modalWidget);
     void scheduleDeferredExternalPathsFlush();
     void flushDeferredExternalPaths();
+    void clearCopiedMapTracking();
 
     static MainWindow* _instance;
 
@@ -547,7 +551,8 @@ private:
     QPointer<const State> _lastCopiedMapSourceState;
     int _lastCopiedMapBank = -1;
     QString _lastCopiedMapBankName;
-    QByteArray _lastCopiedMapPayload;
+    QByteArray _lastCopiedMapPayloadHash;
+    qsizetype _lastCopiedMapPayloadSize = 0;
     QAction* _actionToggleRoomGrid = nullptr;
     QAction* _actionToggleRoomIndices = nullptr;
     QAction* _actionEditRoomColors = nullptr;

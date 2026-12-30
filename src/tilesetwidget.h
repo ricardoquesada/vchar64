@@ -22,6 +22,11 @@ limitations under the License.
 
 #include <QEvent>
 #include <QImage>
+#include <QKeyEvent>
+#include <QMouseEvent>
+#include <QObject>
+#include <QPaintEvent>
+#include <QPainter>
 #include <QPoint>
 #include <QPointF>
 #include <QPointer>

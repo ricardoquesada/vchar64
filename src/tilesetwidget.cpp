@@ -27,7 +27,6 @@ limitations under the License.
 #include <QColor>
 #include <QEvent>
 #include <QFont>
-#include <QGuiApplication>
 #include <QImage>
 #include <QKeyEvent>
 #include <QMouseEvent>
@@ -46,6 +45,7 @@ limitations under the License.
 #include <QSize>
 #include <QString>
 #include <QWidget>
+#include <Qt>
 #include <QtGlobal>
 
 #include "canvaspainting.h"
@@ -73,6 +73,19 @@ constexpr qreal kMaxSafeWidgetPx = static_cast<qreal>(QWIDGETSIZE_MAX - 1024);
 constexpr int kMaxRelayoutDepth = 2;
 // Zoom changes smaller than this are treated as no-ops.
 constexpr qreal kZoomEpsilon = 1e-9;
+
+// Returns true when every cell in `rect` maps to a valid tile index
+// (`0..max_tiles - 1`), rejecting partial final-row trailing empty slots.
+[[nodiscard]] bool IsSelectionRectWithinMaxTiles(
+    const QRect& rect,
+    int tile_columns,
+    int max_tiles) noexcept
+{
+    if (tile_columns <= 0 || max_tiles <= 0 || !rect.isValid() || rect.left() < 0 || rect.top() < 0) {
+        return false;
+    }
+    return (rect.bottom() * tile_columns + rect.right()) < max_tiles;
+}
 
 // Formats status-bar text for a tileset cell, e.g. "x: 1, y: 0 | Tile: 17 ($11) \"Cactus\" | Tag: 5".
 // Cells beyond the last valid tile (a partially filled final row) show coordinates only.
@@ -747,12 +760,11 @@ void TilesetWidget::mousePressEvent(QMouseEvent* event)
         return;
     }
 
-    const Qt::KeyboardModifiers modifiers = QGuiApplication::keyboardModifiers();
+    const Qt::KeyboardModifiers modifiers = event->modifiers();
     if ((modifiers & Qt::ControlModifier) != 0 && (modifiers & Qt::ShiftModifier) == 0) {
         const int from_tile = state->getTileIndex();
         _selection.clear();
-        if (from_tile != tile_index) {
-            state->swapTiles(from_tile, tile_index);
+        if (from_tile != tile_index && state->swapTiles(from_tile, tile_index)) {
             MainWindow::getInstance()->showMessageOnStatusBar(
                 tr("Swapped Tiles %1 <-> %2")
                     .arg(vchar64::formatIndexDecHex(from_tile))
@@ -763,9 +775,13 @@ void TilesetWidget::mousePressEvent(QMouseEvent* event)
     }
 
     if ((modifiers & Qt::ShiftModifier) != 0) {
-        _selection.dragTo(_cursorPos, cell, _tileColumns, _tileRows);
-        emit stampSelected(buildStampFromSelection());
-        update();
+        vchar64::GridSelection candidate = _selection;
+        candidate.dragTo(_cursorPos, cell, _tileColumns, _tileRows);
+        if (IsSelectionRectWithinMaxTiles(candidate.normalizedRect(_cursorPos), _tileColumns, _maxTiles)) {
+            _selection = candidate;
+            emit stampSelected(buildStampFromSelection());
+            update();
+        }
         return;
     }
 
@@ -811,7 +827,12 @@ void TilesetWidget::mouseMoveEvent(QMouseEvent* event)
         if (!_selection.active && cell == _cursorPos) {
             return;
         }
-        _selection.dragTo(_cursorPos, cell, _tileColumns, _tileRows);
+        vchar64::GridSelection candidate = _selection;
+        candidate.dragTo(_cursorPos, cell, _tileColumns, _tileRows);
+        if (!IsSelectionRectWithinMaxTiles(candidate.normalizedRect(_cursorPos), _tileColumns, _maxTiles)) {
+            return;
+        }
+        _selection = candidate;
         if (_selection.active) {
             emit stampSelected(buildStampFromSelection());
         }
@@ -859,9 +880,7 @@ void TilesetWidget::keyPressEvent(QKeyEvent* event)
     } else if (is_selecting) {
         vchar64::GridSelection candidate = _selection;
         candidate.stepWithShift(_cursorPos, cursor_delta, _tileColumns, _tileRows);
-        const QRect candidate_rect = candidate.normalizedRect(_cursorPos);
-        const int max_selected_tile = candidate_rect.bottom() * _tileColumns + candidate_rect.right();
-        if (max_selected_tile < _maxTiles) {
+        if (IsSelectionRectWithinMaxTiles(candidate.normalizedRect(_cursorPos), _tileColumns, _maxTiles)) {
             _selection = candidate;
             emit stampSelected(buildStampFromSelection());
         }
@@ -1006,6 +1025,12 @@ void TilesetWidget::syncCursorToState(bool columns_changed)
         _cursorPos = QPoint(valid_tile_index % _tileColumns, valid_tile_index / _tileColumns);
     }
     _selection.clampToGrid(_cursorPos, _tileColumns, _tileRows);
+    if (!IsSelectionRectWithinMaxTiles(_selection.normalizedRect(_cursorPos), _tileColumns, _maxTiles)) {
+        _selection.clear();
+        const int synced_tile_index = std::clamp(state->getTileIndex(), 0, std::max(0, _maxTiles - 1));
+        const int safe_columns = std::max(1, _tileColumns);
+        _cursorPos = QPoint(synced_tile_index % safe_columns, synced_tile_index / safe_columns);
+    }
 }
 
 void TilesetWidget::relayoutForViewport(bool preserve_scroll)

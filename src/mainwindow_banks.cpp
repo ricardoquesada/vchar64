@@ -27,6 +27,7 @@ limitations under the License.
 #include <QComboBox>
 #include <QLabel>
 #include <QMenu>
+#include <QObject>
 #include <QPointer>
 #include <QSignalBlocker>
 #include <QSize>
@@ -34,6 +35,7 @@ limitations under the License.
 #include <QStandardItemModel>
 #include <QString>
 #include <QToolButton>
+#include <QWidget>
 
 #include "bigcharwidget.h"
 #include "charsetbanksdialog.h"
@@ -91,13 +93,16 @@ void MainWindow::runCharsetBanksDialog()
     if (!isLiveSessionState(target_state) || !target_state->supportsCharsetBanks()) {
         return;
     }
+    // Every mutator inside CharsetBanksDialog emits `charsetBanksUpdated` or
+    // `activeBankChanged` synchronously via ActiveDocumentRelay, so closing
+    // without edits needs no redundant cache invalidation or dock rebuild.
     CharsetBanksDialog dialog(target_state.data(), this);
     dialog.exec();
-    onCharsetBanksChanged();
 }
 
 void MainWindow::createBankForContext(bool duplicate_current)
 {
+    commitPendingMetadataEdits();
     State* const state = getState();
     if (state == nullptr || !state->supportsCharsetBanks()) {
         return;
@@ -148,6 +153,7 @@ void MainWindow::createBankForContext(bool duplicate_current)
 
 void MainWindow::importCharsetAsBankForContext()
 {
+    commitPendingMetadataEdits();
     const QPointer<State> target_state(getState());
     if (!isLiveSessionState(target_state) || !target_state->supportsCharsetBanks()) {
         return;
@@ -188,17 +194,12 @@ void MainWindow::requestCharacterModeChange(State::CharacterMode mode)
 void MainWindow::onCharsetBanksChanged()
 {
     const State* const state = getState();
-    syncCharsetBankControls();
-    updateCharsetBankActions();
     updateRoomActions();
     syncTerrainSelector(state);
     onTilePropertiesUpdated();
     _ui->charsetWidget->onTilePropertiesUpdated();
-    _ui->charsetWidget->onCharsetUpdated();
     _ui->tilesetWidget->onTilePropertiesUpdated();
-    _ui->tilesetWidget->onCharsetUpdated();
     _ui->tileEditorWidget->onTilePropertiesUpdated();
-    _ui->tileEditorWidget->onCharsetUpdated();
     _ui->mapWidget->update();
 }
 

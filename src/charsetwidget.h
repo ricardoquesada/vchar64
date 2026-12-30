@@ -20,6 +20,11 @@ limitations under the License.
 #include <optional>
 #include <vector>
 
+#include <QEvent>
+#include <QKeyEvent>
+#include <QMouseEvent>
+#include <QPaintEvent>
+#include <QPainter>
 #include <QPoint>
 #include <QPointF>
 #include <QPointer>

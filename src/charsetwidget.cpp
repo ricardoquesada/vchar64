@@ -45,6 +45,7 @@ limitations under the License.
 #include <QScrollArea>
 #include <QSize>
 #include <QString>
+#include <Qt>
 #include <QtEndian>
 #include <QtGlobal>
 
@@ -64,6 +65,16 @@ constexpr int kDefaultCharCount = 256;
 constexpr int kOffset = 2;
 // Zoom changes smaller than this are treated as no-ops.
 constexpr qreal kZoomEpsilon = 1e-9;
+
+// Returns true when every cell in `rect` maps to an active character slot
+// (`0..active_chars - 1`), rejecting partial final-row trailing empty slots.
+[[nodiscard]] bool IsSelectionRectWithinActiveChars(const QRect& rect, int active_chars) noexcept
+{
+    if (active_chars <= 0 || !rect.isValid() || rect.left() < 0 || rect.top() < 0) {
+        return false;
+    }
+    return (rect.bottom() * kColumns + rect.right()) < active_chars;
+}
 
 } // namespace
 
@@ -98,7 +109,8 @@ void CharsetWidget::getSelectionRange(State::CopyRange* copy_range) const
 
 int CharsetWidget::getCursorPos() const noexcept
 {
-    return _cursorPos.y() * kColumns + _cursorPos.x();
+    const QPoint top_left = _selection.normalizedRect(_cursorPos).topLeft();
+    return std::clamp(top_left.y() * kColumns + top_left.x(), 0, std::max(0, activeCharCount() - 1));
 }
 
 std::vector<int> CharsetWidget::selectedCharIndices() const
@@ -317,24 +329,45 @@ void CharsetWidget::paintEvent(QPaintEvent* event)
     painter.setBrush(QColor(0, 0, 0));
     painter.setPen(Qt::NoPen);
 
-    if (_displayGrid) {
-        const int rows = rowCount();
-        QPen grid_pen = painter.pen();
-        grid_pen.setColor(Preferences::getInstance().getGridColor());
-        grid_pen.setStyle(Qt::DashLine);
-        grid_pen.setCosmetic(true);
-        painter.setPen(grid_pen);
+    const int rows = rowCount();
+    const QRect exposed = event->rect();
+    const qreal safe_zoom = (_zoomLevel > 0.0) ? _zoomLevel : 1.0;
+    const qreal exposed_top = static_cast<qreal>(exposed.top()) / safe_zoom;
+    const qreal exposed_bottom = static_cast<qreal>(exposed.top() + exposed.height()) / safe_zoom;
+    const int start_row = std::clamp(
+        static_cast<int>(std::floor((exposed_top - static_cast<qreal>(kOffset)) / 8.0)),
+        0,
+        rows);
+    const int end_row = std::clamp(
+        static_cast<int>(std::ceil((exposed_bottom - static_cast<qreal>(kOffset)) / 8.0)),
+        0,
+        rows);
 
-        for (int row = 0; row <= rows; ++row) {
-            painter.drawLine(
-                QPointF(static_cast<qreal>(kOffset), static_cast<qreal>(row * 8 + kOffset)),
-                QPointF(static_cast<qreal>(kColumns * 8 + kOffset), static_cast<qreal>(row * 8 + kOffset)));
-        }
+    if (_displayGrid && start_row <= end_row) {
+        const qreal content_top = static_cast<qreal>(kOffset);
+        const qreal content_bottom = static_cast<qreal>(rows * 8 + kOffset);
+        if (exposed_bottom >= content_top && exposed_top <= content_bottom) {
+            QPen grid_pen = painter.pen();
+            grid_pen.setColor(Preferences::getInstance().getGridColor());
+            grid_pen.setStyle(Qt::DashLine);
+            grid_pen.setCosmetic(true);
+            painter.setPen(grid_pen);
 
-        for (int col = 0; col <= kColumns; ++col) {
-            painter.drawLine(
-                QPointF(static_cast<qreal>(col * 8 + kOffset), static_cast<qreal>(kOffset)),
-                QPointF(static_cast<qreal>(col * 8 + kOffset), static_cast<qreal>(rows * 8 + kOffset)));
+            const qreal grid_left = static_cast<qreal>(kOffset);
+            const qreal grid_right = static_cast<qreal>(kColumns * 8 + kOffset);
+            for (int row = start_row; row <= end_row; ++row) {
+                const qreal line_y = static_cast<qreal>(row * 8 + kOffset);
+                painter.drawLine(QPointF(grid_left, line_y), QPointF(grid_right, line_y));
+            }
+
+            if (start_row < end_row) {
+                const qreal grid_top = static_cast<qreal>(start_row * 8 + kOffset);
+                const qreal grid_bottom = static_cast<qreal>(end_row * 8 + kOffset);
+                for (int col = 0; col <= kColumns; ++col) {
+                    const qreal line_x = static_cast<qreal>(col * 8 + kOffset);
+                    painter.drawLine(QPointF(line_x, grid_top), QPointF(line_x, grid_bottom));
+                }
+            }
         }
     }
 
@@ -355,29 +388,33 @@ void CharsetWidget::paintEvent(QPaintEvent* event)
     }
 
     if (_displayMaterialVision) {
-        const vchar64::MaterialPalette& material_palette = state->materialPalette();
         const int count = activeCharCount();
-        const bool draw_labels = (_zoomLevel * 8.0) >= 14.0;
-        painter.save();
-        painter.setPen(Qt::NoPen);
-        QFont label_font = painter.font();
-        label_font.setPixelSize(6);
-        label_font.setBold(true);
-        painter.setFont(label_font);
-        for (int char_index = 0; char_index < count; ++char_index) {
-            const QRectF cell_rect(
-                static_cast<qreal>((char_index % kColumns) * 8 + kOffset),
-                static_cast<qreal>((char_index / kColumns) * 8 + kOffset),
-                8.0,
-                8.0);
-            vchar64::ui::PaintMaterialVisionCharCell(
-                painter,
-                cell_rect,
-                state->getCharMaterial(char_index),
-                material_palette,
-                draw_labels);
+        const int first_char = start_row * kColumns;
+        const int last_char = std::min(count, end_row * kColumns);
+        if (first_char < last_char) {
+            const vchar64::MaterialPalette& material_palette = state->materialPalette();
+            const bool draw_labels = (_zoomLevel * 8.0) >= 14.0;
+            painter.save();
+            painter.setPen(Qt::NoPen);
+            QFont label_font = painter.font();
+            label_font.setPixelSize(6);
+            label_font.setBold(true);
+            painter.setFont(label_font);
+            for (int char_index = first_char; char_index < last_char; ++char_index) {
+                const QRectF cell_rect(
+                    static_cast<qreal>((char_index % kColumns) * 8 + kOffset),
+                    static_cast<qreal>((char_index / kColumns) * 8 + kOffset),
+                    8.0,
+                    8.0);
+                vchar64::ui::PaintMaterialVisionCharCell(
+                    painter,
+                    cell_rect,
+                    state->getCharMaterial(char_index),
+                    material_palette,
+                    draw_labels);
+            }
+            painter.restore();
         }
-        painter.restore();
     }
 
     vchar64::ui::PaintGridSelectionMarquee(painter, _selection, _cursorPos, 8, 8, kOffset);
@@ -395,16 +432,19 @@ void CharsetWidget::mousePressEvent(QMouseEvent* event)
     }
 
     const QPoint cell = mapMousePositionToCell(event->pos());
-    const int max_char = std::max(0, activeCharCount() - 1);
-    const int char_index = std::min(cell.x() + cell.y() * kColumns, max_char);
+    const int active_chars = activeCharCount();
+    const int char_index = cell.x() + cell.y() * kColumns;
+    if (char_index < 0 || char_index >= active_chars) {
+        _dragCandidateChar = -1;
+        return;
+    }
 
-    const Qt::KeyboardModifiers modifiers = QGuiApplication::keyboardModifiers();
+    const Qt::KeyboardModifiers modifiers = event->modifiers();
     if ((modifiers & Qt::ControlModifier) != 0 && (modifiers & Qt::ShiftModifier) == 0) {
         const int from_char = _activeState->getCharIndex();
         _dragCandidateChar = -1;
         _selection.clear();
-        if (from_char != char_index) {
-            _activeState->swapChars(from_char, char_index);
+        if (from_char != char_index && _activeState->swapChars(from_char, char_index)) {
             MainWindow::getInstance()->showMessageOnStatusBar(
                 tr("Swapped Chars %1 <-> %2")
                     .arg(vchar64::formatIndexDecHex(from_char))
@@ -415,10 +455,15 @@ void CharsetWidget::mousePressEvent(QMouseEvent* event)
     }
 
     if ((modifiers & Qt::ShiftModifier) != 0) {
-        _selection.dragTo(_cursorPos, cell, kColumns, rowCount());
+        vchar64::GridSelection candidate = _selection;
+        candidate.dragTo(_cursorPos, cell, kColumns, rowCount());
+        if (IsSelectionRectWithinActiveChars(candidate.normalizedRect(_cursorPos), active_chars)) {
+            _selection = candidate;
+        }
         _dragCandidateChar = -1;
     } else {
         _selection.clear();
+        _cursorPos = cell;
         _dragStartPos = event->pos();
         _dragCandidateChar = char_index;
         updateCharIndex(char_index);
@@ -483,8 +528,17 @@ void CharsetWidget::mouseMoveEvent(QMouseEvent* event)
         if (_selection.active
             || (event->modifiers() & Qt::ShiftModifier) != 0
             || drag_distance >= QApplication::startDragDistance()) {
-            _selection.dragTo(_cursorPos, cell, kColumns, rowCount());
-            update();
+            const int active_chars = activeCharCount();
+            const int hovered_char = cell.x() + cell.y() * kColumns;
+            if (hovered_char < 0 || hovered_char >= active_chars) {
+                return;
+            }
+            vchar64::GridSelection candidate = _selection;
+            candidate.dragTo(_cursorPos, cell, kColumns, rowCount());
+            if (IsSelectionRectWithinActiveChars(candidate.normalizedRect(_cursorPos), active_chars)) {
+                _selection = candidate;
+                update();
+            }
         }
     }
 }
@@ -537,7 +591,11 @@ void CharsetWidget::keyPressEvent(QKeyEvent* event)
     if (_selection.active && !is_selecting) {
         _selection.clear();
     } else if (is_selecting) {
-        _selection.stepWithShift(_cursorPos, cursor_delta, kColumns, rows);
+        vchar64::GridSelection candidate = _selection;
+        candidate.stepWithShift(_cursorPos, cursor_delta, kColumns, rows);
+        if (IsSelectionRectWithinActiveChars(candidate.normalizedRect(_cursorPos), activeCharCount())) {
+            _selection = candidate;
+        }
     } else {
         _cursorPos += cursor_delta;
         _cursorPos = QPoint(
@@ -595,6 +653,10 @@ int CharsetWidget::rowCount() const noexcept
 
 void CharsetWidget::updateGeometryMetrics()
 {
+    const int active_chars = activeCharCount();
+    if (_selection.active && !IsSelectionRectWithinActiveChars(_selection.normalizedRect(_cursorPos), active_chars)) {
+        _selection.clear();
+    }
     const int rows = rowCount();
     const QSize next_size(
         static_cast<int>(std::ceil(static_cast<qreal>(kColumns * 8 + kOffset) * _zoomLevel + 1.0)),

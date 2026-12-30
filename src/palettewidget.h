@@ -17,7 +17,10 @@ limitations under the License.
 #ifndef VCHAR64_PALETTEWIDGET_H_
 #define VCHAR64_PALETTEWIDGET_H_
 
+#include <QMouseEvent>
+#include <QPaintEvent>
 #include <QPointer>
+#include <QResizeEvent>
 #include <QSize>
 #include <QWidget>
 

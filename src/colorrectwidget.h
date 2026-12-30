@@ -17,6 +17,8 @@ limitations under the License.
 #ifndef VCHAR64_COLORRECTWIDGET_H_
 #define VCHAR64_COLORRECTWIDGET_H_
 
+#include <QMouseEvent>
+#include <QPaintEvent>
 #include <QPointer>
 #include <QWidget>
 

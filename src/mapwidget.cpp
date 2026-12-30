@@ -21,6 +21,7 @@ limitations under the License.
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <unordered_map>
 #include <utility>
@@ -47,6 +48,7 @@ limitations under the License.
 #include <QRect>
 #include <QRectF>
 #include <QRgb>
+#include <QScopedValueRollback>
 #include <QSize>
 #include <QSizeF>
 #include <QString>
@@ -62,6 +64,7 @@ limitations under the License.
 #include "core/documentimagerenderer.h"
 #include "core/entitylayer.h"
 #include "core/indexformat.h"
+#include "core/keymap.h"
 #include "core/materialpalette.h"
 #include "core/terrainset.h"
 #include "core/tileatlascache.h"
@@ -274,21 +277,22 @@ constexpr qreal kMinRoomBadgeHeightScreenPx = 24.0;
         + tag_suffix;
 }
 
-// Translates an ASCII character to a map screen code, preserving the currently
-// selected tile's 2-bit background bank (bits 7..6) when ECM is active and
-// folding uppercase C64 screen codes (65..90) onto 1..26 for compact <= 64-tile fonts.
-[[nodiscard]] quint8 ResolveTypedMapScreenCode(const State& state, quint8 ascii_code)
+// Translates an ASCII character to a map screen code for `cell_bank`,
+// preserving the currently selected tile's 2-bit background bank (bits 7..6)
+// when ECM is active and folding uppercase C64 Lower/Upper screen codes
+// (65..90) onto 1..26 for compact <= 64-tile fonts.
+[[nodiscard]] quint8 ResolveTypedMapScreenCode(const State& state, quint8 ascii_code, int cell_bank)
 {
-    const int map_bank = state.mapBankIndex();
     quint8 screen_code = utilsAsciiToScreenCode(&state, ascii_code);
-    if (state.characterModeForBank(map_bank) == State::CHARACTER_MODE_EXTENDED_COLOR) {
-        const int bank_source = state.isArbitraryTileLayoutForBank(map_bank)
+    if (state.characterModeForBank(cell_bank) == State::CHARACTER_MODE_EXTENDED_COLOR) {
+        const int bank_source = state.isArbitraryTileLayoutForBank(cell_bank)
             ? state.getCharIndex()
             : state.getTileIndex();
         const quint8 background_bank_bits = static_cast<quint8>(static_cast<unsigned int>(bank_source) & 0xC0U);
         screen_code = static_cast<quint8>((screen_code & 0x3FU) | background_bank_bits);
     } else if (state.getKeyboardMapping() == State::KEYBOARD_MAPPING_C64
-        && state.maxTilesForBank(map_bank) <= 64
+        && state.keyMapConfig().preset == vchar64::KeyMapPreset::kC64LowerScreen
+        && state.maxTilesForBank(cell_bank) <= 64
         && screen_code >= 65U && screen_code <= 90U) {
         screen_code = static_cast<quint8>(screen_code - 64U);
     }
@@ -296,14 +300,26 @@ constexpr qreal kMinRoomBadgeHeightScreenPx = 24.0;
 }
 
 // Ensures the active editing bank matches `cell`'s effective bank on the active
-// map before interactive map editing or right-click eyedropper picking. This
-// keeps active tile selection, tile-count limits, and Tileset/BigChar docks in
-// sync with the edited cell whenever the user was inspecting any different bank.
-void SyncActiveBankForMapCell(State& state, const QPoint& cell)
+// map before interactive map editing or right-click eyedropper picking. Guards
+// `syncing_tile_from_stamp` so bank-switch clamping of `State::_tileIndex` does
+// not overwrite an active brush stamp in `MapWidget::onTileIndexUpdated()`.
+void SyncActiveBankForMapCell(State& state, const QPoint& cell, bool& syncing_tile_from_stamp)
 {
     const int target_bank = state.effectiveBankForCell(cell);
     if (state.activeBankIndex() != target_bank) {
+        const QScopedValueRollback<bool> sync_guard(syncing_tile_from_stamp, true);
         state.setActiveBankIndex(target_bank);
+    }
+}
+
+// Updates `state`'s active Room Grid room while guarding
+// `syncing_tile_from_stamp` so an implicit room-bank switch never wipes an
+// active multi-tile or cross-bank brush stamp.
+void SyncActiveRoomIndex(State& state, int room_index, bool& syncing_tile_from_stamp)
+{
+    if (state.activeRoomIndex() != room_index) {
+        const QScopedValueRollback<bool> sync_guard(syncing_tile_from_stamp, true);
+        state.setActiveRoomIndex(room_index);
     }
 }
 
@@ -447,6 +463,10 @@ void MapWidget::setAnimationPlaying(bool playing)
     } else {
         _animTimer.stop();
         _animFrameTick = 0ULL;
+        _animatedTileLutsByBank.clear();
+        _animatedTileLutsByBank.shrink_to_fit();
+        _animatedTileResolvedMasksByBank.clear();
+        _animatedTileResolvedMasksByBank.shrink_to_fit();
     }
     update();
 }
@@ -457,6 +477,7 @@ void MapWidget::setMode(MapMode mode)
         _mode = mode;
         _draggingContent = false;
         _capturingStamp = false;
+        _stampCaptureButton = Qt::NoButton;
         _draggingRect = false;
         _draggingZone = false;
         _lastPaintedCell = QPoint(-1, -1);
@@ -478,11 +499,10 @@ void MapWidget::setActiveStamp(const vchar64::TileStamp& stamp)
     }
     _activeStamp = stamp;
     if (State* const state = _activeState.data()) {
-        _activeStamp.clampTiles(state->maxTilesForBank(state->mapBankIndex()));
+        _activeStamp.clampTiles(state->maxTilesAcrossBanks());
         if (!_activeStamp.tiles.empty() && state->getTileIndex() != static_cast<int>(_activeStamp.tiles[0])) {
-            _syncingTileFromStamp = true;
+            const QScopedValueRollback<bool> sync_guard(_syncingTileFromStamp, true);
             state->setTileIndex(static_cast<int>(_activeStamp.tiles[0]));
-            _syncingTileFromStamp = false;
         }
     }
     update();
@@ -632,7 +652,7 @@ bool MapWidget::selectRoom(int room_index, bool center_viewport)
     _cursorPos = room_rect.topLeft();
     _selection.active = true;
     _selection.size = room_rect.size();
-    state->setActiveRoomIndex(room_index);
+    SyncActiveRoomIndex(*state, room_index, _syncingTileFromStamp);
     reportSelectionSize();
     if (center_viewport) {
         const int tile_pixel_width = std::max(1, _tileSize.width()) * 8;
@@ -667,6 +687,10 @@ void MapWidget::setActiveState(State* state)
         _tileMicroScratchBuffer = QImage { };
         _zoomedOutScratchBuffer = QImage { };
         _crtScratchBuffer = QImage { };
+        _animatedTileLutsByBank.clear();
+        _animatedTileLutsByBank.shrink_to_fit();
+        _animatedTileResolvedMasksByBank.clear();
+        _animatedTileResolvedMasksByBank.shrink_to_fit();
     } else {
         _atlasCache.markAllDirty();
         if (_animationPlaying) {
@@ -684,6 +708,7 @@ void MapWidget::setActiveState(State* state)
     _draggingMinimap = false;
     _draggingContent = false;
     _capturingStamp = false;
+    _stampCaptureButton = Qt::NoButton;
     _draggingRect = false;
     _draggingZone = false;
     _lastPaintedCell = QPoint(-1, -1);
@@ -757,6 +782,16 @@ void MapWidget::onMapSizeUpdated()
         return;
     }
 
+    _draggingMinimap = false;
+    _draggingContent = false;
+    _capturingStamp = false;
+    _stampCaptureButton = Qt::NoButton;
+    _draggingRect = false;
+    _draggingZone = false;
+    _lastPaintedCell = QPoint(-1, -1);
+    _lastPaintAnchor.reset();
+    _highlightedCells.clear();
+    _commandMergeable = false;
     _mapSize = state->getMapSize();
     _cursorPos = QPoint(
         std::clamp(_cursorPos.x(), 0, std::max(0, _mapSize.width() - 1)),
@@ -772,9 +807,11 @@ void MapWidget::onMapIndexUpdated(int map_index)
 {
     Q_UNUSED(map_index)
     // Reset transient drag/selection state on map switch and refresh map-bank
-    // tile geometry so scrollbars immediately match heterogeneous map banks.
+    // tile geometry so camera bounds immediately match heterogeneous map banks.
+    _draggingMinimap = false;
     _draggingContent = false;
     _capturingStamp = false;
+    _stampCaptureButton = Qt::NoButton;
     _draggingRect = false;
     _draggingZone = false;
     _lastPaintedCell = QPoint(-1, -1);
@@ -1085,38 +1122,53 @@ void MapWidget::paintEvent(QPaintEvent* event)
     const int max_tiles = std::max(1, state->maxTilesForBank(map_bank));
     const int total_banks = std::max(1, state->bankCount());
     const bool has_tile_animations = _animationPlaying && !state->animationSet().tileAnimations.empty();
-    std::vector<std::vector<uint16_t>> animated_tile_luts_by_bank;
+    bool any_resolved_tile_animation = false;
     if (has_tile_animations) {
-        animated_tile_luts_by_bank.resize(static_cast<size_t>(total_banks));
-        for (int bank_index = 0; bank_index < total_banks; ++bank_index) {
-            const int bank_max_tiles = std::max(1, state->maxTilesForBank(bank_index));
-            std::vector<uint16_t>& bank_lut = animated_tile_luts_by_bank[static_cast<size_t>(bank_index)];
-            bank_lut.resize(static_cast<size_t>(bank_max_tiles));
-            std::vector<uint8_t> resolved_mask(static_cast<size_t>(bank_max_tiles), 0U);
-            for (int tile_index = 0; tile_index < bank_max_tiles; ++tile_index) {
-                bank_lut[static_cast<size_t>(tile_index)] = static_cast<uint16_t>(tile_index);
+        _animatedTileLutsByBank.resize(static_cast<size_t>(total_banks));
+        _animatedTileResolvedMasksByBank.resize(static_cast<size_t>(total_banks));
+        for (size_t bank_slot = 0U; bank_slot < _animatedTileLutsByBank.size(); ++bank_slot) {
+            _animatedTileLutsByBank[bank_slot].clear();
+            _animatedTileResolvedMasksByBank[bank_slot].clear();
+        }
+        for (const vchar64::TileAnimation& animation : state->animationSet().tileAnimations) {
+            if (animation.bankIndex < 0
+                || animation.bankIndex >= total_banks
+                || animation.frames.empty()) {
+                continue;
             }
-            for (const vchar64::TileAnimation& animation : state->animationSet().tileAnimations) {
-                if (animation.bankIndex != bank_index
-                    || animation.frames.empty()
-                    || static_cast<int>(animation.sourceTile) >= bank_max_tiles) {
-                    continue;
-                }
-                const size_t slot = static_cast<size_t>(animation.sourceTile);
-                if (resolved_mask[slot] != 0U) {
-                    continue;
-                }
-                resolved_mask[slot] = 1U;
-                bank_lut[slot] = vchar64::ResolveTileAnimation(animation, _animFrameTick);
+            const int bank_max_tiles = std::max(1, state->maxTilesForBank(animation.bankIndex));
+            if (static_cast<int>(animation.sourceTile) >= bank_max_tiles) {
+                continue;
             }
+            const size_t bank_slot = static_cast<size_t>(animation.bankIndex);
+            std::vector<uint16_t>& bank_lut = _animatedTileLutsByBank[bank_slot];
+            std::vector<uint8_t>& resolved_mask = _animatedTileResolvedMasksByBank[bank_slot];
+            if (bank_lut.empty()) {
+                bank_lut.resize(static_cast<size_t>(bank_max_tiles));
+                for (int tile_index = 0; tile_index < bank_max_tiles; ++tile_index) {
+                    bank_lut[static_cast<size_t>(tile_index)] = static_cast<uint16_t>(tile_index);
+                }
+                resolved_mask.assign(static_cast<size_t>(bank_max_tiles), 0U);
+            }
+            const size_t slot = static_cast<size_t>(animation.sourceTile);
+            if (resolved_mask[slot] != 0U) {
+                continue;
+            }
+            resolved_mask[slot] = 1U;
+            bank_lut[slot] = vchar64::ResolveTileAnimation(animation, _animFrameTick);
+            any_resolved_tile_animation = true;
         }
     }
+    const std::vector<std::vector<uint16_t>> empty_tile_luts;
+    const std::vector<std::vector<uint16_t>>& active_tile_luts = any_resolved_tile_animation
+        ? _animatedTileLutsByBank
+        : empty_tile_luts;
     const QColor background_color = Palette::getColor(
         state->getGlobalColorForPen(State::PEN_BACKGROUND));
     const vchar64::ui::TileGridPaintParams grid_params {
         state,
         &_atlasCache,
-        has_tile_animations ? &animated_tile_luts_by_bank : nullptr,
+        any_resolved_tile_animation ? &_animatedTileLutsByBank : nullptr,
         /*isTilesetGrid=*/false,
         map_size,
         start_col,
@@ -1135,6 +1187,7 @@ void MapWidget::paintEvent(QPaintEvent* event)
         use_per_char_colors,
         background_color.rgb(),
         background_color.rgba(),
+        &_tileScratchBuffer,
     };
 
     const bool has_char_cycles = _animationPlaying
@@ -1163,7 +1216,7 @@ void MapWidget::paintEvent(QPaintEvent* event)
                 end_row,
                 tile_width,
                 tile_height,
-                animated_tile_luts_by_bank);
+                active_tile_luts);
             crt_painter.end();
             composited_char_cycles_in_crt = true;
         }
@@ -1201,7 +1254,7 @@ void MapWidget::paintEvent(QPaintEvent* event)
             end_row,
             tile_width,
             tile_height,
-            animated_tile_luts_by_bank);
+            active_tile_luts);
     }
 
     if (_displayGrid) {
@@ -1465,14 +1518,14 @@ void MapWidget::paintEvent(QPaintEvent* event)
                 if (!use_zoomed_out_sampler && visible_stamp_cells > 0
                     && visible_stamp_cells <= kMaxRectPreviewGhostCells) {
                     for (int dest_y = clip_top; dest_y < clip_bottom; ++dest_y) {
-                        const int sy = dest_y - stamp_top;
+                        const int stamp_y = dest_y - stamp_top;
                         for (int dest_x = clip_left; dest_x < clip_right; ++dest_x) {
-                            const int sx = dest_x - stamp_left;
+                            const int stamp_x = dest_x - stamp_left;
                             drawGhostTile(
                                 painter,
                                 *state,
                                 QPoint(dest_x, dest_y),
-                                static_cast<int>(_activeStamp.tileAtWrapped(sx, sy)),
+                                static_cast<int>(_activeStamp.tileAtWrapped(stamp_x, stamp_y)),
                                 use_direct_viewport,
                                 use_micro_thumbnail,
                                 use_per_char_colors,
@@ -1499,11 +1552,14 @@ void MapWidget::paintEvent(QPaintEvent* event)
                     static_cast<qreal>(visible_width * tile_pixel_width),
                     static_cast<qreal>(visible_height * tile_pixel_height)));
             } else {
+                const int hover_tile = _activeStamp.isValid()
+                    ? static_cast<int>(_activeStamp.tiles[0])
+                    : state->getTileIndex();
                 drawGhostTile(
                     painter,
                     *state,
                     *_hoverCell,
-                    state->getTileIndex(),
+                    hover_tile,
                     use_direct_viewport,
                     use_micro_thumbnail,
                     use_per_char_colors,
@@ -1640,14 +1696,14 @@ void MapWidget::mousePressEvent(QMouseEvent* event)
         && (state->activeRoomIndex() >= 0 || state->hasRoomBankOverrides())) {
         const int clicked_room = state->roomIndexForCell(cell);
         if (clicked_room >= 0) {
-            state->setActiveRoomIndex(clicked_room);
+            SyncActiveRoomIndex(*state, clicked_room, _syncingTileFromStamp);
         }
     }
 
     if (_mode == ENTITY_MODE) {
         _cursorPos = cell;
         if (event->button() == Qt::LeftButton) {
-            if ((QGuiApplication::keyboardModifiers() & Qt::ShiftModifier) != 0) {
+            if ((event->modifiers() & Qt::ShiftModifier) != 0) {
                 _zoneStartCell = cell;
                 _zoneCurrentCell = cell;
                 _draggingZone = true;
@@ -1734,18 +1790,21 @@ void MapWidget::mousePressEvent(QMouseEvent* event)
         const bool is_stamp_capture = is_eyedropper
             && (_mode == PAINT_MODE || _mode == RECT_MODE || _mode == FILL_MODE);
         if (is_stamp_capture) {
-            SyncActiveBankForMapCell(*state, cell);
+            SyncActiveBankForMapCell(*state, cell, _syncingTileFromStamp);
             _capturingStamp = true;
+            _stampCaptureButton = event->button();
+            _commandMergeable = false;
             _stampCaptureStart = cell;
             _selection.clear();
             _cursorPos = cell;
             const int picked_tile = state->getTileIndexFromMap(_cursorPos);
             _activeStamp = vchar64::TileStamp::fromSingleTile(
                 static_cast<uint16_t>(std::max(0, picked_tile)));
-            _syncingTileFromStamp = true;
-            state->setTileIndex(picked_tile);
-            _syncingTileFromStamp = false;
-        } else if (!is_eyedropper && (QGuiApplication::keyboardModifiers() & Qt::ShiftModifier) != 0) {
+            {
+                const QScopedValueRollback<bool> sync_guard(_syncingTileFromStamp, true);
+                state->setTileIndex(picked_tile);
+            }
+        } else if (!is_eyedropper && (event->modifiers() & Qt::ShiftModifier) != 0) {
             _selection.dragTo(_cursorPos, cell, _mapSize.width(), _mapSize.height());
         } else {
             _selection.clear();
@@ -1754,13 +1813,15 @@ void MapWidget::mousePressEvent(QMouseEvent* event)
                 // Right-click or Alt+Left-click eyedropper switches to the cell's
                 // bank first and guards `setTileIndex` with `_syncingTileFromStamp`
                 // so tile indices above a previously inspected bank's limit never clamp.
-                SyncActiveBankForMapCell(*state, cell);
+                SyncActiveBankForMapCell(*state, cell, _syncingTileFromStamp);
+                _commandMergeable = false;
                 const int picked_tile = state->getTileIndexFromMap(_cursorPos);
                 _activeStamp = vchar64::TileStamp::fromSingleTile(
                     static_cast<uint16_t>(std::max(0, picked_tile)));
-                _syncingTileFromStamp = true;
-                state->setTileIndex(picked_tile);
-                _syncingTileFromStamp = false;
+                {
+                    const QScopedValueRollback<bool> sync_guard(_syncingTileFromStamp, true);
+                    state->setTileIndex(picked_tile);
+                }
             } else if (_mode != TEXT_MODE) {
                 // Keep Inspect-mode decoupling intact: only push the clicked
                 // cell's tile into the Tileset dock when inspecting its bank.
@@ -1828,7 +1889,8 @@ void MapWidget::mouseDoubleClickEvent(QMouseEvent* event)
     }
 
     const QPoint cell = *clicked_cell;
-    const int space_code = static_cast<int>(ResolveTypedMapScreenCode(*state, 0x20U));
+    const int cell_bank = state->effectiveBankForCell(cell);
+    const int space_code = static_cast<int>(ResolveTypedMapScreenCode(*state, 0x20U, cell_bank));
     if (state->getTileIndexFromMap(cell) == space_code) {
         _cursorPos = cell;
         _selection.clear();
@@ -1928,7 +1990,8 @@ void MapWidget::mouseMoveEvent(QMouseEvent* event)
         return;
     }
 
-    if (_capturingStamp && ((event->buttons() & (Qt::LeftButton | Qt::RightButton)) != 0)) {
+    if (_capturingStamp && _stampCaptureButton != Qt::NoButton
+        && ((event->buttons() & _stampCaptureButton) != 0)) {
         if (!_selection.active && cell == _stampCaptureStart) {
             return;
         }
@@ -1956,15 +2019,13 @@ void MapWidget::mouseMoveEvent(QMouseEvent* event)
             _cursorPos = cell;
             update();
         }
-    } else if ((event->buttons() == Qt::LeftButton
-                   && ((event->modifiers() & Qt::AltModifier) == 0)
-                   && (_mode == SELECT_MODE || _mode == TEXT_MODE))
-        || event->buttons() == Qt::RightButton) {
-        const QPoint anchor = _capturingStamp ? _stampCaptureStart : _cursorPos;
-        if (!_selection.active && cell == anchor) {
+    } else if (event->buttons() == Qt::LeftButton
+        && ((event->modifiers() & Qt::AltModifier) == 0)
+        && (_mode == SELECT_MODE || _mode == TEXT_MODE)) {
+        if (!_selection.active && cell == _cursorPos) {
             return;
         }
-        _selection.dragTo(anchor, cell, _mapSize.width(), _mapSize.height());
+        _selection.dragTo(_cursorPos, cell, _mapSize.width(), _mapSize.height());
         reportSelectionSize();
         update();
     } else if (_mode == PAINT_MODE && (event->buttons() == Qt::LeftButton)) {
@@ -1973,7 +2034,7 @@ void MapWidget::mouseMoveEvent(QMouseEvent* event)
                 && (state->activeRoomIndex() >= 0 || state->hasRoomBankOverrides())) {
                 const int drag_room = state->roomIndexForCell(cell);
                 if (drag_room >= 0 && drag_room != state->activeRoomIndex()) {
-                    state->setActiveRoomIndex(drag_room);
+                    SyncActiveRoomIndex(*state, drag_room, _syncingTileFromStamp);
                 }
             }
             _cursorPos = cell;
@@ -1988,8 +2049,9 @@ void MapWidget::mouseReleaseEvent(QMouseEvent* event)
 {
     event->accept();
     State* const state = _activeState.data();
-    if (_capturingStamp && state != nullptr) {
-        if (_selection.active) {
+    const Qt::MouseButton released_button = event->button();
+    if (_capturingStamp && _stampCaptureButton != Qt::NoButton && released_button == _stampCaptureButton) {
+        if (state != nullptr && _selection.active) {
             const QRect captured_rect = _selection.normalizedRect(_stampCaptureStart);
             if (captured_rect.width() > 1 || captured_rect.height() > 1) {
                 const vchar64::TileStamp stamp = captureMapStamp(*state, captured_rect);
@@ -2001,66 +2063,86 @@ void MapWidget::mouseReleaseEvent(QMouseEvent* event)
             }
             _selection.clear();
             reportSelectionSize();
+        } else if (_selection.active) {
+            _selection.clear();
+            reportSelectionSize();
         }
         _capturingStamp = false;
+        _stampCaptureButton = Qt::NoButton;
         update();
     }
-    if (_draggingRect && state != nullptr) {
-        const QRect rect = InclusiveCellRect(_rectStartCell, _rectCurrentCell);
-        SyncActiveBankForMapCell(*state, rect.topLeft());
-        _activeStamp.clampTiles(state->maxTilesForBank(state->effectiveBankForCell(rect.topLeft())));
-        const bool filled = (QGuiApplication::keyboardModifiers() & Qt::ShiftModifier) == 0;
-        const bool use_fast_rect_fill = filled
-            && !_activeStamp.isMultiTile()
-            && _activeStamp.colors.empty()
-            && _activeStamp.screenColors.empty();
-        if (use_fast_rect_fill) {
-            const int fill_tile = _activeStamp.isValid()
-                ? static_cast<int>(_activeStamp.tiles[0])
-                : state->getTileIndex();
-            state->mapFillRect(rect, fill_tile);
-        } else {
-            const std::vector<QPoint> rect_cells = vchar64::ComputeRectPoints(rect, filled);
-            std::vector<State::MapCellEdit> edits;
-            edits.reserve(rect_cells.size());
-            for (const QPoint& cell : rect_cells) {
-                edits.push_back(makeStampCellEdit(
-                    *state,
-                    cell,
-                    cell.x() - rect.left(),
-                    cell.y() - rect.top(),
-                    _randomStampMode));
+    if (_draggingRect && released_button == Qt::LeftButton) {
+        if (state != nullptr) {
+            const QRect rect = InclusiveCellRect(_rectStartCell, _rectCurrentCell);
+            SyncActiveBankForMapCell(*state, rect.topLeft(), _syncingTileFromStamp);
+            const bool filled = (event->modifiers() & Qt::ShiftModifier) == 0;
+            const bool use_fast_rect_fill = filled
+                && !_activeStamp.isMultiTile()
+                && _activeStamp.colors.empty()
+                && _activeStamp.screenColors.empty();
+            if (use_fast_rect_fill) {
+                const int fill_tile = _activeStamp.isValid()
+                    ? static_cast<int>(_activeStamp.tiles[0])
+                    : state->getTileIndex();
+                state->mapFillRect(rect, fill_tile);
+            } else {
+                const std::vector<QPoint> rect_cells = vchar64::ComputeRectPoints(rect, filled);
+                std::vector<State::MapCellEdit> edits;
+                edits.reserve(rect_cells.size());
+                for (const QPoint& cell : rect_cells) {
+                    edits.push_back(makeStampCellEdit(
+                        *state,
+                        cell,
+                        cell.x() - rect.left(),
+                        cell.y() - rect.top(),
+                        _randomStampMode));
+                }
+                state->mapPaintCells(
+                    edits,
+                    false,
+                    filled ? tr("Draw Filled Rectangle") : tr("Draw Rectangle Outline"));
             }
-            state->mapPaintCells(
-                edits,
-                false,
-                filled ? tr("Draw Filled Rectangle") : tr("Draw Rectangle Outline"));
         }
         _draggingRect = false;
         update();
     }
-    if (_draggingZone && state != nullptr) {
-        const QRect zone_rect = InclusiveCellRect(_zoneStartCell, _zoneCurrentCell);
-        vchar64::MapEntityLayer layer = state->entityLayer();
-        if (layer.zones.size() < vchar64::MapEntityLayer::kMaxZonesPerMap) {
-            vchar64::MapTriggerZone zone;
-            zone.x = static_cast<uint16_t>(std::max(0, zone_rect.x()));
-            zone.y = static_cast<uint16_t>(std::max(0, zone_rect.y()));
-            zone.width = static_cast<uint16_t>(std::max(1, zone_rect.width()));
-            zone.height = static_cast<uint16_t>(std::max(1, zone_rect.height()));
-            zone.tag = static_cast<uint8_t>(layer.zones.size() & 0xFFU);
-            zone.name = tr("Zone %1").arg(layer.zones.size() + 1U);
-            layer.zones.push_back(zone);
-            state->setMapEntityLayer(state->getMapIndex(), layer);
+    if (_draggingZone && released_button == Qt::LeftButton) {
+        if (state != nullptr) {
+            const QRect zone_rect = InclusiveCellRect(_zoneStartCell, _zoneCurrentCell);
+            vchar64::MapEntityLayer layer = state->entityLayer();
+            if (layer.zones.size() < vchar64::MapEntityLayer::kMaxZonesPerMap) {
+                vchar64::MapTriggerZone zone;
+                zone.x = static_cast<uint16_t>(std::max(0, zone_rect.x()));
+                zone.y = static_cast<uint16_t>(std::max(0, zone_rect.y()));
+                zone.width = static_cast<uint16_t>(std::max(1, zone_rect.width()));
+                zone.height = static_cast<uint16_t>(std::max(1, zone_rect.height()));
+                zone.tag = static_cast<uint8_t>(layer.zones.size() & 0xFFU);
+                zone.name = tr("Zone %1").arg(layer.zones.size() + 1U);
+                layer.zones.push_back(zone);
+                state->setMapEntityLayer(state->getMapIndex(), layer);
+            }
         }
         _draggingZone = false;
         update();
     }
-    _commandMergeable = false;
-    _draggingMinimap = false;
-    _draggingContent = false;
-    _draggingZone = false;
-    _lastPaintedCell = QPoint(-1, -1);
+    if (released_button == Qt::LeftButton) {
+        _draggingMinimap = false;
+    }
+    if ((event->buttons() & (Qt::LeftButton | Qt::RightButton)) == Qt::NoButton) {
+        if (_capturingStamp && _selection.active) {
+            _selection.clear();
+            reportSelectionSize();
+            update();
+        }
+        _commandMergeable = false;
+        _draggingMinimap = false;
+        _draggingContent = false;
+        _draggingRect = false;
+        _draggingZone = false;
+        _capturingStamp = false;
+        _stampCaptureButton = Qt::NoButton;
+        _lastPaintedCell = QPoint(-1, -1);
+    }
 }
 
 void MapWidget::leaveEvent(QEvent* event)
@@ -2108,20 +2190,24 @@ void MapWidget::keyPressEvent(QKeyEvent* event)
         break;
     case Qt::Key_Backspace:
     case Qt::Key_Delete: {
-        SyncActiveBankForMapCell(*state, _cursorPos);
-        const int map_bank = state->mapBankIndex();
-        const int raw_space_code = static_cast<int>(ResolveTypedMapScreenCode(*state, 0x20U));
-        const int clear_tile = (raw_space_code >= 0 && raw_space_code < state->maxTilesForBank(map_bank))
+        const bool is_text_backspace = (event->key() == Qt::Key_Backspace
+            && _mode == TEXT_MODE
+            && !_selection.active);
+        if (is_text_backspace && _cursorPos.x() > 0) {
+            // In Text mode, Backspace steps left before clearing so it deletes the
+            // character immediately before the caret rather than the cell ahead of it.
+            _cursorPos.rx() -= 1;
+        }
+        const QPoint target_cell = _selection.active ? selectedCellRect().topLeft() : _cursorPos;
+        SyncActiveBankForMapCell(*state, target_cell, _syncingTileFromStamp);
+        const int cell_bank = state->effectiveBankForCell(target_cell);
+        const int raw_space_code = static_cast<int>(ResolveTypedMapScreenCode(*state, 0x20U, cell_bank));
+        const int clear_tile = (raw_space_code >= 0 && raw_space_code < state->maxTilesForBank(cell_bank))
             ? raw_space_code
             : 0;
         if (_selection.active) {
             state->mapFillRect(selectedCellRect(), clear_tile);
-        } else if (event->key() == Qt::Key_Backspace && _mode == TEXT_MODE) {
-            // In Text mode, Backspace steps left before clearing so it deletes the
-            // character immediately before the caret rather than the cell ahead of it.
-            if (_cursorPos.x() > 0) {
-                _cursorPos.rx() -= 1;
-            }
+        } else if (is_text_backspace) {
             state->mapPaint(_cursorPos, clear_tile, false);
         } else {
             state->mapPaint(_cursorPos, clear_tile, false);
@@ -2196,9 +2282,10 @@ void MapWidget::keyPressEvent(QKeyEvent* event)
         if (latin1_bytes.isEmpty()) {
             return;
         }
-        SyncActiveBankForMapCell(*state, _cursorPos);
+        SyncActiveBankForMapCell(*state, _cursorPos, _syncingTileFromStamp);
+        const int cell_bank = state->effectiveBankForCell(_cursorPos);
         const quint8 ascii_code = static_cast<quint8>(static_cast<unsigned char>(latin1_bytes[0]));
-        const quint8 screen_code = ResolveTypedMapScreenCode(*state, ascii_code);
+        const quint8 screen_code = ResolveTypedMapScreenCode(*state, ascii_code, cell_bank);
         state->mapPaint(_cursorPos, static_cast<int>(screen_code), false);
         cursor_delta = { +1, 0 };
         break;
@@ -2244,10 +2331,12 @@ void MapWidget::keyPressEvent(QKeyEvent* event)
 
     if ((_mode == PAINT_MODE || _mode == SELECT_MODE) && space_pressed) {
         if (!_highlightedCells.empty()) {
-            SyncActiveBankForMapCell(*state, _highlightedCells.front());
+            SyncActiveBankForMapCell(*state, _highlightedCells.front(), _syncingTileFromStamp);
             std::vector<State::MapCellEdit> edits;
             edits.reserve(_highlightedCells.size());
-            const uint16_t replacement = static_cast<uint16_t>(std::max(0, state->getTileIndex()));
+            const uint16_t replacement = _activeStamp.isValid()
+                ? _activeStamp.tiles[0]
+                : static_cast<uint16_t>(std::max(0, state->getTileIndex()));
             for (const QPoint& cell : _highlightedCells) {
                 edits.push_back(MakeCellEdit(*state, cell, replacement));
             }
@@ -2270,7 +2359,7 @@ void MapWidget::keyReleaseEvent(QKeyEvent* event)
     event->accept();
     if ((event->modifiers() & Qt::AltModifier) == 0) {
         if (State* state = _activeState.data()) {
-            SyncActiveBankForMapCell(*state, _cursorPos);
+            SyncActiveBankForMapCell(*state, _cursorPos, _syncingTileFromStamp);
             state->mapPaint(_cursorPos, _altValue, false);
             _cursorPos += { +1, 0 };
             _cursorPos = QPoint(
@@ -2387,7 +2476,7 @@ void MapWidget::syncActiveRoomFromCursor()
     }
     const int room_index = state->roomIndexForCell(_cursorPos);
     if (room_index >= 0) {
-        state->setActiveRoomIndex(room_index);
+        SyncActiveRoomIndex(*state, room_index, _syncingTileFromStamp);
     }
 }
 
@@ -2551,9 +2640,9 @@ vchar64::TileStamp MapWidget::captureMapStamp(const State& state, const QRect& r
     }
 
     size_t cell_index = 0U;
-    for (int y = clipped.top(); y <= clipped.bottom(); ++y) {
-        for (int x = clipped.left(); x <= clipped.right(); ++x) {
-            const QPoint cell(x, y);
+    for (int cell_y = clipped.top(); cell_y <= clipped.bottom(); ++cell_y) {
+        for (int cell_x = clipped.left(); cell_x <= clipped.right(); ++cell_x) {
+            const QPoint cell(cell_x, cell_y);
             stamp.tiles[cell_index] = static_cast<uint16_t>(std::max(0, state.getTileIndexFromMap(cell)));
             if (capture_colors) {
                 stamp.colors[cell_index] = static_cast<uint8_t>(state.getColorFromMap(cell) & 0x0F);
@@ -2584,13 +2673,13 @@ void MapWidget::appendStampEdits(
         return;
     }
 
-    for (int sy = 0; sy < _activeStamp.height; ++sy) {
-        for (int sx = 0; sx < _activeStamp.width; ++sx) {
-            const QPoint dest_cell(origin.x() + sx, origin.y() + sy);
+    for (int stamp_y = 0; stamp_y < _activeStamp.height; ++stamp_y) {
+        for (int stamp_x = 0; stamp_x < _activeStamp.width; ++stamp_x) {
+            const QPoint dest_cell(origin.x() + stamp_x, origin.y() + stamp_y);
             if (!state.isValidMapCoord(dest_cell)) {
                 continue;
             }
-            out_edits->push_back(makeStampCellEdit(state, dest_cell, sx, sy, false));
+            out_edits->push_back(makeStampCellEdit(state, dest_cell, stamp_x, stamp_y, false));
         }
     }
 }
@@ -2625,8 +2714,7 @@ State::MapCellEdit MapWidget::makeStampCellEdit(
 
 void MapWidget::paintStampAt(State& state, const QPoint& origin, bool mergeable)
 {
-    SyncActiveBankForMapCell(state, origin);
-    _activeStamp.clampTiles(state.maxTilesForBank(state.effectiveBankForCell(origin)));
+    SyncActiveBankForMapCell(state, origin, _syncingTileFromStamp);
     const bool shift_line = !mergeable
         && ((QGuiApplication::keyboardModifiers() & Qt::ShiftModifier) != 0)
         && _lastPaintAnchor.has_value()
@@ -2645,7 +2733,16 @@ void MapWidget::paintStampAt(State& state, const QPoint& origin, bool mergeable)
     }
 
     if (!_activeStamp.isMultiTile()) {
-        state.mapPaint(origin, state.getTileIndex(), mergeable);
+        const int cell_bank = state.effectiveBankForCell(origin);
+        const int max_tile = std::max(0, state.maxTilesForBank(cell_bank) - 1);
+        const int paint_tile = _activeStamp.isValid()
+            ? std::clamp(static_cast<int>(_activeStamp.tiles[0]), 0, max_tile)
+            : state.getTileIndex();
+        if (state.getTileIndex() != paint_tile) {
+            const QScopedValueRollback<bool> sync_guard(_syncingTileFromStamp, true);
+            state.setTileIndex(paint_tile);
+        }
+        state.mapPaint(origin, paint_tile, mergeable);
         _lastPaintAnchor = origin;
         return;
     }
@@ -2662,8 +2759,7 @@ void MapWidget::paintStampAt(State& state, const QPoint& origin, bool mergeable)
 
 void MapWidget::floodFillAt(State& state, const QPoint& cell)
 {
-    SyncActiveBankForMapCell(state, cell);
-    _activeStamp.clampTiles(state.maxTilesForBank(state.effectiveBankForCell(cell)));
+    SyncActiveBankForMapCell(state, cell, _syncingTileFromStamp);
     if (_activeStamp.isMultiTile()) {
         const uint16_t target_tile = static_cast<uint16_t>(state.getTileIndexFromMap(cell));
         const uint16_t sentinel = static_cast<uint16_t>((target_tile == 0U) ? 1U : 0U);
@@ -2684,12 +2780,21 @@ void MapWidget::floodFillAt(State& state, const QPoint& cell)
         return;
     }
 
-    state.mapFill(cell, state.getTileIndex());
+    const int cell_bank = state.effectiveBankForCell(cell);
+    const int max_tile = std::max(0, state.maxTilesForBank(cell_bank) - 1);
+    const int fill_tile = _activeStamp.isValid()
+        ? std::clamp(static_cast<int>(_activeStamp.tiles[0]), 0, max_tile)
+        : state.getTileIndex();
+    if (state.getTileIndex() != fill_tile) {
+        const QScopedValueRollback<bool> sync_guard(_syncingTileFromStamp, true);
+        state.setTileIndex(fill_tile);
+    }
+    state.mapFill(cell, fill_tile);
 }
 
 bool MapWidget::paintTerrainAt(State& state, const QPoint& cell, bool erase, bool mergeable)
 {
-    SyncActiveBankForMapCell(state, cell);
+    SyncActiveBankForMapCell(state, cell, _syncingTileFromStamp);
     const int cell_bank = state.effectiveBankForCell(cell);
     const std::vector<vchar64::TerrainSet>& sets = state.terrainSets();
     if (sets.empty()
@@ -2727,6 +2832,12 @@ bool MapWidget::paintTerrainAt(State& state, const QPoint& cell, bool erase, boo
               1,
               static_cast<int>(active_set.terrains.size())));
 
+    std::function<bool(QPoint)> domain_predicate;
+    if (state.hasRoomBankOverrides()) {
+        domain_predicate = [&state, cell_bank](QPoint coord) {
+            return state.effectiveBankForCell(coord) == cell_bank;
+        };
+    }
     const std::vector<vchar64::TerrainCellUpdate> updates = vchar64::ComputeTerrainPaintUpdates(
         state.map(),
         state.getMapSize(),
@@ -2734,7 +2845,8 @@ bool MapWidget::paintTerrainAt(State& state, const QPoint& cell, bool erase, boo
         active_set,
         cell,
         terrain_id,
-        erase);
+        erase,
+        domain_predicate);
     if (updates.empty()) {
         return false;
     }
@@ -2900,7 +3012,7 @@ void MapWidget::paintMaterialVision(
                     first_row + static_cast<int>(sub_y_offset / static_cast<int64_t>(tile_height)),
                     first_row,
                     last_row);
-                const int sy = static_cast<int>(sub_y_offset % static_cast<int64_t>(tile_height));
+                const int sub_y = static_cast<int>(sub_y_offset % static_cast<int64_t>(tile_height));
                 QRgb* const scanline = static_cast<QRgb*>(
                     static_cast<void*>(_zoomedOutScratchBuffer.scanLine(sample_y)));
                 for (int sample_x = 0; sample_x < sample_width; ++sample_x) {
@@ -2910,13 +3022,13 @@ void MapWidget::paintMaterialVision(
                         first_col + static_cast<int>(sub_x_offset / static_cast<int64_t>(tile_width)),
                         first_col,
                         last_col);
-                    const int sx = static_cast<int>(sub_x_offset % static_cast<int64_t>(tile_width));
+                    const int sub_x = static_cast<int>(sub_x_offset % static_cast<int64_t>(tile_width));
                     const QPoint cell(col, row);
                     const int cell_bank = (state.bankCount() > 1)
                         ? state.effectiveBankForCell(cell)
                         : state.mapBankIndex();
                     const int tile_index = state.getTileIndexFromMap(cell);
-                    const int char_index = state.getTileCharIndexForBank(cell_bank, tile_index, sx, sy);
+                    const int char_index = state.getTileCharIndexForBank(cell_bank, tile_index, sub_x, sub_y);
                     if (char_index < 0) {
                         scanline[sample_x] = 0U;
                         continue;
@@ -2951,16 +3063,16 @@ void MapWidget::paintMaterialVision(
             const int tile_index = state.getTileIndexFromMap(cell);
             const int base_x = col * tile_pixel_width;
             const int base_y = row * tile_pixel_height;
-            for (int sy = 0; sy < tile_height; ++sy) {
-                for (int sx = 0; sx < tile_width; ++sx) {
-                    const int char_index = state.getTileCharIndexForBank(cell_bank, tile_index, sx, sy);
+            for (int sub_y = 0; sub_y < tile_height; ++sub_y) {
+                for (int sub_x = 0; sub_x < tile_width; ++sub_x) {
+                    const int char_index = state.getTileCharIndexForBank(cell_bank, tile_index, sub_x, sub_y);
                     if (char_index < 0) {
                         continue;
                     }
                     const uint8_t material_id = state.getCharMaterialInBank(cell_bank, char_index);
                     const QRectF char_rect(
-                        static_cast<qreal>(base_x + sx * 8),
-                        static_cast<qreal>(base_y + sy * 8),
+                        static_cast<qreal>(base_x + sub_x * 8),
+                        static_cast<qreal>(base_y + sub_y * 8),
                         8.0,
                         8.0);
                     vchar64::ui::PaintMaterialVisionCharCell(
@@ -3010,11 +3122,11 @@ void MapWidget::paintHighlightedCells(
         const int sample_width = std::clamp(
             static_cast<int>(std::ceil(static_cast<qreal>(span_cols * tile_pixel_width) * zoomFactor())),
             1,
-            kMaxHighlightScratchDimensionPx);
+            std::min(span_cols, kMaxHighlightScratchDimensionPx));
         const int sample_height = std::clamp(
             static_cast<int>(std::ceil(static_cast<qreal>(span_rows * tile_pixel_height) * zoomFactor())),
             1,
-            kMaxHighlightScratchDimensionPx);
+            std::min(span_rows, kMaxHighlightScratchDimensionPx));
         if (vchar64::ui::EnsureCanvasScratchBuffer(_zoomedOutScratchBuffer, sample_width, sample_height)) {
             _zoomedOutScratchBuffer.fill(0U);
             const QRgb highlight_pixel = qPremultiply(QColor(255, 200, 52, 168).rgba());
@@ -3169,13 +3281,13 @@ void MapWidget::paintRoomGrid(
                         State::PEN_MULTICOLOR1,
                         State::PEN_MULTICOLOR2,
                     };
-                    for (size_t s = 0U; s < swatch_pens.size(); ++s) {
+                    for (size_t swatch_index = 0U; swatch_index < swatch_pens.size(); ++swatch_index) {
                         const QColor swatch = Palette::getColor(
-                            room_override->penColors[static_cast<size_t>(swatch_pens[s])] & 0x0FU);
+                            room_override->penColors[static_cast<size_t>(swatch_pens[swatch_index])] & 0x0FU);
                         painter.setBrush(swatch);
                         painter.setPen(QColor(255, 255, 255, 160));
                         painter.drawRect(QRectF(
-                            swatch_start_x + static_cast<qreal>(s) * 4.0,
+                            swatch_start_x + static_cast<qreal>(swatch_index) * 4.0,
                             badge_rect.top() + 3.0,
                             3.0,
                             4.0));
@@ -3298,9 +3410,9 @@ void MapWidget::paintCycledCharsetOverlay(
             }
             if (cached_tile_state == 0U) {
                 bool tile_has_cycled = false;
-                for (int sy = 0; sy < tile_height && !tile_has_cycled; ++sy) {
-                    for (int sx = 0; sx < tile_width; ++sx) {
-                        const int char_index = state.getTileCharIndexForBank(cell_bank, tile_index, sx, sy);
+                for (int sub_y = 0; sub_y < tile_height && !tile_has_cycled; ++sub_y) {
+                    for (int sub_x = 0; sub_x < tile_width; ++sub_x) {
+                        const int char_index = state.getTileCharIndexForBank(cell_bank, tile_index, sub_x, sub_y);
                         if (char_index < 0 || char_index >= bank_chars) {
                             continue;
                         }
@@ -3325,9 +3437,9 @@ void MapWidget::paintCycledCharsetOverlay(
                 : -1;
             const int cell_room = state.roomIndexForCell(cell);
 
-            for (int sy = 0; sy < tile_height; ++sy) {
-                for (int sx = 0; sx < tile_width; ++sx) {
-                    const int char_index = state.getTileCharIndexForBank(cell_bank, tile_index, sx, sy);
+            for (int sub_y = 0; sub_y < tile_height; ++sub_y) {
+                for (int sub_x = 0; sub_x < tile_width; ++sub_x) {
+                    const int char_index = state.getTileCharIndexForBank(cell_bank, tile_index, sub_x, sub_y);
                     if (char_index < 0 || char_index >= bank_chars) {
                         continue;
                     }
@@ -3363,8 +3475,8 @@ void MapWidget::paintCycledCharsetOverlay(
                     }
 
                     const QRectF dest_rect(
-                        static_cast<qreal>(col * tile_pixel_width + sx * 8),
-                        static_cast<qreal>(row * tile_pixel_height + sy * 8),
+                        static_cast<qreal>(col * tile_pixel_width + sub_x * 8),
+                        static_cast<qreal>(row * tile_pixel_height + sub_y * 8),
                         8.0,
                         8.0);
                     painter.drawImage(dest_rect, rendered_it->second);

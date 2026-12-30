@@ -21,6 +21,7 @@ limitations under the License.
 #include <cmath>
 #include <cstddef>
 #include <optional>
+#include <vector>
 
 #include <QByteArray>
 #include <QColor>
@@ -34,7 +35,6 @@ limitations under the License.
 #include <QImage>
 #include <QKeyEvent>
 #include <QLatin1Char>
-#include <QList>
 #include <QMimeData>
 #include <QMouseEvent>
 #include <QPaintEvent>
@@ -47,7 +47,6 @@ limitations under the License.
 #include <QRectF>
 #include <QSizeF>
 #include <QString>
-#include <QUndoStack>
 #include <QWidget>
 #include <Qt>
 #include <QtEndian>
@@ -780,7 +779,7 @@ void BigCharWidget::keyPressEvent(QKeyEvent* event)
         break;
     default:
         QWidget::keyPressEvent(event);
-        break;
+        return;
     }
 
     _cursorPos = QPoint(
@@ -1135,12 +1134,13 @@ bool BigCharWidget::paintPixel(int pixel_x, int pixel_y, int pen, bool mergeable
         return false;
     }
 
+    const int effective_brush_size = (_editMode == PIXEL_PAINT_MODE) ? _brushSize : 1;
     const int tile_pixel_width = _tileProperties.size.width() * 8;
     const int tile_pixel_height = _tileProperties.size.height() * 8;
     const bool is_multicolor = IsSubCellMulticolor(*_state, _tileIndex, pixel_x, pixel_y);
     const int step_x = is_multicolor ? 2 : 1;
 
-    if (_brushSize <= 1) {
+    if (effective_brush_size <= 1) {
         int effective_pen = pen;
         int target_tile_pen = pen;
         if (!is_multicolor) {
@@ -1162,11 +1162,11 @@ bool BigCharWidget::paintPixel(int pixel_x, int pixel_y, int pen, bool mergeable
 
     const int hires_pen = _state->isBackgroundPen(pen) ? State::PEN_BACKGROUND : State::PEN_FOREGROUND;
     const int hires_target_pen = _state->isBackgroundPen(pen) ? 0 : 1;
-    QList<QPoint> primary_points;
-    QList<QPoint> secondary_points;
+    std::vector<State::TilePixelPenEdit> edits;
+    edits.reserve(static_cast<size_t>(effective_brush_size * effective_brush_size));
     const int base_x = is_multicolor ? (pixel_x & ~1) : pixel_x;
-    for (int dy = 0; dy < _brushSize; ++dy) {
-        for (int dx = 0; dx < _brushSize; ++dx) {
+    for (int dy = 0; dy < effective_brush_size; ++dy) {
+        for (int dx = 0; dx < effective_brush_size; ++dx) {
             const int target_x = base_x + dx * step_x;
             const int target_y = pixel_y + dy;
             if (target_x < 0 || target_x >= tile_pixel_width || target_y < 0 || target_y >= tile_pixel_height) {
@@ -1178,34 +1178,23 @@ bool BigCharWidget::paintPixel(int pixel_x, int pixel_y, int pen, bool mergeable
             if (_state->tileGetPen(_tileIndex, point) == target_tile_pen) {
                 continue;
             }
-            const int cell_pen = cell_multicolor ? pen : hires_pen;
-            if (cell_pen == pen) {
-                if (!primary_points.contains(point)) {
-                    primary_points.append(point);
-                }
-            } else if (!secondary_points.contains(point)) {
-                secondary_points.append(point);
+            const bool duplicate = std::any_of(
+                edits.begin(),
+                edits.end(),
+                [&point](const State::TilePixelPenEdit& existing) {
+                    return existing.point == point;
+                });
+            if (duplicate) {
+                continue;
             }
+            const int cell_pen = cell_multicolor ? pen : hires_pen;
+            edits.push_back(State::TilePixelPenEdit { point, cell_pen });
         }
     }
-    if (primary_points.isEmpty() && secondary_points.isEmpty()) {
+    if (edits.empty()) {
         return false;
     }
-    if (!primary_points.isEmpty() && !secondary_points.isEmpty()) {
-        QUndoStack* const undo_stack = _state->getUndoStack();
-        if (undo_stack != nullptr) {
-            undo_stack->beginMacro(tr("Paint Tile"));
-        }
-        _state->tilePaintPixels(_tileIndex, primary_points, pen, false);
-        _state->tilePaintPixels(_tileIndex, secondary_points, hires_pen, false);
-        if (undo_stack != nullptr) {
-            undo_stack->endMacro();
-        }
-    } else if (!primary_points.isEmpty()) {
-        _state->tilePaintPixels(_tileIndex, primary_points, pen, mergeable);
-    } else {
-        _state->tilePaintPixels(_tileIndex, secondary_points, hires_pen, mergeable);
-    }
+    _state->tilePaintPixels(_tileIndex, edits, mergeable);
     update();
     return true;
 }

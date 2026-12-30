@@ -345,11 +345,14 @@ void RenderTileGridToBuffer(
     }
 
     QPainter buffer_painter(&target_buffer);
-    QImage room_tile_scratch;
+    QImage fallback_room_tile_scratch;
+    QImage* const room_tile_scratch = (params.roomScratchImage != nullptr)
+        ? params.roomScratchImage
+        : &fallback_room_tile_scratch;
     BlitTileGridWithAtlas(
         buffer_painter,
         params,
-        &room_tile_scratch,
+        room_tile_scratch,
         params.startCol,
         params.startRow,
         /*allow_micro_thumbnail=*/false);
@@ -413,6 +416,12 @@ void PaintTileGridNonCrt(
                 const int tile_index = ResolveGridCellTile(params, cell, cell_bank);
                 if (tile_index < 0) {
                     scanline[sample_x] = params.backgroundRgb;
+                } else if (params.isTilesetGrid) {
+                    scanline[sample_x] = DocumentImageRenderer::sampleTileCenterPixelForBank(
+                        *params.state,
+                        cell_bank,
+                        tile_index,
+                        -1);
                 } else {
                     scanline[sample_x] = DocumentImageRenderer::sampleTileCenterPixel(
                         *params.state,

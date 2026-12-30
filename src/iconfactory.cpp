@@ -25,6 +25,7 @@ limitations under the License.
 #include <QPixmap>
 #include <QPointF>
 #include <QRectF>
+#include <Qt>
 #include <QtGlobal>
 
 namespace {

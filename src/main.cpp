@@ -32,6 +32,7 @@ limitations under the License.
 #include <QStringList>
 #include <QTranslator>
 #include <Qt>
+#include <QtGlobal>
 
 #include "autoupdater.h"
 #include "mainwindow.h"

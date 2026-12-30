@@ -16,6 +16,8 @@ limitations under the License.
 
 #include "welcomewidget.h"
 
+#include <algorithm>
+
 #include <QFileInfo>
 #include <QFont>
 #include <QFrame>
@@ -67,7 +69,13 @@ WelcomeWidget::WelcomeWidget(QWidget* parent)
     title_column->setSpacing(2);
     auto* const title_label = new QLabel(QStringLiteral("VChar64"), card);
     QFont title_font = title_label->font();
-    title_font.setPointSize(title_font.pointSize() + 8);
+    if (title_font.pointSize() > 0) {
+        title_font.setPointSize(title_font.pointSize() + 8);
+    } else if (title_font.pixelSize() > 0) {
+        title_font.setPixelSize(std::max(title_font.pixelSize() + 8, (title_font.pixelSize() * 3) / 2));
+    } else {
+        title_font.setPointSize(20);
+    }
     title_font.setBold(true);
     title_label->setFont(title_font);
     auto* const subtitle_label = new QLabel(tr("Commodore 64 Charset, Tileset & Map Editor"), card);

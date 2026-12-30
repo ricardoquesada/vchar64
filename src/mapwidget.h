@@ -37,6 +37,7 @@ limitations under the License.
 #include <QSizeF>
 #include <QTimer>
 #include <QWidget>
+#include <Qt>
 
 #include "core/gridselection.h"
 #include "core/tileatlascache.h"
@@ -340,6 +341,7 @@ private:
     bool _draggingMinimap = false;
     bool _draggingContent = false;
     bool _capturingStamp = false;
+    Qt::MouseButton _stampCaptureButton = Qt::NoButton;
     bool _draggingRect = false;
     bool _draggingZone = false;
     bool _randomStampMode = false;
@@ -370,6 +372,10 @@ private:
     QTimer _animTimer;
     bool _animationPlaying = false;
     uint64_t _animFrameTick = 0ULL;
+    // Reusable per-frame animated tile LUT storage (allocated lazily only for
+    // banks that actually define at least one tile animation).
+    std::vector<std::vector<uint16_t>> _animatedTileLutsByBank;
+    std::vector<std::vector<uint8_t>> _animatedTileResolvedMasksByBank;
 };
 
 #endif // VCHAR64_MAPWIDGET_H_

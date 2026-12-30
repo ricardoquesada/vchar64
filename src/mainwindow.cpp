@@ -14,10 +14,10 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ****************************************************************************/
 
-// Implementation of the MDI MainWindow shell, DocumentSession RAII lifecycle,
+// Implementation of the tabbed MainWindow shell, DocumentSession RAII lifecycle,
 // and ClipboardCodec integration.
 //
-// Key MDI invariants:
+// Key document-session invariants:
 // - O(1) Active-Document Relay: wireActiveDocumentRelay() binds all global
 //   docks, color swatches, QUndoView, and ServerPreview once to _activeRelay,
 //   eliminating cross-tab repaint pollution and N x M signal growth.
@@ -27,7 +27,7 @@ limitations under the License.
 //   8), and project loads.
 // - Target-Explicit Save/Close: saveDocument(State*), saveAsDocument(State*),
 //   and closeAllDocuments() operate explicitly on the target session rather
-//   than assuming activeSubWindow().
+//   than assuming the current _documentTabBar tab.
 
 #include "mainwindow.h"
 #include "ui_mainwindow.h"
@@ -50,6 +50,7 @@ limitations under the License.
 #include <QColor>
 #include <QComboBox>
 #include <QCoreApplication>
+#include <QCryptographicHash>
 #include <QDateTime>
 #include <QDebug>
 #include <QDesktopServices>
@@ -310,6 +311,37 @@ void SetActionTips(QAction* action, const QString& tip)
     return nullptr;
 }
 
+// Returns the document tab title derived from `file_info`, preserving dots in
+// multi-dot stems (e.g. `game.v2.vchar64proj` -> `game.v2`) and falling back to
+// `fileName()` for dotfiles whose `completeBaseName()` is empty.
+[[nodiscard]] QString DocumentTitleFromFileInfo(const QFileInfo& file_info)
+{
+    const QString stem = file_info.completeBaseName();
+    return stem.isEmpty() ? file_info.fileName() : stem;
+}
+
+// Returns true when `pen` maps to a global/room VIC-II register under
+// `(mode, fg_mode)`, mirroring `State::isRoomRegisterPen()`.
+[[nodiscard]] bool IsRoomRegisterPenForMode(
+    int pen,
+    State::CharacterMode mode,
+    State::ForegroundColorMode fg_mode) noexcept
+{
+    if (pen < 0 || pen >= State::PEN_MAX) {
+        return false;
+    }
+    if (pen == State::PEN_BACKGROUND || pen == State::PEN_BACKGROUND3) {
+        return true;
+    }
+    if (pen == State::PEN_FOREGROUND) {
+        return fg_mode == State::FOREGROUND_COLOR_GLOBAL;
+    }
+    if (State::isBitmapMode(mode)) {
+        return fg_mode == State::FOREGROUND_COLOR_GLOBAL;
+    }
+    return true;
+}
+
 } // namespace
 
 MainWindow* MainWindow::_instance = nullptr;
@@ -441,7 +473,7 @@ bool MainWindow::saveAsDocument(State* target_state)
 
     const QFileInfo saved_info(filename);
     Preferences::getInstance().setLastDirectory(Preferences::FileDialogKind::Project, saved_info.absolutePath());
-    setDocumentPathAndTitle(guarded_state.data(), saved_info.filePath(), saved_info.baseName());
+    setDocumentPathAndTitle(guarded_state.data(), saved_info.filePath(), DocumentTitleFromFileInfo(saved_info));
 
     setRecentFile(filename);
     updateWindowModifiedFlag();
@@ -473,6 +505,9 @@ bool MainWindow::closeDocument(int index)
     // remains alive on the stack until observers finish detaching.
     DocumentSession closing_session = std::move(_sessions[static_cast<size_t>(current_index)]);
     const bool was_active = (_activeRelay->activeState() == closing_session.state.get());
+    if (_lastCopiedMapSourceState == closing_session.state.get()) {
+        clearCopiedMapTracking();
+    }
     _sessions.erase(_sessions.begin() + current_index);
 
     if (_documentTabBar != nullptr) {
@@ -535,7 +570,7 @@ void MainWindow::openDefaultDocument()
 
 bool MainWindow::openExternalPaths(const QStringList& paths)
 {
-    if (paths.isEmpty()) {
+    if (_isShuttingDown || paths.isEmpty()) {
         return false;
     }
 
@@ -702,11 +737,34 @@ void MainWindow::applyPaletteColor(int pen, int color)
     }
 
     const int masked_color = static_cast<int>(static_cast<unsigned int>(color) & 0x0FU);
+    // Evaluate per-cell map recoloring against the active map's own bank mode
+    // before room-register handling so Inspect-mode decoupling never hijacks a
+    // MapWidget selection recolor into a Room override or calls
+    // `screenColorMapPaint` on a Text map.
+    const State::CharacterMode map_mode = state->characterModeForMap();
+    const State::ForegroundColorMode map_fg_mode = state->foregroundColorModeForMap();
+    const bool map_select_active = (_lastFocusedEditorWidget == _ui->mapWidget)
+        && (_ui->mapWidget->getMode() == MapWidget::SELECT_MODE);
+    const bool map_is_bitmap_screen_pen = State::isBitmapMode(map_mode)
+        && (pen == State::PEN_MULTICOLOR1 || pen == State::PEN_MULTICOLOR2);
+    const bool can_recolor_map_cells = map_select_active
+        && (map_fg_mode == State::FOREGROUND_COLOR_PER_CHAR)
+        && (pen == State::PEN_FOREGROUND || map_is_bitmap_screen_pen);
+
+    Q_ASSERT(
+        IsRoomRegisterPenForMode(pen, state->characterMode(), state->getForegroundColorMode())
+        == state->isRoomRegisterPen(pen));
+
     // When a Room Grid room is active in the Colors dock, clicking a swatch for
-    // a room-register pen directly updates that room's per-room color override
+    // a pen that is a room-register pen on both the inspected bank and the
+    // active map's bank directly updates that room's per-room color override
     // (auto-seeding from inherited colors if needed) with full undo support.
     const int active_room = state->activeRoomIndex();
-    if (active_room >= 0 && state->isRoomRegisterPen(pen)) {
+    const bool can_edit_room_override = !can_recolor_map_cells
+        && (active_room >= 0)
+        && state->isRoomRegisterPen(pen)
+        && IsRoomRegisterPenForMode(pen, map_mode, map_fg_mode);
+    if (can_edit_room_override) {
         const uint8_t current_room_color = state->effectivePenColorForRoom(pen, active_room);
         const bool already_overridden = (state->roomColorOverride(-1, active_room) != nullptr);
         if (already_overridden && static_cast<int>(current_room_color) == masked_color) {
@@ -714,26 +772,13 @@ void MainWindow::applyPaletteColor(int pen, int color)
         }
         State::RoomColorOverride next_override;
         next_override.enabled = true;
-        for (int p = 0; p < State::PEN_MAX; ++p) {
-            next_override.penColors[static_cast<size_t>(p)] = state->effectivePenColorForRoom(p, active_room);
+        for (int pen_index = 0; pen_index < State::PEN_MAX; ++pen_index) {
+            next_override.penColors[static_cast<size_t>(pen_index)] = state->effectivePenColorForRoom(pen_index, active_room);
         }
         next_override.penColors[static_cast<size_t>(pen)] = static_cast<uint8_t>(masked_color);
         state->setRoomColorOverride(state->getMapIndex(), active_room, next_override);
         return;
     }
-
-    // Only recolor map cells when clicking a per-cell pen swatch while MapWidget
-    // is the active editor in selection mode under `One Per Char`. Evaluate the
-    // active map's own bank mode first so Inspect-mode decoupling never routes
-    // map cell recoloring into an inspected bank or calls `screenColorMapPaint`
-    // on a Text map.
-    const bool map_select_active = (_lastFocusedEditorWidget == _ui->mapWidget)
-        && (_ui->mapWidget->getMode() == MapWidget::SELECT_MODE);
-    const bool map_is_bitmap_screen_pen = state->isBitmapModeForMap()
-        && (pen == State::PEN_MULTICOLOR1 || pen == State::PEN_MULTICOLOR2);
-    const bool can_recolor_map_cells = map_select_active
-        && (state->foregroundColorModeForMap() == State::FOREGROUND_COLOR_PER_CHAR)
-        && (pen == State::PEN_FOREGROUND || map_is_bitmap_screen_pen);
 
     if (!can_recolor_map_cells) {
         const bool active_is_bitmap_screen_pen = state->isBitmapMode()
@@ -1021,8 +1066,8 @@ void MainWindow::onMapIndexUpdated(int map_index)
     syncMapTabs();
     updateMapActions();
 
-    // Intentionally do not raise dockWidget_map here so undo/redo on a map
-    // while editing in Charset or Tileset does not steal the active dock tab.
+    // Intentionally do not move focus to _mapWorkspaceWidget here so undo/redo
+    // on a map while editing in Charset or Tileset does not steal dock focus.
     const State* const state = getState();
     if (state == nullptr) {
         return;
@@ -1210,6 +1255,7 @@ void MainWindow::showMessageOnStatusBar(const QString& message)
 
 void MainWindow::onColorPropertiesUpdated(int pen)
 {
+    Q_UNUSED(pen)
     _ui->dockWidget_colors->update();
 
     State* const state = getState();
@@ -1219,27 +1265,23 @@ void MainWindow::onColorPropertiesUpdated(int pen)
         return;
     }
 
-    const bool pen_fell_back = updatePenControls(state);
+    static_cast<void>(updatePenControls(state));
     updateTileTransformActions(state);
     updateToolsActions(state);
-    // Avoid overwriting the status label with the stale pre-fallback pen; setSelectedPen()
-    // already emitted selectedPenChanged / triggered a fresh update if needed.
-    if (pen_fell_back && pen != state->getSelectedPen()) {
-        return;
-    }
 
+    const int selected_pen = state->getSelectedPen();
     const bool is_per_char_def = (state->getForegroundColorMode() == State::FOREGROUND_COLOR_PER_CHAR_DEF);
     const int tile_index = state->getTileIndex();
     const int char_index = state->getCharIndex();
     int displayed_color = is_per_char_def
-        ? state->getDisplayColorForPenForChar(pen, char_index)
-        : state->getDisplayColorForPen(pen, tile_index);
+        ? state->getDisplayColorForPenForChar(selected_pen, char_index)
+        : state->getDisplayColorForPen(selected_pen, tile_index);
     const int raw_color_number = displayed_color;
     const bool text_multicolor_enabled = state->isMulticolorMode()
         && (is_per_char_def
                 ? state->shouldBeDisplayedInMulticolorForCharInActiveRoom(char_index)
                 : state->shouldBeDisplayedInMulticolorInActiveRoom(tile_index));
-    if (text_multicolor_enabled && pen == State::PEN_FOREGROUND) {
+    if (text_multicolor_enabled && selected_pen == State::PEN_FOREGROUND) {
         displayed_color %= 8;
     }
 
@@ -1343,16 +1385,21 @@ void MainWindow::onSpinBoxValueChanged(int tile_index)
 void MainWindow::onClipboardDataChanged()
 {
     if (_lastCopiedMapBank >= 0) {
-        const QClipboard* const clipboard = QApplication::clipboard();
-        const QMimeData* const mime_data = (clipboard != nullptr) ? clipboard->mimeData() : nullptr;
-        const bool matches_own_copy = (mime_data != nullptr)
-            && mime_data->hasFormat(QString::fromLatin1(ClipboardCodec::kMimeType))
-            && (mime_data->data(QString::fromLatin1(ClipboardCodec::kMimeType)) == _lastCopiedMapPayload);
-        if (!matches_own_copy) {
-            _lastCopiedMapSourceState.clear();
-            _lastCopiedMapBank = -1;
-            _lastCopiedMapBankName.clear();
-            _lastCopiedMapPayload.clear();
+        if (_lastCopiedMapSourceState.isNull()) {
+            clearCopiedMapTracking();
+        } else {
+            const QClipboard* const clipboard = QApplication::clipboard();
+            const QMimeData* const mime_data = (clipboard != nullptr) ? clipboard->mimeData() : nullptr;
+            const QString mime_type = QString::fromLatin1(ClipboardCodec::kMimeType);
+            bool matches_own_copy = false;
+            if (mime_data != nullptr && mime_data->hasFormat(mime_type)) {
+                const QByteArray mime_bytes = mime_data->data(mime_type);
+                matches_own_copy = (mime_bytes.size() == _lastCopiedMapPayloadSize)
+                    && (QCryptographicHash::hash(mime_bytes, QCryptographicHash::Sha256) == _lastCopiedMapPayloadHash);
+            }
+            if (!matches_own_copy) {
+                clearCopiedMapTracking();
+            }
         }
     }
     updatePasteActions();
@@ -1394,8 +1441,8 @@ MainWindow::MainWindow(QWidget* parent)
     , _ui(new Ui::MainWindow)
 {
     setUnifiedTitleAndToolBarOnMac(true);
-    // Child widgets that don't accept drops (MDI area, docks) forward drag
-    // events up to this window.
+    // Child widgets that don't accept drops (_mapWorkspaceWidget,
+    // _documentTabBar, docks) forward drag events up to this window.
     setAcceptDrops(true);
 
     _ui->setupUi(this);
@@ -1474,7 +1521,7 @@ bool MainWindow::_openFile(const QString& file_name)
     State* const raw_state = state.get();
     adoptDocument(std::move(state));
     setRecentFile(file_name);
-    setDocumentPathAndTitle(raw_state, info.filePath(), info.baseName());
+    setDocumentPathAndTitle(raw_state, info.filePath(), DocumentTitleFromFileInfo(info));
 
     if (!result.value().warnings.isEmpty()) {
         statusBar()->showMessage(result.value().warnings.join(QStringLiteral("; ")), 5000);
@@ -1860,13 +1907,8 @@ void MainWindow::createActions()
     _actionTextMode->setCheckable(true);
     _actionTextMode->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_T));
     _actionTextMode->setToolTip(tr("Type characters directly onto the map (T)"));
-    const QList<QAction*> map_actions = _ui->menuMap->actions();
-    const qsizetype fill_index = map_actions.indexOf(_ui->actionFill_Map);
-    if (fill_index >= 0 && fill_index + 1 < map_actions.size()) {
-        _ui->menuMap->insertAction(map_actions.at(fill_index + 1), _actionTextMode);
-    } else {
-        _ui->menuMap->addAction(_actionTextMode);
-    }
+    _ui->menuMap->addSeparator();
+    _ui->menuMap->addAction(_actionTextMode);
     connect(_actionTextMode, &QAction::triggered, this, [this]() {
         setMapMode(MapWidget::TEXT_MODE);
         _ui->mapWidget->setFocus();
@@ -2410,7 +2452,12 @@ void MainWindow::wireActiveDocumentRelay()
         relay,
         &ActiveDocumentRelay::charsetBanksUpdated,
         this,
-        &MainWindow::onCharsetBanksChanged);
+        [this]() {
+            if (_lastCopiedMapSourceState.isNull() || _lastCopiedMapSourceState == getState()) {
+                clearCopiedMapTracking();
+            }
+            onCharsetBanksChanged();
+        });
     connect(
         relay,
         &ActiveDocumentRelay::activeBankChanged,
@@ -2680,7 +2727,7 @@ void MainWindow::setupCharsetDock()
     toolbar->addWidget(_comboBoxCharMaterial);
     connect(
         _comboBoxCharMaterial,
-        qOverload<int>(&QComboBox::currentIndexChanged),
+        &QComboBox::currentIndexChanged,
         this,
         &MainWindow::onCharMaterialSpinBoxChanged);
 
@@ -2713,7 +2760,7 @@ void MainWindow::setupCharsetDock()
 
     connect(
         _comboBoxCharsetBank,
-        QOverload<int>::of(&QComboBox::currentIndexChanged),
+        &QComboBox::currentIndexChanged,
         this,
         [this](int combo_index) {
             if (_comboBoxCharsetBank == nullptr || combo_index < 0) {
@@ -2799,7 +2846,7 @@ void MainWindow::setupTilesetDock()
 
     connect(
         _comboBoxTilesetBank,
-        QOverload<int>::of(&QComboBox::currentIndexChanged),
+        &QComboBox::currentIndexChanged,
         this,
         [this](int combo_index) {
             if (_comboBoxTilesetBank == nullptr || combo_index < 0) {
@@ -3500,22 +3547,23 @@ void MainWindow::setupMapWorkspace()
         }
         const int map_count = state->getMapCount();
         const int active_index = state->getMapIndex();
-        for (int i = 0; i < map_count; ++i) {
-            const QSize map_size = state->getMapSize(i);
-            const QString custom_name = state->getMapName(i);
+        for (int map_index = 0; map_index < map_count; ++map_index) {
+            const QSize map_size = state->getMapSize(map_index);
+            const QString custom_name = state->getMapName(map_index);
             const QString label = custom_name.isEmpty()
-                ? tr("Map %1 (%2x%3)").arg(i + 1).arg(map_size.width()).arg(map_size.height())
+                ? tr("Map %1 (%2x%3)").arg(map_index + 1).arg(map_size.width()).arg(map_size.height())
                 : tr("%1 \u2014 Map %2 (%3x%4)")
                       .arg(custom_name)
-                      .arg(i + 1)
+                      .arg(map_index + 1)
                       .arg(map_size.width())
                       .arg(map_size.height());
             QAction* const map_action = _mapOverflowMenu->addAction(label);
             map_action->setCheckable(true);
-            map_action->setChecked(i == active_index);
-            connect(map_action, &QAction::triggered, this, [this, i]() {
+            map_action->setChecked(map_index == active_index);
+            connect(map_action, &QAction::triggered, this, [this, map_index]() {
+                commitPendingMetadataEdits();
                 if (State* const current_state = getState()) {
-                    current_state->setMapIndex(i);
+                    current_state->setMapIndex(map_index);
                 }
             });
         }
@@ -3570,6 +3618,7 @@ void MainWindow::setupMapWorkspace()
         }
     });
     connect(_mapTabBar, &QWidget::customContextMenuRequested, this, [this](const QPoint& pos) {
+        commitPendingMetadataEdits();
         State* const state = getState();
         if (state == nullptr || _mapTabBar == nullptr) {
             return;
@@ -3674,7 +3723,7 @@ void MainWindow::setupMapWorkspace()
     paint_options_layout->addWidget(random_button);
     paint_options_layout->addWidget(
         new QLabel(
-            tr("RMB+Drag: Capture multi-tile stamp  \u2022  Shift+Click: Line  \u2022  Ctrl+1..9: Stamp slots"),
+            tr("RMB+Drag: Capture multi-tile stamp  \u2022  Shift+Click: Line  \u2022  Ctrl+Alt+1..9 / 1..9: Stamp slots"),
             paint_options),
         1);
     _mapToolOptionsStack->addWidget(paint_options);
@@ -3948,6 +3997,7 @@ bool MainWindow::confirmSaveAllDocuments()
 
 void MainWindow::closeAllDocumentsWithoutPrompt()
 {
+    clearCopiedMapTracking();
     std::vector<DocumentSession> closing_sessions = std::move(_sessions);
     _sessions.clear();
 
@@ -4105,25 +4155,25 @@ void MainWindow::syncMapTabs()
         _mapTabBar->removeTab(_mapTabBar->count() - 1);
     }
 
-    for (int i = 0; i < map_count; ++i) {
-        const QSize map_size = state->getMapSize(i);
+    for (int map_index = 0; map_index < map_count; ++map_index) {
+        const QSize map_size = state->getMapSize(map_index);
         const int total_cells = map_size.width() * map_size.height();
-        const QString custom_name = state->getMapName(i);
-        const QString tab_text = custom_name.isEmpty() ? tr("Map %1").arg(i + 1) : custom_name;
+        const QString custom_name = state->getMapName(map_index);
+        const QString tab_text = custom_name.isEmpty() ? tr("Map %1").arg(map_index + 1) : custom_name;
         const QString tooltip = custom_name.isEmpty()
             ? tr("Map %1 \u2014 %2x%3 (%4 cells)")
-                  .arg(i + 1)
+                  .arg(map_index + 1)
                   .arg(map_size.width())
                   .arg(map_size.height())
                   .arg(total_cells)
             : tr("%1 (Map %2) \u2014 %3x%4 (%5 cells)")
                   .arg(custom_name)
-                  .arg(i + 1)
+                  .arg(map_index + 1)
                   .arg(map_size.width())
                   .arg(map_size.height())
                   .arg(total_cells);
-        _mapTabBar->setTabText(i, tab_text);
-        _mapTabBar->setTabToolTip(i, tooltip);
+        _mapTabBar->setTabText(map_index, tab_text);
+        _mapTabBar->setTabToolTip(map_index, tooltip);
     }
 
     _mapTabBar->setCurrentIndex(state->getMapIndex());
@@ -4805,6 +4855,13 @@ void MainWindow::closeEvent(QCloseEvent* event)
     closeAllDocumentsWithoutPrompt();
 
     event->accept();
+    _isShuttingDown = true;
+    _deferredExternalPaths.clear();
+    if (_observedModalWidget != nullptr) {
+        _observedModalWidget->removeEventFilter(this);
+        disconnect(_observedModalWidgetConnection);
+        _observedModalWidget.clear();
+    }
     saveSettings();
 }
 
@@ -5075,12 +5132,19 @@ void MainWindow::hideDropOverlay()
 
 void MainWindow::processDroppedFiles(const QList<FileUtils::DroppedFile>& files)
 {
+    if (_isShuttingDown) {
+        return;
+    }
+
     // Bring the window forward so newly opened documents and import dialogs are
     // visible.
     raise();
     activateWindow();
 
     for (const FileUtils::DroppedFile& file : files) {
+        if (_isShuttingDown) {
+            break;
+        }
         switch (file.action) {
         case FileUtils::DropAction::Open:
             // Activates already-open documents, reports errors, and updates
@@ -5124,7 +5188,7 @@ void MainWindow::runImportVICEDialog(const QString& preselected_path)
     }
 
     if (dialog.selectedTarget() == ViceImportTarget::kNewProject) {
-        adoptImportedDocument(dialog.takeImportedState(), QFileInfo(dialog.getFilepath()).baseName());
+        adoptImportedDocument(dialog.takeImportedState(), DocumentTitleFromFileInfo(QFileInfo(dialog.getFilepath())));
         return;
     }
 
@@ -5161,7 +5225,7 @@ void MainWindow::runImportKoalaDialog(const QString& preselected_path)
         return;
     }
 
-    adoptImportedDocument(dialog.takeImportedState(), QFileInfo(dialog.getFilepath()).baseName());
+    adoptImportedDocument(dialog.takeImportedState(), DocumentTitleFromFileInfo(QFileInfo(dialog.getFilepath())));
 }
 
 // Opens ImportImageDialog modally (optionally pre-loaded via drag-and-drop), transfers
@@ -5175,7 +5239,7 @@ void MainWindow::runImportImageDialog(const QString& preselected_path)
         return;
     }
 
-    adoptImportedDocument(dialog.takeImportedState(), QFileInfo(dialog.getFilepath()).baseName());
+    adoptImportedDocument(dialog.takeImportedState(), DocumentTitleFromFileInfo(QFileInfo(dialog.getFilepath())));
 }
 
 // Runs ImportFontDialog modally (optionally pre-loaded via drag-and-drop) and adopts
@@ -5269,16 +5333,15 @@ State::CopyRange MainWindow::copySelectionToClipboard(const State* state)
     const QByteArray encoded = ClipboardCodec::serialize(payload);
 
     if (copy_range.type == State::CopyRange::MAP) {
-        const int source_bank = state->effectiveBankForCell(_ui->mapWidget->getCursorCoord());
+        const QPoint top_left = _ui->mapWidget->selectedCellRect().topLeft();
+        const int source_bank = state->effectiveBankForCell(top_left);
         _lastCopiedMapSourceState = state;
         _lastCopiedMapBank = source_bank;
         _lastCopiedMapBankName = state->bankName(source_bank);
-        _lastCopiedMapPayload = encoded;
+        _lastCopiedMapPayloadHash = QCryptographicHash::hash(encoded, QCryptographicHash::Sha256);
+        _lastCopiedMapPayloadSize = encoded.size();
     } else {
-        _lastCopiedMapSourceState.clear();
-        _lastCopiedMapBank = -1;
-        _lastCopiedMapBankName.clear();
-        _lastCopiedMapPayload.clear();
+        clearCopiedMapTracking();
     }
 
     auto* mime_data = new QMimeData();
@@ -5389,8 +5452,11 @@ void MainWindow::pasteFromClipboard(bool tile_refs_only)
         if (payload.mapCells.empty()) {
             return;
         }
-        const int target_bank = state->effectiveBankForCell(_ui->mapWidget->getCursorCoord());
-        state->paste(_ui->mapWidget->getCursorPos(), payload);
+        const QPoint top_left = _ui->mapWidget->selectedCellRect().topLeft();
+        const int map_width = std::max(1, state->getMapSize().width());
+        const int paste_offset = top_left.y() * map_width + top_left.x();
+        const int target_bank = state->effectiveBankForCell(top_left);
+        state->paste(paste_offset, payload);
         if (state->bankCount() > 1
             && _lastCopiedMapSourceState == state
             && _lastCopiedMapBank >= 0
@@ -5854,6 +5920,7 @@ void MainWindow::on_actionMap_Properties_triggered()
 
 void MainWindow::on_actionAdd_Map_triggered()
 {
+    commitPendingMetadataEdits();
     State* const state = getState();
     if (state == nullptr) {
         return;
@@ -5870,6 +5937,7 @@ void MainWindow::on_actionAdd_Map_triggered()
 
 void MainWindow::on_actionDuplicate_Map_triggered()
 {
+    commitPendingMetadataEdits();
     State* const state = getState();
     if (state == nullptr) {
         return;
@@ -5886,6 +5954,7 @@ void MainWindow::on_actionDuplicate_Map_triggered()
 
 void MainWindow::on_actionDelete_Map_triggered()
 {
+    commitPendingMetadataEdits();
     State* const state = getState();
     if (state == nullptr || state->getMapCount() <= 1) {
         return;
@@ -6082,4 +6151,13 @@ void MainWindow::flushDeferredExternalPaths()
     QStringList queued_paths;
     queued_paths.swap(_deferredExternalPaths);
     static_cast<void>(openExternalPaths(queued_paths));
+}
+
+void MainWindow::clearCopiedMapTracking()
+{
+    _lastCopiedMapSourceState.clear();
+    _lastCopiedMapBank = -1;
+    _lastCopiedMapBankName.clear();
+    _lastCopiedMapPayloadHash.clear();
+    _lastCopiedMapPayloadSize = 0;
 }

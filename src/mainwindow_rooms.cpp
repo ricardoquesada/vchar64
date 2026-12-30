@@ -67,9 +67,6 @@ int MainWindow::resolveCurrentRoomIndex(const State* state) const
 
 void MainWindow::updateRoomActions()
 {
-    if (_menuRoom == nullptr) {
-        return;
-    }
     const State* const state = getState();
     const bool has_state = (state != nullptr);
     const bool grid_enabled = has_state && state->roomGrid().enabled;
@@ -80,7 +77,9 @@ void MainWindow::updateRoomActions()
     const bool current_room_has_override = has_current_room
         && (state->roomColorOverride(-1, current_room) != nullptr);
 
-    _menuRoom->setEnabled(has_state);
+    if (_menuRoom != nullptr) {
+        _menuRoom->setEnabled(has_state);
+    }
     if (_actionToggleRoomGrid != nullptr) {
         _actionToggleRoomGrid->setEnabled(has_state);
         _actionToggleRoomGrid->setChecked(grid_enabled);
@@ -252,7 +251,7 @@ void MainWindow::setupColorRoomControls()
         tr("Choose Map Default or a specific Room Grid room to preview and live-edit its VIC-II colors"));
     connect(
         _comboBoxColorRoom,
-        QOverload<int>::of(&QComboBox::currentIndexChanged),
+        &QComboBox::currentIndexChanged,
         this,
         [this](int combo_index) {
             State* const state = getState();
@@ -349,8 +348,7 @@ void MainWindow::syncRoomPaletteDockControls()
     const int active_room = state->activeRoomIndex();
     int custom_count = 0;
     for (const auto& [room_id, entry] : state->roomColorOverridesForMap()) {
-        Q_UNUSED(room_id)
-        if (entry.enabled) {
+        if (entry.enabled && room_id >= 0 && room_id < room_count) {
             ++custom_count;
         }
     }
@@ -571,6 +569,7 @@ void MainWindow::promptGoToRoom()
 
 void MainWindow::navigateRoomBy(int delta)
 {
+    commitPendingMetadataEdits();
     const State* const state = getState();
     if (state == nullptr || !state->roomGrid().enabled) {
         return;
