@@ -141,7 +141,10 @@ private:
     void resetPreviewOnError(const QString& message);
     void applyDetectedVicDefaults(int ramBank = 0);
 
-    void setActiveStage(ViceViewportToolbar::StageKind stage, bool syncModeConfig);
+    void setActiveStage(
+        ViceViewportToolbar::StageKind stage,
+        bool syncModeConfig,
+        bool deferThumbnailRefresh = false);
     [[nodiscard]] ViceViewportCanvas* primaryCanvasForCurrentStage() const noexcept;
 
     void scheduleCoalescedSync();
@@ -260,6 +263,8 @@ private:
     QPushButton* _toggleMemoryMapBtn = nullptr;
     QPushButton* _recipesMenuBtn = nullptr;
     QMenu* _recipesMenu = nullptr;
+    QMenu* _loadPresetMenu = nullptr;
+    QMenu* _deletePresetMenu = nullptr;
     QLabel* _labelError = nullptr;
 
     // 2. Collapsible 64 KiB Memory Map Strip.

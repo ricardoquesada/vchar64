@@ -24,6 +24,7 @@ limitations under the License.
 #include <QEvent>
 #include <QImage>
 #include <QMouseEvent>
+#include <QObject>
 #include <QPaintEvent>
 #include <QPainter>
 #include <QPoint>
@@ -32,19 +33,21 @@ limitations under the License.
 #include <QRectF>
 #include <QSize>
 #include <QSizeF>
+#include <QWidget>
 
 #include "state.h"
 #include "viewportcanvas.h"
 
 class TileAtlasCache;
 
-// Multi-mode free-camera preview canvas for VICE Snapshot Studio Tabs 1-3.
+// Multi-mode free-camera preview canvas for the 4-stage VICE Snapshot Workbench
+// (Charset, Tileset, Map, and Bitmap stages).
 //
 // Subclasses ViewportCanvas to deliver 60 FPS trackpad pinch-zoom and panning,
 // LIFO Alt+wheel RAM address scrubbing, MapWidget-parity TileAtlasCache,
-// direct-viewport, zoomed-out, and content-space PAL-CRT rendering, Tab 1
-// 16x16 Bitmap-color-aware Charset previews, cell highlight cross-linking, and
-// non-destructive interactive Map Crop overlays.
+// direct-viewport, zoomed-out, and content-space PAL-CRT rendering, Charset
+// stage 16x16 Bitmap-color-aware Charset previews, cell highlight
+// cross-linking, and non-destructive interactive Map Crop overlays.
 //
 // Installs itself as a LIFO event filter after ViewportCanvas's internal
 // ViewportNavigator so Alt+wheel scrubs RAM addresses via
@@ -124,14 +127,12 @@ public:
     // if previously set.
     void clearCropRect();
 
-    // Renders (or returns the cached) 16x16 (128x128 px) Tab 1 character sheet
-    // via DocumentImageRenderer::drawCharToImage(), preserving Bitmap per-cell
-    // Screen RAM and Color RAM colors.
+    // Renders (or returns the cached) 16x16 (128x128 px) Charset stage
+    // character sheet via DocumentImageRenderer::renderCharset(), preserving
+    // Bitmap per-cell Screen RAM and Color RAM colors.
     //
-    // Uses a single-pass 256-entry effective-char-to-tile lookup table in
-    // Arbitrary FOREGROUND_COLOR_PER_TILE mode and caches the result across
-    // hover and pan repaints until refreshContent(), mode, pen, revision, or
-    // Palette::activePalette() changes.
+    // Caches the result across hover and pan repaints until refreshContent(),
+    // mode, pen, revision, or Palette::activePalette() changes.
     [[nodiscard]] QImage renderedCharsetImage() const;
 
     // Returns logical grid dimensions (cols, rows) for the current ViewMode and
@@ -228,6 +229,7 @@ private:
     bool _cropDragging = false;
     QPoint _cropAnchorCell { 0, 0 };
     std::optional<QRect> _cropRect;
+    std::optional<QRect> _dragCropRect;
 
     // Reusable scratch buffers matching MapWidget's allocation discipline.
     QImage _crtScratchBuffer;
@@ -237,7 +239,7 @@ private:
     QImage _tileScratchBuffer;
     QImage _tileMicroScratchBuffer;
 
-    // Cached 128x128 Tab 1 charset sheet invalidated on refreshContent(),
+    // Cached 128x128 Charset stage sheet invalidated on refreshContent(),
     // state/mode changes, or global Palette::activePalette() changes so hover
     // and pan repaints do zero per-pixel re-rasterization.
     mutable QImage _cachedCharsetImage;

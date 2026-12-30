@@ -188,6 +188,8 @@ limitations under the License.
 #include "vice/vicesnapshot.h"
 #include "vice_ui/viceinspectorpanel.h"
 #include "vice_ui/vicememorymapbar.h"
+#include "vice_ui/vicethumbnails.h"
+#include "vice_ui/viceuicommon.h"
 #include "vice_ui/viceviewportcanvas.h"
 #include "vice_ui/viceviewporttoolbar.h"
 #include "viewportcanvas.h"
@@ -2169,6 +2171,7 @@ private slots:
     void testViceShiftFineStepAndMapAltEyedropper();
     void testWave4MainWindowAndCanvasRegressions();
     void testWave5DialogRegressions();
+    void testWave6ViceUiRegressions();
     void testCaptureDocumentationScreenshots();
 
 private:
@@ -15539,6 +15542,576 @@ void TestGuiWorkflows::testWave5DialogRegressions()
         QCOMPARE(grid_spy.count(), 1);
         prefs.setGridColor(next_color);
         QCOMPARE(grid_spy.count(), 1);
+    }
+}
+
+void TestGuiWorkflows::testWave6ViceUiRegressions()
+{
+    MainWindow* const main_window = MainWindow::getInstance();
+    main_window->resize(1280, 800);
+    main_window->show();
+    QApplication::processEvents();
+
+    // 1. P2-109: Explicit tileOrCharColorRamAddress >= 0 in 1x1 PER_CHAR / GLOBAL
+    //    enables and auto-checks footerTilesetCheck so finalized projects keep
+    //    ripped per-tile/per-char RAM colors.
+    {
+        vchar64::vice::ViceRipConfig cfg;
+        cfg.pictureRipMode = false;
+        cfg.foregroundColorMode = static_cast<uint8_t>(State::FOREGROUND_COLOR_PER_CHAR);
+        cfg.tileOrCharColorRamAddress = -1;
+        QVERIFY(!vchar64::vice::ui::HasExplicitTileOrCharColors(cfg));
+        cfg.tileOrCharColorRamAddress = 0x3800;
+        QVERIFY(vchar64::vice::ui::HasExplicitTileOrCharColors(cfg));
+        cfg.foregroundColorMode = static_cast<uint8_t>(State::FOREGROUND_COLOR_GLOBAL);
+        QVERIFY(vchar64::vice::ui::HasExplicitTileOrCharColors(cfg));
+        cfg.pictureRipMode = true;
+        QVERIFY(!vchar64::vice::ui::HasExplicitTileOrCharColors(cfg));
+
+        ScopedVicePreferencesGuard prefs_guard;
+        QTemporaryDir temp_dir;
+        QVERIFY(temp_dir.isValid());
+        const QString demo_vsf = temp_dir.filePath(QStringLiteral("p2_109_tile_colors.vsf"));
+        QVERIFY(WriteDemoViceSnapshot(demo_vsf));
+
+        ImportVICEDialog dialog(main_window);
+        dialog.setFilepath(demo_vsf);
+        dialog.show();
+        QApplication::processEvents();
+
+        auto* const fg_mode_combo = dialog.findChild<QComboBox*>(QStringLiteral("fgModeCombo"));
+        auto* const tile_color_check = dialog.findChild<QCheckBox*>(QStringLiteral("tileColorRamCheck"));
+        auto* const footer_tileset_check = dialog.findChild<QCheckBox*>(QStringLiteral("footerTilesetCheck"));
+        QVERIFY(fg_mode_combo != nullptr && tile_color_check != nullptr && footer_tileset_check != nullptr);
+
+        QCOMPARE(fg_mode_combo->currentIndex(), 0); // FOREGROUND_COLOR_PER_CHAR
+        QVERIFY(!tile_color_check->isChecked());
+        QVERIFY(!footer_tileset_check->isChecked());
+        QVERIFY(!footer_tileset_check->isVisible());
+
+        tile_color_check->setChecked(true);
+        QApplication::processEvents();
+        QVERIFY(footer_tileset_check->isVisible());
+        QVERIFY(footer_tileset_check->isEnabled());
+        QVERIFY(footer_tileset_check->isChecked());
+
+        fg_mode_combo->setCurrentIndex(2); // FOREGROUND_COLOR_GLOBAL
+        QApplication::processEvents();
+        QVERIFY(footer_tileset_check->isVisible());
+        QVERIFY(footer_tileset_check->isEnabled());
+        QVERIFY(footer_tileset_check->isChecked());
+    }
+
+    // 2. P2-110: Clicking page $3000 on ViceMemoryMapBar matches a non-page-aligned
+    //    tile table discovery at $3084 via page-overlap fallback, and an unmatched
+    //    tile-table pin transition from 1x1 checks footerTilesetCheck.
+    {
+        ScopedVicePreferencesGuard prefs_guard;
+        QTemporaryDir temp_dir;
+        QVERIFY(temp_dir.isValid());
+        const QString non_aligned_vsf = temp_dir.filePath(QStringLiteral("p2_110_tile_table_3084.vsf"));
+
+        auto c64_mem = std::make_unique<vchar64::vice::VICESnapshotC64Mem>();
+        std::memset(c64_mem.get(), 0, sizeof(*c64_mem));
+        QFile chargen(QStringLiteral(":/res/c64-chargen-uppercase.bin"));
+        QVERIFY(chargen.open(QIODevice::ReadOnly));
+        const QByteArray charset_bytes = chargen.read(2048);
+        std::memcpy(c64_mem->ram + 0x2000, charset_bytes.constData(), static_cast<size_t>(charset_bytes.size()));
+
+        // Fill slot $3000..$37FF with non-zero sentinel bytes so the sparse 16-byte
+        // tile table is not misclassified as a zero-padded hardware sprite block, then
+        // place 4 distinct non-formulaic 2x2 tile blocks at $3084 (offset $84 = 132 > 32 * 4,
+        // so Pass-A discovery preserves the non-page-aligned start $3084 inside page $3000).
+        std::memset(c64_mem->ram + 0x3000, 0x55, 0x0800);
+        static constexpr std::array<std::array<uint8_t, 4>, 4> kTileBlocks { {
+            { 0x10U, 0x25U, 0x37U, 0x41U },
+            { 0x12U, 0x29U, 0x3BU, 0x43U },
+            { 0x15U, 0x2EU, 0x3DU, 0x47U },
+            { 0x19U, 0x21U, 0x33U, 0x4DU },
+        } };
+        for (size_t tile_index = 0U; tile_index < kTileBlocks.size(); ++tile_index) {
+            for (size_t sub_index = 0U; sub_index < 4U; ++sub_index) {
+                c64_mem->ram[0x3084U + tile_index * 4U + sub_index] = kTileBlocks[tile_index][sub_index];
+            }
+        }
+        for (int gy = 0; gy < 12; ++gy) {
+            for (int gx = 0; gx < 20; ++gx) {
+                const size_t tile_id = static_cast<size_t>(((gx * 5 + gy * 7) ^ (gx >> 1) ^ (gy >> 1)) & 3);
+                const int screen_x = gx * 2;
+                const int screen_y = gy * 2;
+                c64_mem->ram[0x0400 + screen_y * 40 + screen_x] = kTileBlocks[tile_id][0];
+                c64_mem->ram[0x0400 + screen_y * 40 + screen_x + 1] = kTileBlocks[tile_id][1];
+                c64_mem->ram[0x0400 + (screen_y + 1) * 40 + screen_x] = kTileBlocks[tile_id][2];
+                c64_mem->ram[0x0400 + (screen_y + 1) * 40 + screen_x + 1] = kTileBlocks[tile_id][3];
+            }
+        }
+
+        auto vic = std::make_unique<vchar64::vice::VICESnapshotVICII>();
+        std::memset(vic.get(), 0, sizeof(*vic));
+        vic->registers[0x11] = 0x1BU;
+        vic->registers[0x16] = 0x08U;
+        vic->registers[0x18] = 0x18U; // Screen = $0400, Charset = $2000
+        vic->registers[0x21] = 0x00U;
+        QVERIFY(WriteC64ViceSnapshot(non_aligned_vsf, *c64_mem, *vic, /*cia2_ora=*/0x03U));
+
+        ImportVICEDialog dialog(main_window);
+        dialog.setFilepath(non_aligned_vsf);
+        dialog.show();
+        QApplication::processEvents();
+
+        auto* const inspector = dialog.findChild<ViceInspectorPanel*>(QStringLiteral("viceInspectorPanel"));
+        auto* const memory_bar = dialog.findChild<ViceMemoryMapBar*>(QStringLiteral("viceMemoryMapBar"));
+        auto* const tile_table_spin = dialog.findChild<QSpinBox*>(QStringLiteral("tileTableAddrSpin"));
+        auto* const tile_width_spin = dialog.findChild<QSpinBox*>(QStringLiteral("tileWidthSpin"));
+        auto* const tile_height_spin = dialog.findChild<QSpinBox*>(QStringLiteral("tileHeightSpin"));
+        auto* const footer_tileset_check = dialog.findChild<QCheckBox*>(QStringLiteral("footerTilesetCheck"));
+        auto* const layout_standard_radio = dialog.findChild<QRadioButton*>(QStringLiteral("layoutStandardRadio"));
+        QVERIFY(inspector != nullptr && memory_bar != nullptr && tile_table_spin != nullptr
+            && tile_width_spin != nullptr && tile_height_spin != nullptr
+            && footer_tileset_check != nullptr && layout_standard_radio != nullptr);
+
+        QTRY_VERIFY_WITH_TIMEOUT(!inspector->isScanning(), 5000);
+        QVERIFY(inspector->tilesetCandidateListWidget()->count() >= 1);
+
+        emit memory_bar->regionActivated(vchar64::vice::MemoryRegionKind::kTileTable, 0x3000U);
+        QApplication::processEvents();
+        QCOMPARE(tile_table_spin->value(), 0x3084);
+        QCOMPARE(tile_width_spin->value(), 2);
+        QCOMPARE(tile_height_spin->value(), 2);
+        QVERIFY(footer_tileset_check->isChecked());
+
+        layout_standard_radio->setChecked(true);
+        QApplication::processEvents();
+        QVERIFY(!footer_tileset_check->isChecked());
+
+        emit memory_bar->regionActivated(vchar64::vice::MemoryRegionKind::kTileTable, 0x5000U);
+        QApplication::processEvents();
+        QCOMPARE(tile_table_spin->value(), 0x5000);
+        QVERIFY(footer_tileset_check->isChecked());
+    }
+
+    // 3. P2-111: Switching tileset discovery to a candidate with
+    //    tileColorRamAddress == -1 clears any stale tileOrCharColorRamAddress.
+    {
+        ScopedVicePreferencesGuard prefs_guard;
+        QTemporaryDir temp_dir;
+        QVERIFY(temp_dir.isValid());
+        const QString demo_vsf = temp_dir.filePath(QStringLiteral("p2_111_stale_tile_colors.vsf"));
+        const QString recipe_path = temp_dir.filePath(QStringLiteral("p2_111_recipe.vchar64vice.json"));
+        QVERIFY(WriteDemoViceSnapshot(demo_vsf));
+
+        ImportVICEDialog dialog(main_window);
+        dialog.setFilepath(demo_vsf);
+        dialog.show();
+        QApplication::processEvents();
+
+        auto* const inspector = dialog.findChild<ViceInspectorPanel*>(QStringLiteral("viceInspectorPanel"));
+        auto* const tile_color_check = dialog.findChild<QCheckBox*>(QStringLiteral("tileColorRamCheck"));
+        auto* const tile_color_spin = dialog.findChild<QSpinBox*>(QStringLiteral("tileColorRamAddrSpin"));
+        QVERIFY(inspector != nullptr && tile_color_check != nullptr && tile_color_spin != nullptr);
+
+        vchar64::vice::TilesetDiscovery seuck_like;
+        seuck_like.sourceKind = vchar64::vice::TilesetSourceKind::kSeuckBlocks;
+        seuck_like.address = 0x1A00U;
+        seuck_like.charsetAddress = 0x2000U;
+        seuck_like.tileSize = QSize(2, 2);
+        seuck_like.tileCount = 16;
+        seuck_like.tileColorRamAddress = 0x3800;
+        emit inspector->tilesetDiscoveryActivated(seuck_like);
+        QApplication::processEvents();
+        QVERIFY(tile_color_check->isChecked());
+        QCOMPARE(tile_color_spin->value(), 0x3800);
+
+        vchar64::vice::TilesetDiscovery plain_table;
+        plain_table.sourceKind = vchar64::vice::TilesetSourceKind::kRamTileTable;
+        plain_table.address = 0x3000U;
+        plain_table.charsetAddress = 0x2000U;
+        plain_table.tileSize = QSize(2, 2);
+        plain_table.tileCount = 16;
+        plain_table.tileColorRamAddress = -1;
+        emit inspector->tilesetDiscoveryActivated(plain_table);
+        QApplication::processEvents();
+        QVERIFY(!tile_color_check->isChecked());
+
+        QVERIFY(dialog.exportRecipeToFile(recipe_path));
+        QFile recipe_file(recipe_path);
+        QVERIFY(recipe_file.open(QIODevice::ReadOnly));
+        const vchar64::Result<vchar64::vice::ViceRipRecipe> parsed
+            = vchar64::vice::DeserializeViceRipRecipeJson(recipe_file.readAll());
+        QVERIFY(parsed.isOk());
+        QCOMPARE(parsed.value().config.tileOrCharColorRamAddress, int32_t { -1 });
+    }
+
+    // 4. P2-112: RenderTilesetThumb masks ECM 6-bit glyphs, renders $D021..$D024
+    //    backgrounds, and isolates undersized kLiveScreenBlocks from falling
+    //    through to raw RAM reads.
+    {
+        std::vector<uint8_t> ram(65536U, 0U);
+        // Glyph 0x05 at $2000: top 4 rows solid FG (0xFF), bottom 4 rows BG (0x00).
+        // Glyph 0xC5 and 0x45 remain all 0x00 so unmasked lookups would emit zero FG.
+        for (int row = 0; row < 4; ++row) {
+            ram[0x2000U + 0x05U * 8U + static_cast<size_t>(row)] = 0xFFU;
+        }
+        // Tile 0 uses char 0xC5 (glyph 0x05 + ECM BG3 $D024 = blue);
+        // Tile 1 uses char 0x45 (glyph 0x05 + ECM BG1 $D022 = red).
+        for (size_t offset = 0U; offset < 4U; ++offset) {
+            ram[0x3000U + offset] = 0xC5U;
+            ram[0x3004U + offset] = 0x45U;
+        }
+
+        State preview_state;
+        preview_state.setCharacterModeDirect(State::CHARACTER_MODE_EXTENDED_COLOR);
+        preview_state.setPenColorDirect(State::PEN_BACKGROUND, 0U); // black
+        preview_state.setPenColorDirect(State::PEN_MULTICOLOR1, 2U); // red ($D022)
+        preview_state.setPenColorDirect(State::PEN_MULTICOLOR2, 5U); // green ($D023)
+        preview_state.setPenColorDirect(State::PEN_BACKGROUND3, 6U); // blue ($D024)
+        preview_state.setPenColorDirect(State::PEN_FOREGROUND, 1U); // white
+
+        vchar64::vice::ActiveVicSummary active_vic;
+        active_vic.vicBgColors = { 0U, 2U, 5U, 6U };
+
+        vchar64::vice::TilesetDiscovery ecm_discovery;
+        ecm_discovery.sourceKind = vchar64::vice::TilesetSourceKind::kRamTileTable;
+        ecm_discovery.address = 0x3000U;
+        ecm_discovery.charsetAddress = 0x2000U;
+        ecm_discovery.tileSize = QSize(2, 2);
+        ecm_discovery.tileCount = 2;
+
+        const QIcon ecm_icon = vchar64::vice::ui::RenderTilesetThumb(
+            ram.data(),
+            ecm_discovery,
+            &preview_state,
+            active_vic,
+            static_cast<uint8_t>(State::CHARACTER_MODE_EXTENDED_COLOR));
+        const QImage ecm_image = ecm_icon
+                                     .pixmap(vchar64::vice::ui::kTilesetThumbW, vchar64::vice::ui::kTilesetThumbH)
+                                     .toImage()
+                                     .convertToFormat(QImage::Format_ARGB32);
+
+        const QRgb fg_white = Palette::getColor(1).rgba();
+        const QRgb bg0_black = Palette::getColor(0).rgba();
+        const QRgb bg1_red = Palette::getColor(2).rgba();
+        const QRgb bg3_blue = Palette::getColor(6).rgba();
+
+        int slot0_fg = 0;
+        int slot0_bg3 = 0;
+        int slot0_bg0 = 0;
+        for (int y = 2; y <= 25; ++y) {
+            for (int x = 2; x <= 25; ++x) {
+                const QRgb pixel = ecm_image.pixel(x, y);
+                if (pixel == fg_white) {
+                    ++slot0_fg;
+                } else if (pixel == bg3_blue) {
+                    ++slot0_bg3;
+                } else if (pixel == bg0_black) {
+                    ++slot0_bg0;
+                }
+            }
+        }
+        QVERIFY(slot0_fg > 0);
+        QVERIFY(slot0_bg3 > 0);
+        QCOMPARE(slot0_bg0, 0);
+
+        int slot1_fg = 0;
+        int slot1_bg1 = 0;
+        for (int y = 2; y <= 25; ++y) {
+            for (int x = 30; x <= 53; ++x) {
+                const QRgb pixel = ecm_image.pixel(x, y);
+                if (pixel == fg_white) {
+                    ++slot1_fg;
+                } else if (pixel == bg1_red) {
+                    ++slot1_bg1;
+                }
+            }
+        }
+        QVERIFY(slot1_fg > 0);
+        QVERIFY(slot1_bg1 > 0);
+
+        // Undersized kLiveScreenBlocks must yield char 0 (blank) and NOT fall
+        // through to ram[discovery.address] (which points to solid glyph 0x01).
+        std::fill(ram.begin() + 0x2008, ram.begin() + 0x2010, uint8_t { 0xFFU });
+        std::fill(ram.begin() + 0x3000, ram.begin() + 0x3010, uint8_t { 0x01U });
+
+        vchar64::vice::TilesetDiscovery undersized_live;
+        undersized_live.sourceKind = vchar64::vice::TilesetSourceKind::kLiveScreenBlocks;
+        undersized_live.address = 0x3000U;
+        undersized_live.charsetAddress = 0x2000U;
+        undersized_live.tileSize = QSize(2, 2);
+        undersized_live.tileCount = 2;
+        undersized_live.extractedTileTable = { 0x01U, 0x01U }; // Only 2 of 4 entries for tile 0.
+
+        const QIcon live_icon = vchar64::vice::ui::RenderTilesetThumb(
+            ram.data(),
+            undersized_live,
+            &preview_state,
+            active_vic,
+            static_cast<uint8_t>(State::CHARACTER_MODE_HIRES));
+        const QImage live_image = live_icon
+                                      .pixmap(vchar64::vice::ui::kTilesetThumbW, vchar64::vice::ui::kTilesetThumbH)
+                                      .toImage()
+                                      .convertToFormat(QImage::Format_ARGB32);
+        int leaked_fg = 0;
+        for (int y = 2; y <= 25; ++y) {
+            for (int x = 2; x <= 25; ++x) {
+                if (live_image.pixel(x, y) == fg_white) {
+                    ++leaked_fg;
+                }
+            }
+        }
+        QCOMPARE(leaked_fg, 0);
+    }
+
+    // 5. P2-113, P2-114, P2-116, P2-117 & P2-118: Return-key guard, zero leaked
+    //    Recipes submenus, Shift+Up/Down interpretText(), keyboardTracking(false),
+    //    and full-map crop drag stability without re-emission.
+    {
+        // P2-116 & P2-117 standalone ViceHexSpinBox check.
+        QWidget host;
+        QSpinBox* const standalone_spin = vchar64::vice::ui::MakeHexSpinBox(
+            &host,
+            QStringLiteral("standaloneHexSpin"),
+            0xF800,
+            0x0800,
+            0x1000);
+        host.show();
+        host.activateWindow();
+        standalone_spin->setFocus();
+        QApplication::processEvents();
+        QVERIFY(!standalone_spin->keyboardTracking());
+        QCOMPARE(standalone_spin->value(), 0x1000);
+
+        standalone_spin->selectAll();
+        QTest::keyClicks(standalone_spin, QStringLiteral("2000"));
+        QCOMPARE(standalone_spin->value(), 0x1000); // Deferred until commit/step.
+        QTest::keyClick(standalone_spin, Qt::Key_Up, Qt::ShiftModifier);
+        QCOMPARE(standalone_spin->value(), 0x2400); // Committed $2000, stepped +$400.
+
+        standalone_spin->selectAll();
+        QTest::keyClicks(standalone_spin, QStringLiteral("3000"));
+        QCOMPARE(standalone_spin->value(), 0x2400);
+        QTest::keyClick(standalone_spin, Qt::Key_Down, Qt::ShiftModifier);
+        QCOMPARE(standalone_spin->value(), 0x2C00); // Committed $3000, stepped -$400.
+
+        // Integration inside ImportVICEDialog for P2-113, P2-114, P2-117, P2-118.
+        ScopedVicePreferencesGuard prefs_guard;
+        QTemporaryDir temp_dir;
+        QVERIFY(temp_dir.isValid());
+        const QString demo_vsf = temp_dir.filePath(QStringLiteral("p2_113_114_117_118.vsf"));
+        QVERIFY(WriteDemoViceSnapshot(demo_vsf));
+
+        vchar64::vice::ViceRipRecipe saved_recipe;
+        saved_recipe.config.charsetOrBitmapAddress = 0x2000U;
+        Preferences::getInstance().saveViceRipPreset(
+            QStringLiteral("Wave6Preset"),
+            vchar64::vice::SerializeViceRipRecipeJson(saved_recipe, true));
+
+        ImportVICEDialog dialog(main_window);
+        dialog.setFilepath(demo_vsf);
+        dialog.show();
+        dialog.activateWindow();
+        QApplication::processEvents();
+
+        auto* const filepath_edit = dialog.findChild<QLineEdit*>(QStringLiteral("filepathEdit"));
+        auto* const import_btn = dialog.findChild<QPushButton*>(QStringLiteral("importButton"));
+        auto* const recipes_menu = dialog.findChild<QMenu*>(QStringLiteral("recipesMenu"));
+        auto* const charset_spin = dialog.findChild<QSpinBox*>(QStringLiteral("charsetAddrSpin"));
+        auto* const unaligned_check = dialog.findChild<QCheckBox*>(QStringLiteral("allowUnalignedCheck"));
+        auto* const stage_tabs = dialog.findChild<QTabBar*>(QStringLiteral("stageTabBar"));
+        auto* const map_canvas = dialog.findChild<ViceViewportCanvas*>(QStringLiteral("mapPreview"));
+        QVERIFY(filepath_edit != nullptr && import_btn != nullptr && recipes_menu != nullptr
+            && charset_spin != nullptr && unaligned_check != nullptr
+            && stage_tabs != nullptr && map_canvas != nullptr);
+
+        // P2-113: Pressing Return in _filepathEdit does not accept/close dialog.
+        QVERIFY(import_btn->isEnabled());
+        QVERIFY(import_btn->isDefault());
+        filepath_edit->setFocus();
+        QApplication::processEvents();
+        QCOMPARE(dialog.focusWidget(), filepath_edit);
+        QTest::keyClick(filepath_edit, Qt::Key_Return);
+        QApplication::processEvents();
+        QVERIFY(dialog.isVisible());
+        QCOMPARE(dialog.result(), 0);
+
+        // P2-117 + P2-113: Partial hex typing into charsetAddrSpin does not emit
+        // valueChanged or latch allowUnalignedCheck, and Return commits without closing.
+        QVERIFY(!charset_spin->keyboardTracking());
+        QVERIFY(!unaligned_check->isChecked());
+        charset_spin->setFocus();
+        QApplication::processEvents();
+        QWidget* const spin_focus = dialog.focusWidget();
+        QVERIFY(spin_focus == charset_spin || spin_focus == charset_spin->findChild<QLineEdit*>());
+        QSignalSpy charset_val_spy(charset_spin, &QSpinBox::valueChanged);
+        charset_spin->selectAll();
+        QTest::keyClicks(charset_spin, QStringLiteral("2"));
+        QApplication::processEvents();
+        QCOMPARE(charset_val_spy.count(), 0);
+        QVERIFY(!unaligned_check->isChecked());
+        QTest::keyClicks(charset_spin, QStringLiteral("800"));
+        QTest::keyClick(spin_focus, Qt::Key_Return);
+        QApplication::processEvents();
+        QCOMPARE(charset_spin->value(), 0x2800);
+        QCOMPARE(charset_val_spy.count(), 1);
+        QVERIFY(!unaligned_check->isChecked());
+        QVERIFY(dialog.isVisible());
+        QCOMPARE(dialog.result(), 0);
+
+        // P2-114: Repeated aboutToShow emissions on _recipesMenu do not leak child QMenus.
+        QMetaObject::invokeMethod(recipes_menu, "aboutToShow", Qt::DirectConnection);
+        const qsizetype baseline_submenus = recipes_menu->findChildren<QMenu*>().size();
+        QCOMPARE(baseline_submenus, qsizetype { 2 });
+        for (int attempt = 0; attempt < 10; ++attempt) {
+            QMetaObject::invokeMethod(recipes_menu, "aboutToShow", Qt::DirectConnection);
+        }
+        QCOMPARE(recipes_menu->findChildren<QMenu*>().size(), baseline_submenus);
+
+        // P2-118: Dragging crop selection to full map edge retains the overlay
+        // mid-drag, does not re-emit cropRectChanged on repeated moves in the
+        // corner cell, and reconciles to std::nullopt on mouse release.
+        stage_tabs->setCurrentIndex(static_cast<int>(ViceViewportToolbar::StageKind::kMap));
+        QApplication::processEvents();
+        map_canvas->setCropModeEnabled(true);
+        QSignalSpy crop_spy(map_canvas, &ViceViewportCanvas::cropRectChanged);
+        const QPointF start_pos = map_canvas->widgetCenterForCell(QPoint(0, 0));
+        const QPointF end_pos = map_canvas->widgetCenterForCell(QPoint(39, 24));
+        const QPointF end_pos_nudge = end_pos + QPointF(1.0, 0.0);
+
+        QMouseEvent press_ev(
+            QEvent::MouseButtonPress,
+            start_pos,
+            map_canvas->mapToGlobal(start_pos),
+            Qt::LeftButton,
+            Qt::LeftButton,
+            Qt::NoModifier);
+        QApplication::sendEvent(map_canvas, &press_ev);
+        QCOMPARE(crop_spy.count(), 1);
+        QCOMPARE(map_canvas->cropRect(), std::optional<QRect>(QRect(0, 0, 1, 1)));
+
+        QMouseEvent move_full_ev(
+            QEvent::MouseMove,
+            end_pos,
+            map_canvas->mapToGlobal(end_pos),
+            Qt::NoButton,
+            Qt::LeftButton,
+            Qt::NoModifier);
+        QApplication::sendEvent(map_canvas, &move_full_ev);
+        QCOMPARE(crop_spy.count(), 2);
+        QCOMPARE(map_canvas->cropRect(), std::optional<QRect>(QRect(0, 0, 40, 25)));
+
+        for (int move_step = 0; move_step < 3; ++move_step) {
+            const QPointF nudge_pos = (move_step % 2 == 0) ? end_pos_nudge : end_pos;
+            QMouseEvent repeat_move_ev(
+                QEvent::MouseMove,
+                nudge_pos,
+                map_canvas->mapToGlobal(nudge_pos),
+                Qt::NoButton,
+                Qt::LeftButton,
+                Qt::NoModifier);
+            QApplication::sendEvent(map_canvas, &repeat_move_ev);
+        }
+        QCOMPARE(crop_spy.count(), 2);
+        QCOMPARE(map_canvas->cropRect(), std::optional<QRect>(QRect(0, 0, 40, 25)));
+
+        QMouseEvent release_ev(
+            QEvent::MouseButtonRelease,
+            end_pos,
+            map_canvas->mapToGlobal(end_pos),
+            Qt::LeftButton,
+            Qt::NoButton,
+            Qt::NoModifier);
+        QApplication::sendEvent(map_canvas, &release_ev);
+        QVERIFY(!map_canvas->cropRect().has_value());
+    }
+
+    // 6. P2-115 & P3-49: Activating a Map discovery from Bitmap mode syncs
+    //    previewState() to text mode BEFORE refreshing Map stage thumbnails, and
+    //    hovering a customMapCellsOverride map omits the inaccurate "@ $XXXX" suffix.
+    {
+        ScopedVicePreferencesGuard prefs_guard;
+        QTemporaryDir temp_dir;
+        QVERIFY(temp_dir.isValid());
+        const QString bitmap_vsf = temp_dir.filePath(QStringLiteral("p2_115_bitmap.vsf"));
+        QVERIFY(WriteSyntheticViceSnapshot(bitmap_vsf, true, 0x00U));
+
+        ImportVICEDialog dialog(main_window);
+        dialog.setFilepath(bitmap_vsf);
+        dialog.show();
+        QApplication::processEvents();
+
+        auto* const inspector = dialog.findChild<ViceInspectorPanel*>(QStringLiteral("viceInspectorPanel"));
+        auto* const map_canvas = dialog.findChild<ViceViewportCanvas*>(QStringLiteral("mapPreview"));
+        auto* const hover_label = dialog.findChild<QLabel*>(QStringLiteral("viewportHoverLabel"));
+        QVERIFY(inspector != nullptr && map_canvas != nullptr && hover_label != nullptr);
+        QTRY_VERIFY_WITH_TIMEOUT(!inspector->isScanning(), 5000);
+        QVERIFY(dialog.previewState() != nullptr && dialog.previewState()->isBitmapMode());
+
+        vchar64::vice::MapDiscovery map_discovery;
+        map_discovery.address = 0x0400U;
+        map_discovery.width = 16;
+        map_discovery.height = 16;
+        inspector->setMapDiscoveries({ map_discovery });
+        const int map_refreshes_before = inspector->stageThumbnailRefreshCount(ViceViewportToolbar::StageKind::kMap);
+
+        emit inspector->mapDiscoveryActivated(map_discovery);
+        QApplication::processEvents();
+        QVERIFY(dialog.previewState() != nullptr && !dialog.previewState()->isBitmapMode());
+        QCOMPARE(
+            inspector->stageThumbnailRefreshCount(ViceViewportToolbar::StageKind::kMap),
+            map_refreshes_before + 1);
+        QVERIFY(!inspector->isThumbnailStageDirty(ViceViewportToolbar::StageKind::kMap));
+
+        // P3-49: Extracted kLiveScreenBlocks override omits "@ $XXXX" hover suffix.
+        vchar64::vice::TilesetDiscovery live_blocks;
+        live_blocks.sourceKind = vchar64::vice::TilesetSourceKind::kLiveScreenBlocks;
+        live_blocks.address = 0x0400U;
+        live_blocks.charsetAddress = 0x2000U;
+        live_blocks.tileSize = QSize(2, 2);
+        live_blocks.tileCount = 1;
+        live_blocks.extractedTileTable = { 0x01U, 0x02U, 0x03U, 0x04U };
+        live_blocks.extractedMapSize = QSize(4, 4);
+        live_blocks.extractedMapCells.assign(16U, uint16_t { 0U });
+        live_blocks.extractedMapColors.assign(16U, uint8_t { 1U });
+        emit inspector->tilesetDiscoveryActivated(live_blocks);
+        QApplication::processEvents();
+
+        emit map_canvas->hoveredCellChanged(QPoint(1, 2));
+        QApplication::processEvents();
+        QVERIFY2(hover_label->text().contains(QStringLiteral("Map (1,2)")), qPrintable(hover_label->text()));
+        QVERIFY2(!hover_label->text().contains(QStringLiteral("@ $")), qPrintable(hover_label->text()));
+    }
+
+    // 7. P3-51: Aborting an active pin drag via ViceMemoryMapBar::setPins()
+    //    restores Qt::ArrowCursor instead of leaving Qt::ClosedHandCursor stuck.
+    {
+        ViceMemoryMapBar memory_bar;
+        memory_bar.resize(640, 36);
+        memory_bar.show();
+        QApplication::processEvents();
+
+        const std::vector<ViceMemoryMapBar::MemoryPin> initial_pins {
+            { ViceMemoryMapBar::PinKind::kCharset, 0x2000U, 2048, true, false },
+            { ViceMemoryMapBar::PinKind::kTileTable, 0x3000U, 256, true, true },
+        };
+        memory_bar.setPins(initial_pins);
+
+        const QRect tile_badge = memory_bar.pinBadgeRect(ViceMemoryMapBar::PinKind::kTileTable);
+        QVERIFY(!tile_badge.isEmpty());
+        const QPointF badge_center = QRectF(tile_badge).center();
+        QMouseEvent press_event(
+            QEvent::MouseButtonPress,
+            badge_center,
+            memory_bar.mapToGlobal(badge_center),
+            Qt::LeftButton,
+            Qt::LeftButton,
+            Qt::NoModifier);
+        QApplication::sendEvent(&memory_bar, &press_event);
+        QCOMPARE(memory_bar.cursor().shape(), Qt::ClosedHandCursor);
+
+        const std::vector<ViceMemoryMapBar::MemoryPin> updated_pins {
+            { ViceMemoryMapBar::PinKind::kCharset, 0x2000U, 2048, true, true },
+        };
+        memory_bar.setPins(updated_pins);
+        QCOMPARE(memory_bar.cursor().shape(), Qt::ArrowCursor);
     }
 }
 

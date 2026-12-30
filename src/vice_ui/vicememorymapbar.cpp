@@ -40,6 +40,7 @@ limitations under the License.
 #include <QSize>
 #include <QSizePolicy>
 #include <QString>
+#include <Qt>
 #include <QtGlobal>
 
 #include "vice/vicememoryanalyzer.h"
@@ -190,6 +191,7 @@ void ViceMemoryMapBar::setPins(const std::vector<MemoryPin>& pins)
         if (!still_present) {
             _draggingPin.reset();
             _dragMoved = false;
+            setCursor(Qt::ArrowCursor);
         }
     }
     update();

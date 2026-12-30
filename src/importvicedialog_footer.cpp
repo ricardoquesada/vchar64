@@ -44,6 +44,7 @@ limitations under the License.
 #include "vice/viceripper.h"
 #include "vice/viceripsession.h"
 #include "vice/vicesnapshot.h"
+#include "vice_ui/viceuicommon.h"
 
 void ImportVICEDialog::updateFooterSummaryAndButtons()
 {
@@ -51,9 +52,7 @@ void ImportVICEDialog::updateFooterSummaryAndButtons()
     const vchar64::vice::ViceRipConfig& config = _session.config();
     const bool is_bitmap = config.pictureRipMode;
     const bool is_tile_table = !is_bitmap && (config.tilesetMode != vchar64::vice::ViceTilesetMode::kStandard1x1);
-    const bool has_explicit_tile_or_char_colors = !is_bitmap
-        && (config.foregroundColorMode == static_cast<uint8_t>(State::FOREGROUND_COLOR_PER_TILE)
-            || config.foregroundColorMode == static_cast<uint8_t>(State::FOREGROUND_COLOR_PER_CHAR_DEF));
+    const bool has_explicit_tile_or_char_colors = vchar64::vice::ui::HasExplicitTileOrCharColors(config);
     const bool has_materials = !is_bitmap && (config.charMaterialsRamAddress >= 0);
     if (_activeState.isNull()) {
         _targetCurrentProjectRadio->setEnabled(false);

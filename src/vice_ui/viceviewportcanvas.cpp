@@ -41,6 +41,7 @@ limitations under the License.
 #include <QSizeF>
 #include <QString>
 #include <QWheelEvent>
+#include <Qt>
 #include <QtGlobal>
 
 #include "canvaspainting.h"
@@ -91,6 +92,7 @@ void ViceViewportCanvas::setSource(const State* state, TileAtlasCache* atlas_cac
     _atlasCache = atlas_cache;
     if (_state == nullptr) {
         _cropDragging = false;
+        _dragCropRect.reset();
         _highlightedCell.reset();
         _cropRect.reset();
         updateHoveredCell(QPoint(-1, -1));
@@ -111,6 +113,7 @@ void ViceViewportCanvas::setViewMode(ViewMode mode)
     _viewMode = mode;
     _crtCacheValid = false;
     _cropDragging = false;
+    _dragCropRect.reset();
     _highlightedCell.reset();
     if (_viewMode != ViewMode::WorldMap) {
         _cropRect.reset();
@@ -140,6 +143,14 @@ void ViceViewportCanvas::refreshContent()
                 _cropRect.reset();
             } else {
                 _cropRect = clamped;
+            }
+        }
+        if (_dragCropRect.has_value()) {
+            const QRect clamped = _dragCropRect->normalized().intersected(grid_bounds);
+            if (clamped.isEmpty()) {
+                _dragCropRect.reset();
+            } else {
+                _dragCropRect = clamped;
             }
         }
     }
@@ -277,6 +288,7 @@ void ViceViewportCanvas::setCropModeEnabled(bool enabled)
     }
     _cropModeEnabled = enabled;
     _cropDragging = false;
+    _dragCropRect.reset();
     setCursor(_cropModeEnabled ? Qt::CrossCursor : Qt::ArrowCursor);
     update();
 }
@@ -312,13 +324,18 @@ void ViceViewportCanvas::setCropRect(std::optional<QRect> crop_rect)
 
 std::optional<QRect> ViceViewportCanvas::cropRect() const noexcept
 {
-    return _cropRect;
+    return _cropDragging ? _dragCropRect : _cropRect;
 }
 
 void ViceViewportCanvas::clearCropRect()
 {
+    const bool was_dragging = _cropDragging;
     _cropDragging = false;
+    _dragCropRect.reset();
     if (!_cropRect.has_value()) {
+        if (was_dragging) {
+            update();
+        }
         return;
     }
     _cropRect.reset();
@@ -569,9 +586,10 @@ void ViceViewportCanvas::mousePressEvent(QMouseEvent* event)
         _cropDragging = true;
         _cropAnchorCell = clicked_cell;
         const QRect next_crop(clicked_cell, QSize(1, 1));
+        _dragCropRect = next_crop;
         if (_cropRect != next_crop) {
             _cropRect = next_crop;
-            emit cropRectChanged(_cropRect);
+            emit cropRectChanged(_dragCropRect);
         }
         update();
         event->accept();
@@ -589,15 +607,17 @@ void ViceViewportCanvas::mouseMoveEvent(QMouseEvent* event)
     if (_cropModeEnabled && _cropDragging && _state != nullptr) {
         if ((event->buttons() & Qt::LeftButton) == 0) {
             _cropDragging = false;
+            _dragCropRect.reset();
             update();
             ViewportCanvas::mouseMoveEvent(event);
             return;
         }
         const QPoint target_cell = clampedCellAtWidgetPos(event->position());
         const QRect next_crop = buildCropRectFromAnchor(target_cell);
-        if (_cropRect != next_crop) {
+        if (_dragCropRect != next_crop) {
+            _dragCropRect = next_crop;
             _cropRect = next_crop;
-            emit cropRectChanged(_cropRect);
+            emit cropRectChanged(_dragCropRect);
             update();
         }
         event->accept();
@@ -611,6 +631,7 @@ void ViceViewportCanvas::mouseReleaseEvent(QMouseEvent* event)
 {
     if (event->button() == Qt::LeftButton && _cropDragging) {
         _cropDragging = false;
+        _dragCropRect.reset();
         update();
         event->accept();
         return;
@@ -919,13 +940,14 @@ void ViceViewportCanvas::paintCellHighlights(QPainter& painter) const
 
 void ViceViewportCanvas::paintCropOverlay(QPainter& painter) const
 {
-    if (!_cropRect.has_value() || _cropRect->isEmpty() || _state == nullptr) {
+    const std::optional<QRect>& active_crop = _cropDragging ? _dragCropRect : _cropRect;
+    if (!active_crop.has_value() || active_crop->isEmpty() || _state == nullptr) {
         return;
     }
 
     const QSizeF content_bounds = contentSize();
     const QSize cell_pixel_size = cellPixelSize();
-    const QRect crop = _cropRect->normalized();
+    const QRect crop = active_crop->normalized();
     const QRectF crop_content(
         static_cast<qreal>(crop.x() * cell_pixel_size.width()),
         static_cast<qreal>(crop.y() * cell_pixel_size.height()),

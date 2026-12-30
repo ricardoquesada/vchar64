@@ -174,8 +174,13 @@ QIcon RenderTilesetThumb(
     const int tile_area = tile_width * tile_height;
     const int count = std::max(1, discovery.tileCount);
     const bool is_multicolor = (character_mode == static_cast<uint8_t>(State::CHARACTER_MODE_MULTICOLOR));
+    const bool is_ecm = (character_mode == static_cast<uint8_t>(State::CHARACTER_MODE_EXTENDED_COLOR));
     const int formulaic_char_budget = FormulaicCharBudget(character_mode);
     const std::array<QRgb, 4> palette = ResolveMiniPalette(preview_state, active_vic, is_multicolor);
+    const QRgb bg3 = (preview_state != nullptr)
+        ? Palette::getColor(preview_state->getGlobalColorForPen(State::PEN_BACKGROUND3)).rgba()
+        : Palette::getColor(static_cast<int>(active_vic.vicBgColors[3] & 0x0FU)).rgba();
+    const std::array<QRgb, 4> ecm_bg { palette[0], palette[1], palette[2], bg3 };
 
     const int tiles_to_draw = std::min(count, 2);
     QImage strip(kTilesetThumbW, kTilesetThumbH, QImage::Format_ARGB32);
@@ -204,9 +209,11 @@ QIcon RenderTilesetThumb(
                         sub_y,
                         formulaic_char_budget);
                     char_index = (resolved >= 0) ? static_cast<uint8_t>(resolved & 0xFF) : uint8_t { 0U };
-                } else if (discovery.sourceKind == TilesetSourceKind::kLiveScreenBlocks
-                    && static_cast<size_t>((tile_index + 1) * tile_area) <= discovery.extractedTileTable.size()) {
-                    char_index = static_cast<uint8_t>(discovery.extractedTileTable[static_cast<size_t>(tile_index * tile_area + sub_y * tile_width + sub_x)] & 0xFFU);
+                } else if (discovery.sourceKind == TilesetSourceKind::kLiveScreenBlocks) {
+                    if (static_cast<size_t>((tile_index + 1) * tile_area) <= discovery.extractedTileTable.size()) {
+                        char_index = static_cast<uint8_t>(
+                            discovery.extractedTileTable[static_cast<size_t>(tile_index * tile_area + sub_y * tile_width + sub_x)] & 0xFFU);
+                    }
                 } else {
                     const uint32_t char_offset = ResolveViceTileTableOffset(
                         tile_index,
@@ -219,8 +226,12 @@ QIcon RenderTilesetThumb(
                     char_index = ram_64k[(static_cast<size_t>(discovery.address) + static_cast<size_t>(char_offset)) & 0xFFFFU];
                 }
 
+                const uint8_t glyph_index = is_ecm ? static_cast<uint8_t>(char_index & 0x3FU) : char_index;
+                const QRgb cell_bg = is_ecm
+                    ? ecm_bg[static_cast<size_t>((static_cast<unsigned int>(char_index) >> 6U) & 0x03U)]
+                    : palette[0];
                 for (int row = 0; row < 8; ++row) {
-                    const uint8_t row_byte = ram_64k[(static_cast<size_t>(discovery.charsetAddress) + static_cast<size_t>(char_index) * 8U + static_cast<size_t>(row)) & 0xFFFFU];
+                    const uint8_t row_byte = ram_64k[(static_cast<size_t>(discovery.charsetAddress) + static_cast<size_t>(glyph_index) * 8U + static_cast<size_t>(row)) & 0xFFFFU];
                     QRgb* const dest_line = static_cast<QRgb*>(static_cast<void*>(tile_image.scanLine(sub_y * 8 + row))) + sub_x * 8;
                     if (is_multicolor) {
                         for (unsigned int pair_index = 0U; pair_index < 4U; ++pair_index) {
@@ -230,7 +241,7 @@ QIcon RenderTilesetThumb(
                         }
                     } else {
                         for (unsigned int bit = 0U; bit < 8U; ++bit) {
-                            dest_line[bit] = (((static_cast<unsigned int>(row_byte) >> (7U - bit)) & 0x01U) != 0U) ? palette[3] : palette[0];
+                            dest_line[bit] = (((static_cast<unsigned int>(row_byte) >> (7U - bit)) & 0x01U) != 0U) ? palette[3] : cell_bg;
                         }
                     }
                 }

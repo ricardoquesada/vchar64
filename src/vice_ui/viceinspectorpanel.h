@@ -287,6 +287,9 @@ private:
     int _cropCandidateIndex = -1;
     uint32_t _dirtyThumbnailStages = 0U;
     std::array<int, 4> _stageThumbnailRefreshCounts { };
+    bool _hasRenderedMapThumbs = false;
+    vchar64::vice::ViceMapLayout _lastMapThumbLayout = vchar64::vice::ViceMapLayout::kRowMajor;
+    bool _lastMapThumb16BitLE = false;
 
     // Top pinned Detected Scenes section.
     QLabel* _scanStatusLabel = nullptr;

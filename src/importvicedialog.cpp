@@ -25,6 +25,7 @@ limitations under the License.
 #include <utility>
 #include <vector>
 
+#include <QAbstractSpinBox>
 #include <QAction>
 #include <QButtonGroup>
 #include <QByteArray>
@@ -68,6 +69,7 @@ limitations under the License.
 #include "preferences.h"
 #include "selectcolordialog.h"
 #include "state.h"
+#include "ui/dialoghelpers.h"
 #include "vice/vicememoryanalyzer.h"
 #include "vice/vicemerge.h"
 #include "vice/viceripper.h"
@@ -86,6 +88,7 @@ using ::vchar64::vice::ui::AlignAddressDown;
 using ::vchar64::vice::ui::FineAddressStep;
 using ::vchar64::vice::ui::FormatHex2;
 using ::vchar64::vice::ui::FormatHex4;
+using ::vchar64::vice::ui::HasExplicitTileOrCharColors;
 
 constexpr int kDefaultWorkbenchWidthPx = 1280;
 constexpr int kDefaultWorkbenchHeightPx = 840;
@@ -113,16 +116,6 @@ constexpr int kMaxUiMapDim = 1024;
     default:
         return ImportVICEDialog::tr("Text Hi-Res");
     }
-}
-
-// Returns true when `config` uses explicit per-tile or per-char-definition
-// foreground colors in text mode so the Tileset footer checkbox stays enabled
-// and checked even on 1x1 Standard tilesets.
-[[nodiscard]] bool HasExplicitTileOrCharColors(const vchar64::vice::ViceRipConfig& config) noexcept
-{
-    return !config.pictureRipMode
-        && (config.foregroundColorMode == static_cast<uint8_t>(State::FOREGROUND_COLOR_PER_TILE)
-            || config.foregroundColorMode == static_cast<uint8_t>(State::FOREGROUND_COLOR_PER_CHAR_DEF));
 }
 
 // Computes effective Live Screen RAM map dimensions for non-custom maps.
@@ -208,12 +201,18 @@ void ClearExtractedTileOverrides(vchar64::vice::ViceRipConfig& config) noexcept
     return page_match;
 }
 
-// Resolves a clicked 256-byte page address to a matching RAM TilesetDiscovery.
+// Resolves a clicked 256-byte page address to the highest-ranked RAM
+// TilesetDiscovery covering it by exact [start, end) containment first,
+// falling back to page overlap.
 [[nodiscard]] const vchar64::vice::TilesetDiscovery* FindMatchingTilesetDiscovery(
     const std::vector<vchar64::vice::TilesetDiscovery>& discoveries,
     uint16_t address) noexcept
 {
     const uint32_t target = static_cast<uint32_t>(address);
+    const uint32_t page_start = target & 0xFF00U;
+    const uint32_t page_end = std::min<uint32_t>(65536U, page_start + 256U);
+    const vchar64::vice::TilesetDiscovery* page_match = nullptr;
+
     for (const vchar64::vice::TilesetDiscovery& discovery : discoveries) {
         if (discovery.sourceKind != vchar64::vice::TilesetSourceKind::kRamTileTable
             && discovery.sourceKind != vchar64::vice::TilesetSourceKind::kSeuckBlocks) {
@@ -228,8 +227,11 @@ void ClearExtractedTileOverrides(vchar64::vice::ViceRipConfig& config) noexcept
         if (target >= start && target < end) {
             return &discovery;
         }
+        if (page_match == nullptr && start < page_end && end > page_start) {
+            page_match = &discovery;
+        }
     }
-    return nullptr;
+    return page_match;
 }
 
 // Formats a hover coordinate/tile/RAM readout for a screen or map cell, or
@@ -254,44 +256,58 @@ void ClearExtractedTileOverrides(vchar64::vice::ViceRipConfig& config) noexcept
 
     const unsigned int tile = preview_state.map()[offset];
     const bool is_custom = !force_screen_ram && !config.pictureRipMode && (config.mapRamAddress >= 0);
-    const unsigned int base = is_custom
-        ? static_cast<unsigned int>(config.mapRamAddress)
-        : static_cast<unsigned int>(config.screenRamAddress);
-    const unsigned int stride = (is_custom && config.map16BitLE) ? 2U : 1U;
-    size_t source_index = 0U;
-    if (is_custom) {
-        source_index = vchar64::vice::MapSourceCellIndex(
-            cell.x(),
-            cell.y(),
-            map_size.width(),
-            map_size.height(),
-            config.mapLayout);
-    } else if (!config.pictureRipMode && config.tilesetMode == vchar64::vice::ViceTilesetMode::kFormulaic) {
-        const QSize tile_size = preview_state.getTileProperties().size;
-        const int tile_width = std::max(1, tile_size.width());
-        const int tile_height = std::max(1, tile_size.height());
-        source_index = static_cast<size_t>(cell.y() * tile_height) * 40U
-            + static_cast<size_t>(cell.x() * tile_width);
-    } else {
-        source_index = vchar64::vice::MapSourceCellIndex(
-            cell.x(),
-            cell.y(),
-            map_size.width(),
-            map_size.height(),
-            vchar64::vice::ViceMapLayout::kRowMajor);
-    }
-    const unsigned int ram_address = (base + static_cast<unsigned int>(source_index) * stride) & 0xFFFFU;
     const QString tile_hex = (!force_screen_ram && tile > 0xFFU) ? FormatHex4(tile) : FormatHex2(tile);
-    if (force_map_label || is_custom) {
-        return ImportVICEDialog::tr("Map (%1,%2) -> Tile #%3 @ %4")
-            .arg(cell.x())
-            .arg(cell.y())
-            .arg(tile_hex, FormatHex4(ram_address));
+    const bool omit_ram_address = !config.pictureRipMode
+        && !config.customMapCellsOverride.empty()
+        && (config.customMapCellsOverride.size() == preview_state.map().size());
+    QString address_text;
+    if (!omit_ram_address) {
+        const unsigned int base = is_custom
+            ? static_cast<unsigned int>(config.mapRamAddress)
+            : static_cast<unsigned int>(config.screenRamAddress);
+        const unsigned int stride = (is_custom && config.map16BitLE) ? 2U : 1U;
+        size_t source_index = 0U;
+        if (is_custom) {
+            source_index = vchar64::vice::MapSourceCellIndex(
+                cell.x(),
+                cell.y(),
+                map_size.width(),
+                map_size.height(),
+                config.mapLayout);
+        } else if (!config.pictureRipMode && config.tilesetMode == vchar64::vice::ViceTilesetMode::kFormulaic) {
+            const QSize tile_size = preview_state.getTileProperties().size;
+            const int tile_width = std::max(1, tile_size.width());
+            const int tile_height = std::max(1, tile_size.height());
+            source_index = static_cast<size_t>(cell.y() * tile_height) * 40U
+                + static_cast<size_t>(cell.x() * tile_width);
+        } else {
+            source_index = vchar64::vice::MapSourceCellIndex(
+                cell.x(),
+                cell.y(),
+                map_size.width(),
+                map_size.height(),
+                vchar64::vice::ViceMapLayout::kRowMajor);
+        }
+        const unsigned int ram_address = (base + static_cast<unsigned int>(source_index) * stride) & 0xFFFFU;
+        address_text = FormatHex4(ram_address);
     }
-    return ImportVICEDialog::tr("Screen (%1,%2) -> #%3 @ %4")
-        .arg(cell.x())
-        .arg(cell.y())
-        .arg(tile_hex, FormatHex4(ram_address));
+
+    QString text = (force_map_label || is_custom)
+        ? ImportVICEDialog::tr("Map (%1,%2) -> Tile #%3 @ %4")
+              .arg(cell.x())
+              .arg(cell.y())
+              .arg(tile_hex, address_text)
+        : ImportVICEDialog::tr("Screen (%1,%2) -> #%3 @ %4")
+              .arg(cell.x())
+              .arg(cell.y())
+              .arg(tile_hex, address_text);
+    if (omit_ram_address) {
+        const qsizetype suffix_pos = text.lastIndexOf(QStringLiteral(" @ "));
+        if (suffix_pos >= 0) {
+            text.truncate(suffix_pos);
+        }
+    }
+    return text;
 }
 
 // Builds a compact colored swatch chip + label pair for the RAM Map legend.
@@ -394,6 +410,7 @@ ImportVICEDialog::ImportVICEDialog(
     setWindowTitle(tr("Import VICE Snapshot (.vsf)"));
 
     buildUi();
+    vchar64::ui::InstallInputReturnKeyGuard(this);
     connectSignals();
     syncAllUiFromSession(0U);
     applyInitialGeometry();
@@ -493,6 +510,13 @@ bool ImportVICEDialog::importRecipeFromFile(const QString& filepath, QString* er
 
 void ImportVICEDialog::accept()
 {
+    if (QWidget* const focused = focusWidget()) {
+        if (auto* const spin_box = qobject_cast<QAbstractSpinBox*>(focused)) {
+            spin_box->interpretText();
+        } else if (auto* const parent_spin = qobject_cast<QAbstractSpinBox*>(focused->parentWidget())) {
+            parent_spin->interpretText();
+        }
+    }
     flushPendingSync();
     if (!_validVICEFile || _session.previewState() == nullptr
         || (_importBtn != nullptr && !_importBtn->isEnabled())) {
@@ -584,6 +608,8 @@ void ImportVICEDialog::buildUi()
     _recipesMenuBtn->setToolTip(tr("Presets, .vchar64vice.json recipes, and Reset to Live VIC-II"));
     _recipesMenu = new QMenu(_recipesMenuBtn);
     _recipesMenu->setObjectName(QStringLiteral("recipesMenu"));
+    _loadPresetMenu = new QMenu(tr("Load Preset"), _recipesMenu);
+    _deletePresetMenu = new QMenu(tr("Delete Preset"), _recipesMenu);
     _recipesMenuBtn->setMenu(_recipesMenu);
     header_row->addWidget(_recipesMenuBtn);
 
@@ -869,7 +895,7 @@ void ImportVICEDialog::connectSignals()
     // Top Header Bar.
     connect(_browseBtn, &QPushButton::clicked, this, &ImportVICEDialog::onBrowseClicked);
     connect(_filepathEdit, &QLineEdit::editingFinished, this, &ImportVICEDialog::onFilepathEditingFinished);
-    connect(_ramBankCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, &ImportVICEDialog::onRamBankChanged);
+    connect(_ramBankCombo, &QComboBox::currentIndexChanged, this, &ImportVICEDialog::onRamBankChanged);
     connect(_stageTabBar, &QTabBar::currentChanged, this, [this](int index) {
         if (index >= 0 && index <= static_cast<int>(ViceViewportToolbar::StageKind::kBitmap)) {
             setActiveStage(static_cast<ViceViewportToolbar::StageKind>(index), true);
@@ -1208,6 +1234,10 @@ void ImportVICEDialog::connectTilesetSignals()
         }
         vchar64::vice::ViceRipConfig config = _session.config();
         config.tileOrCharColorRamAddress = enabled ? std::clamp(address, 0, 0xFFFF) : -1;
+        if (enabled && !config.pictureRipMode) {
+            const QSignalBlocker blocker(_footerTilesetCheck);
+            _footerTilesetCheck->setChecked(true);
+        }
         applyConfigChange(config);
     });
     connect(_inspectorPanel, &ViceInspectorPanel::materialsRamChanged, this, [this](bool enabled, int address, bool high_nibble) {
@@ -1407,11 +1437,11 @@ void ImportVICEDialog::connectBitmapAndFooterSignals()
     connect(_targetNewProjectRadio, &QRadioButton::toggled, this, &ImportVICEDialog::onTargetRadioChanged);
     connect(_targetCurrentProjectRadio, &QRadioButton::toggled, this, &ImportVICEDialog::onTargetRadioChanged);
     connect(_footerCharsetCheck, &QCheckBox::toggled, this, &ImportVICEDialog::updateFooterSummaryAndButtons);
-    connect(_charsetMergeModeCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, &ImportVICEDialog::updateFooterSummaryAndButtons);
+    connect(_charsetMergeModeCombo, &QComboBox::currentIndexChanged, this, &ImportVICEDialog::updateFooterSummaryAndButtons);
     connect(_footerTilesetCheck, &QCheckBox::toggled, this, &ImportVICEDialog::updateFooterSummaryAndButtons);
     connect(_footerMaterialsCheck, &QCheckBox::toggled, this, &ImportVICEDialog::updateFooterSummaryAndButtons);
     connect(_footerMapCheck, &QCheckBox::toggled, this, &ImportVICEDialog::updateFooterSummaryAndButtons);
-    connect(_mapMergeModeCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, &ImportVICEDialog::updateFooterSummaryAndButtons);
+    connect(_mapMergeModeCombo, &QComboBox::currentIndexChanged, this, &ImportVICEDialog::updateFooterSummaryAndButtons);
     connect(_footerVicColorsCheck, &QCheckBox::toggled, this, &ImportVICEDialog::updateFooterSummaryAndButtons);
     connect(_cancelBtn, &QPushButton::clicked, this, &ImportVICEDialog::reject);
     connect(_importBtn, &QPushButton::clicked, this, &ImportVICEDialog::accept);
@@ -1435,16 +1465,18 @@ void ImportVICEDialog::applyInitialGeometry()
 void ImportVICEDialog::rebuildRecipesMenu()
 {
     _recipesMenu->clear();
+    _loadPresetMenu->clear();
+    _deletePresetMenu->clear();
 
     const QStringList preset_names = Preferences::getInstance().getViceRipPresetNames();
-    QMenu* const load_menu = _recipesMenu->addMenu(tr("Load Preset"));
-    load_menu->setEnabled(_validVICEFile && !preset_names.isEmpty());
+    _recipesMenu->addMenu(_loadPresetMenu);
+    _loadPresetMenu->setEnabled(_validVICEFile && !preset_names.isEmpty());
     if (preset_names.isEmpty()) {
-        QAction* const empty = load_menu->addAction(tr("(No saved presets)"));
+        QAction* const empty = _loadPresetMenu->addAction(tr("(No saved presets)"));
         empty->setEnabled(false);
     } else {
         for (const QString& name : preset_names) {
-            connect(load_menu->addAction(name), &QAction::triggered, this, [this, name]() {
+            connect(_loadPresetMenu->addAction(name), &QAction::triggered, this, [this, name]() {
                 onLoadNamedPreset(name);
             });
         }
@@ -1454,14 +1486,14 @@ void ImportVICEDialog::rebuildRecipesMenu()
     save_action->setEnabled(_validVICEFile);
     connect(save_action, &QAction::triggered, this, &ImportVICEDialog::onSaveRipPreset);
 
-    QMenu* const delete_menu = _recipesMenu->addMenu(tr("Delete Preset"));
-    delete_menu->setEnabled(!preset_names.isEmpty());
+    _recipesMenu->addMenu(_deletePresetMenu);
+    _deletePresetMenu->setEnabled(!preset_names.isEmpty());
     if (preset_names.isEmpty()) {
-        QAction* const empty = delete_menu->addAction(tr("(No saved presets)"));
+        QAction* const empty = _deletePresetMenu->addAction(tr("(No saved presets)"));
         empty->setEnabled(false);
     } else {
         for (const QString& name : preset_names) {
-            connect(delete_menu->addAction(name), &QAction::triggered, this, [name]() {
+            connect(_deletePresetMenu->addAction(name), &QAction::triggered, this, [name]() {
                 DeleteNamedPreset(name);
             });
         }
@@ -1569,14 +1601,17 @@ void ImportVICEDialog::applyDetectedVicDefaults(int ram_bank)
     const ViceViewportToolbar::StageKind initial_stage = defaults.pictureRipMode
         ? ViceViewportToolbar::StageKind::kBitmap
         : ViceViewportToolbar::StageKind::kCharset;
-    setActiveStage(initial_stage, false);
+    setActiveStage(initial_stage, /*syncModeConfig=*/false, /*deferThumbnailRefresh=*/true);
 
     refreshRamBankCombo();
     _pendingUiRefresh = true;
     flushPendingSync();
 }
 
-void ImportVICEDialog::setActiveStage(ViceViewportToolbar::StageKind stage, bool sync_mode_config)
+void ImportVICEDialog::setActiveStage(
+    ViceViewportToolbar::StageKind stage,
+    bool sync_mode_config,
+    bool defer_thumbnail_refresh)
 {
     _activeStage = stage;
     const int stage_index = static_cast<int>(stage);
@@ -1644,7 +1679,11 @@ void ImportVICEDialog::setActiveStage(ViceViewportToolbar::StageKind stage, bool
 
     refreshMemoryMapBarPins();
 
-    if (_validVICEFile && _session.snapshot() && !_dragInProgress
+    if (!defer_thumbnail_refresh
+        && _validVICEFile
+        && _session.snapshot()
+        && !_dragInProgress
+        && !_session.hasPendingDirtyStages()
         && _inspectorPanel->isThumbnailStageDirty(stage)) {
         const vchar64::vice::ViceRipConfig& config = _session.config();
         _inspectorPanel->refreshStageThumbnails(
@@ -1694,7 +1733,8 @@ void ImportVICEDialog::flushPendingSyncInternal(bool keep_drag_active)
         _pendingUiRefresh = false;
         syncAllUiFromSession(executed);
     }
-    if (!keep_drag_active && _thumbnailsDirty) {
+    if (!keep_drag_active
+        && (_thumbnailsDirty || _inspectorPanel->isThumbnailStageDirty(_activeStage))) {
         flushDeferredThumbnails();
     }
 }
@@ -2234,13 +2274,13 @@ void ImportVICEDialog::applyRecipe(const vchar64::vice::ViceRipRecipe& recipe, b
     }
 
     if (config.pictureRipMode) {
-        setActiveStage(ViceViewportToolbar::StageKind::kBitmap, false);
+        setActiveStage(ViceViewportToolbar::StageKind::kBitmap, /*syncModeConfig=*/false, /*deferThumbnailRefresh=*/true);
     } else if (config.mapRamAddress >= 0) {
-        setActiveStage(ViceViewportToolbar::StageKind::kMap, false);
+        setActiveStage(ViceViewportToolbar::StageKind::kMap, /*syncModeConfig=*/false, /*deferThumbnailRefresh=*/true);
     } else if (config.tilesetMode != vchar64::vice::ViceTilesetMode::kStandard1x1) {
-        setActiveStage(ViceViewportToolbar::StageKind::kTileset, false);
+        setActiveStage(ViceViewportToolbar::StageKind::kTileset, /*syncModeConfig=*/false, /*deferThumbnailRefresh=*/true);
     } else {
-        setActiveStage(ViceViewportToolbar::StageKind::kCharset, false);
+        setActiveStage(ViceViewportToolbar::StageKind::kCharset, /*syncModeConfig=*/false, /*deferThumbnailRefresh=*/true);
     }
 
     _pendingUiRefresh = true;
@@ -2307,15 +2347,22 @@ void ImportVICEDialog::applyAddressToPin(
             _allowUnaligned ? std::clamp(raw_address, 0, 0xFFFF) : AlignAddressDown(raw_address, 1024, kMaxScreenRamOffset));
         _focusedCharsetStagePin = ViceMemoryMapBar::PinKind::kScreenRam;
         break;
-    case ViceMemoryMapBar::PinKind::kTileTable:
+    case ViceMemoryMapBar::PinKind::kTileTable: {
+        const bool entering_tile_table = config.pictureRipMode
+            || (config.tilesetMode == vchar64::vice::ViceTilesetMode::kStandard1x1);
         ExitBitmapModeToText(config);
         ClearExtractedTileOverrides(config);
         config.tilesetMode = vchar64::vice::ViceTilesetMode::kTileTable;
         config.tileTableAddress = address;
+        if (entering_tile_table) {
+            const QSignalBlocker blocker(_footerTilesetCheck);
+            _footerTilesetCheck->setChecked(true);
+        }
         if (config.mapRamAddress < 0) {
             config.mapSize = LiveScreenMapDimensions(config);
         }
         break;
+    }
     case ViceMemoryMapBar::PinKind::kMapData:
         ExitBitmapModeToText(config);
         ClearExtractedMapOverrides(config);
@@ -2353,7 +2400,7 @@ void ImportVICEDialog::applyMapDiscovery(
     config.mapCropRect.reset();
     _session.setConfig(config);
     config.mapCropRect = crop;
-    setActiveStage(ViceViewportToolbar::StageKind::kMap, false);
+    setActiveStage(ViceViewportToolbar::StageKind::kMap, /*syncModeConfig=*/false, /*deferThumbnailRefresh=*/true);
     applyConfigChange(config);
     commitUndoAutoApplyIfChanged(before);
 }
@@ -2611,7 +2658,7 @@ void ImportVICEDialog::onCharsetDiscoveryActivated(const vchar64::vice::CharsetD
     config.charsetOrBitmapAddress = discovery.address;
     config.characterMode = discovery.suggestedCharacterMode;
     _focusedCharsetStagePin = ViceMemoryMapBar::PinKind::kCharset;
-    setActiveStage(ViceViewportToolbar::StageKind::kCharset, false);
+    setActiveStage(ViceViewportToolbar::StageKind::kCharset, /*syncModeConfig=*/false, /*deferThumbnailRefresh=*/true);
     applyConfigChange(config);
     commitUndoAutoApplyIfChanged(before);
 }
@@ -2678,6 +2725,7 @@ void ImportVICEDialog::onTilesetDiscoveryActivated(const vchar64::vice::TilesetD
     vchar64::vice::ViceRipConfig config = _session.config();
     ExitBitmapModeToText(config);
     ClearExtractedTileOverrides(config);
+    config.tileOrCharColorRamAddress = discovery.tileColorRamAddress;
     vchar64::vice::ApplyTilesetDiscoveryToConfig(discovery, config);
 
     if (discovery.sourceKind == vchar64::vice::TilesetSourceKind::kFormulaicCharset) {
@@ -2707,7 +2755,7 @@ void ImportVICEDialog::onTilesetDiscoveryActivated(const vchar64::vice::TilesetD
         const QSignalBlocker blocker(_footerTilesetCheck);
         _footerTilesetCheck->setChecked(true);
     }
-    setActiveStage(ViceViewportToolbar::StageKind::kTileset, false);
+    setActiveStage(ViceViewportToolbar::StageKind::kTileset, /*syncModeConfig=*/false, /*deferThumbnailRefresh=*/true);
     applyConfigChange(config);
     commitUndoAutoApplyIfChanged(before);
 
@@ -2753,7 +2801,7 @@ void ImportVICEDialog::onBitmapDiscoveryActivated(const vchar64::vice::BitmapDis
         _footerTilesetCheck->setChecked(false);
     }
     restorePassAMapDiscoveries();
-    setActiveStage(ViceViewportToolbar::StageKind::kBitmap, false);
+    setActiveStage(ViceViewportToolbar::StageKind::kBitmap, /*syncModeConfig=*/false, /*deferThumbnailRefresh=*/true);
     applyConfigChange(config);
     commitUndoAutoApplyIfChanged(before);
 }
@@ -2779,7 +2827,7 @@ void ImportVICEDialog::onMemoryMapRegionActivated(
     using vchar64::vice::MemoryRegionKind;
     switch (kind) {
     case MemoryRegionKind::kCharset:
-        setActiveStage(ViceViewportToolbar::StageKind::kCharset, true);
+        setActiveStage(ViceViewportToolbar::StageKind::kCharset, /*syncModeConfig=*/true, /*deferThumbnailRefresh=*/true);
         applyAddressToPin(ViceMemoryMapBar::PinKind::kCharset, address, ConfigSyncMode::kImmediate);
         break;
     case MemoryRegionKind::kBitmap: {
@@ -2801,12 +2849,12 @@ void ImportVICEDialog::onMemoryMapRegionActivated(
             _footerTilesetCheck->setChecked(false);
         }
         restorePassAMapDiscoveries();
-        setActiveStage(ViceViewportToolbar::StageKind::kBitmap, false);
+        setActiveStage(ViceViewportToolbar::StageKind::kBitmap, /*syncModeConfig=*/false, /*deferThumbnailRefresh=*/true);
         applyConfigChange(config);
         break;
     }
     case MemoryRegionKind::kScreenRam:
-        setActiveStage(ViceViewportToolbar::StageKind::kCharset, true);
+        setActiveStage(ViceViewportToolbar::StageKind::kCharset, /*syncModeConfig=*/true, /*deferThumbnailRefresh=*/true);
         applyAddressToPin(ViceMemoryMapBar::PinKind::kScreenRam, address, ConfigSyncMode::kImmediate);
         break;
     case MemoryRegionKind::kTileTable: {
@@ -2816,7 +2864,7 @@ void ImportVICEDialog::onMemoryMapRegionActivated(
         if (const vchar64::vice::TilesetDiscovery* match = FindMatchingTilesetDiscovery(list, address)) {
             onTilesetDiscoveryActivated(*match);
         } else {
-            setActiveStage(ViceViewportToolbar::StageKind::kTileset, false);
+            setActiveStage(ViceViewportToolbar::StageKind::kTileset, /*syncModeConfig=*/false, /*deferThumbnailRefresh=*/true);
             applyAddressToPin(ViceMemoryMapBar::PinKind::kTileTable, address, ConfigSyncMode::kImmediate);
         }
         break;
@@ -2828,7 +2876,7 @@ void ImportVICEDialog::onMemoryMapRegionActivated(
         if (const vchar64::vice::MapDiscovery* match = FindMatchingMapDiscovery(list, address)) {
             onMapDiscoveryActivated(*match);
         } else {
-            setActiveStage(ViceViewportToolbar::StageKind::kMap, false);
+            setActiveStage(ViceViewportToolbar::StageKind::kMap, /*syncModeConfig=*/false, /*deferThumbnailRefresh=*/true);
             applyAddressToPin(ViceMemoryMapBar::PinKind::kMapData, address, ConfigSyncMode::kImmediate);
         }
         break;

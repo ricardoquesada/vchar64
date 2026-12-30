@@ -62,6 +62,7 @@ limitations under the License.
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <QWidget>
+#include <Qt>
 #include <QtGlobal>
 
 #include "colorrectwidget.h"
@@ -342,6 +343,7 @@ void WireAddressScrubber(
 {
     QObject::connect(prev_btn, &QToolButton::clicked, owner, [spin_box, step_for_buttons, on_focus]() {
         on_focus();
+        spin_box->interpretText();
         const int base_step = std::max(1, step_for_buttons());
         const bool is_fine = (QGuiApplication::keyboardModifiers() & Qt::ShiftModifier) != 0;
         const int step = is_fine ? FineAddressStep(base_step) : base_step;
@@ -349,12 +351,13 @@ void WireAddressScrubber(
     });
     QObject::connect(next_btn, &QToolButton::clicked, owner, [spin_box, step_for_buttons, on_focus]() {
         on_focus();
+        spin_box->interpretText();
         const int base_step = std::max(1, step_for_buttons());
         const bool is_fine = (QGuiApplication::keyboardModifiers() & Qt::ShiftModifier) != 0;
         const int step = is_fine ? FineAddressStep(base_step) : base_step;
         spin_box->setValue(std::clamp(spin_box->value() + step, 0, spin_box->maximum()));
     });
-    QObject::connect(spin_box, qOverload<int>(&QSpinBox::valueChanged), owner, [slider, on_focus, on_changed](int address) {
+    QObject::connect(spin_box, &QSpinBox::valueChanged, owner, [slider, on_focus, on_changed](int address) {
         if (slider != nullptr) {
             const QSignalBlocker blocker(slider);
             slider->setValue(address);
@@ -683,6 +686,7 @@ void ViceInspectorPanel::clearAnalysis()
     _charsetRowWidgets.clear();
     _cropCandidateIndex = -1;
     _dirtyThumbnailStages = 0U;
+    _hasRenderedMapThumbs = false;
     _scanning = false;
     _scanStatusLabel->clear();
     _scanStatusLabel->setVisible(false);
@@ -1055,14 +1059,14 @@ QWidget* ViceInspectorPanel::buildCharsetPage()
     auto* const bank_row = new QHBoxLayout();
     bank_row->setSpacing(3);
     static constexpr std::array<const char*, 4> kBankLabels { "B0", "B1", "B2", "B3" };
-    for (size_t i = 0U; i < _vicBankBtns.size(); ++i) {
+    for (size_t bank_index = 0U; bank_index < _vicBankBtns.size(); ++bank_index) {
         QPushButton* const button = MakeCompactPushButton(
-            QString::fromLatin1(kBankLabels[i]),
+            QString::fromLatin1(kBankLabels[bank_index]),
             _charsetAdvancedDrawer,
-            QStringLiteral("vicBankButton%1").arg(i));
+            QStringLiteral("vicBankButton%1").arg(bank_index));
         button->setCheckable(true);
-        button->setToolTip(tr("VIC Bank %1 ($%2)").arg(i).arg(static_cast<unsigned int>(i) * 0x4000U, 4, 16, QLatin1Char('0')).toUpper());
-        _vicBankBtns[i] = button;
+        button->setToolTip(tr("VIC Bank %1 ($%2)").arg(bank_index).arg(static_cast<unsigned int>(bank_index) * 0x4000U, 4, 16, QLatin1Char('0')).toUpper());
+        _vicBankBtns[bank_index] = button;
         bank_row->addWidget(button);
     }
     bank_row->addStretch(1);
@@ -1673,8 +1677,8 @@ void ViceInspectorPanel::connectCharsetSignals()
             }
         });
 
-    connect(_charModeCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, &ViceInspectorPanel::charModeChanged);
-    connect(_fgModeCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, &ViceInspectorPanel::fgModeChanged);
+    connect(_charModeCombo, &QComboBox::currentIndexChanged, this, &ViceInspectorPanel::charModeChanged);
+    connect(_fgModeCombo, &QComboBox::currentIndexChanged, this, &ViceInspectorPanel::fgModeChanged);
 
     connect(_swatchBg, &ColorRectWidget::clicked, this, [this]() { emit swatchClicked(static_cast<int>(SwatchSlot::kBg)); });
     connect(_swatchMc1, &ColorRectWidget::clicked, this, [this]() { emit swatchClicked(static_cast<int>(SwatchSlot::kMc1)); });
@@ -1683,16 +1687,16 @@ void ViceInspectorPanel::connectCharsetSignals()
     connect(_swatchFg, &ColorRectWidget::clicked, this, [this]() { emit swatchClicked(static_cast<int>(SwatchSlot::kFg)); });
     connect(_resetColorsBtn, &QPushButton::clicked, this, &ViceInspectorPanel::resetColorsRequested);
 
-    for (size_t i = 0U; i < _vicBankBtns.size(); ++i) {
-        connect(_vicBankBtns[i], &QPushButton::clicked, this, [this, i]() {
-            emit vicBankSelected(static_cast<int>(i));
+    for (size_t bank_index = 0U; bank_index < _vicBankBtns.size(); ++bank_index) {
+        connect(_vicBankBtns[bank_index], &QPushButton::clicked, this, [this, bank_index]() {
+            emit vicBankSelected(static_cast<int>(bank_index));
         });
     }
     connect(_charsetAdvancedToggle, &QToolButton::toggled, this, [this](bool expanded) {
         UpdateAdvancedDrawerUi(_charsetAdvancedToggle, _charsetAdvancedDrawer, expanded);
     });
     connect(_allowUnalignedCheck, &QCheckBox::toggled, this, &ViceInspectorPanel::allowUnalignedToggled);
-    connect(_charsetStepCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int index) {
+    connect(_charsetStepCombo, &QComboBox::currentIndexChanged, this, [this](int index) {
         if (index < 0) {
             return;
         }
@@ -1707,7 +1711,7 @@ void ViceInspectorPanel::connectCharsetSignals()
             emit allowUnalignedToggled(true);
         }
     });
-    connect(_screenStepCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int index) {
+    connect(_screenStepCombo, &QComboBox::currentIndexChanged, this, [this](int index) {
         if (index < 0) {
             return;
         }
@@ -1726,7 +1730,7 @@ void ViceInspectorPanel::connectCharsetSignals()
         _colorRamAddrSpin->setEnabled(_validSnapshot && checked);
         emit customColorRamChanged(checked, _colorRamAddrSpin->value());
     });
-    connect(_colorRamAddrSpin, qOverload<int>(&QSpinBox::valueChanged), this, [this](int value) {
+    connect(_colorRamAddrSpin, &QSpinBox::valueChanged, this, [this](int value) {
         if (_customColorRamCheck->isChecked()) {
             emit customColorRamChanged(true, value);
         }
@@ -1816,9 +1820,9 @@ void ViceInspectorPanel::connectTilesetSignals()
             emit_tile_table_geometry();
         }
     };
-    connect(_tileWidthSpin, qOverload<int>(&QSpinBox::valueChanged), this, on_tile_dimension_changed);
-    connect(_tileHeightSpin, qOverload<int>(&QSpinBox::valueChanged), this, on_tile_dimension_changed);
-    connect(_formulaicPatternCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this, emit_formulaic_geometry](int index) {
+    connect(_tileWidthSpin, &QSpinBox::valueChanged, this, on_tile_dimension_changed);
+    connect(_tileHeightSpin, &QSpinBox::valueChanged, this, on_tile_dimension_changed);
+    connect(_formulaicPatternCombo, &QComboBox::currentIndexChanged, this, [this, emit_formulaic_geometry](int index) {
         const FormulaicPatternIndex pattern_index = FormulaicPatternFromComboIndex(index);
         const QSize tile_size(_tileWidthSpin->value(), _tileHeightSpin->value());
         const FormulaicStrideRange stride_range = ResolveFormulaicStrideRange(
@@ -1843,13 +1847,13 @@ void ViceInspectorPanel::connectTilesetSignals()
             && pattern_index != FormulaicPatternIndex::kLinear);
         emit_formulaic_geometry();
     });
-    connect(_tileInterleavedSpin, qOverload<int>(&QSpinBox::valueChanged), this, [this, emit_formulaic_geometry](int) {
+    connect(_tileInterleavedSpin, &QSpinBox::valueChanged, this, [this, emit_formulaic_geometry](int) {
         if (_layoutFormulaicRadio->isChecked()) {
             emit_formulaic_geometry();
         }
     });
-    connect(_tileCountSpin, qOverload<int>(&QSpinBox::valueChanged), this, [emit_tile_table_geometry](int) { emit_tile_table_geometry(); });
-    connect(_tileLayoutCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [emit_tile_table_geometry](int) { emit_tile_table_geometry(); });
+    connect(_tileCountSpin, &QSpinBox::valueChanged, this, [emit_tile_table_geometry](int) { emit_tile_table_geometry(); });
+    connect(_tileLayoutCombo, &QComboBox::currentIndexChanged, this, [emit_tile_table_geometry](int) { emit_tile_table_geometry(); });
 
     connect(_tilesAdvancedToggle, &QToolButton::toggled, this, [this](bool expanded) {
         UpdateAdvancedDrawerUi(_tilesAdvancedToggle, _tilesAdvancedDrawer, expanded);
@@ -1858,7 +1862,7 @@ void ViceInspectorPanel::connectTilesetSignals()
         _tileColorRamAddrSpin->setEnabled(_validSnapshot && checked);
         emit tileColorRamChanged(checked, _tileColorRamAddrSpin->value());
     });
-    connect(_tileColorRamAddrSpin, qOverload<int>(&QSpinBox::valueChanged), this, [this](int address) {
+    connect(_tileColorRamAddrSpin, &QSpinBox::valueChanged, this, [this](int address) {
         if (_tileColorRamCheck->isChecked()) {
             emit tileColorRamChanged(true, address);
         }
@@ -1868,7 +1872,7 @@ void ViceInspectorPanel::connectTilesetSignals()
         _materialsHighNibbleCheck->setEnabled(_validSnapshot && checked);
         emit materialsRamChanged(checked, _materialsRamAddrSpin->value(), _materialsHighNibbleCheck->isChecked());
     });
-    connect(_materialsRamAddrSpin, qOverload<int>(&QSpinBox::valueChanged), this, [this](int address) {
+    connect(_materialsRamAddrSpin, &QSpinBox::valueChanged, this, [this](int address) {
         if (_materialsRamCheck->isChecked()) {
             emit materialsRamChanged(true, address, _materialsHighNibbleCheck->isChecked());
         }
@@ -1934,7 +1938,7 @@ void ViceInspectorPanel::connectMapSignals()
         [this]() { emit addressDragFinished(); },
         []() { },
         [](QSpinBox*) { });
-    connect(_mapStepCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [this](int step_index) {
+    connect(_mapStepCombo, &QComboBox::currentIndexChanged, this, [this](int step_index) {
         if (step_index < 0) {
             return;
         }
@@ -1954,16 +1958,16 @@ void ViceInspectorPanel::connectMapSignals()
                 _map16BitCheck->isChecked());
         }
     };
-    connect(_mapWidthSpin, qOverload<int>(&QSpinBox::valueChanged), this, [emit_map_geometry](int) { emit_map_geometry(); });
+    connect(_mapWidthSpin, &QSpinBox::valueChanged, this, [emit_map_geometry](int) { emit_map_geometry(); });
     connect(_mapWidthHalfBtn, &QPushButton::clicked, this, [this]() {
         _mapWidthSpin->setValue(std::max(1, _mapWidthSpin->value() / 2));
     });
     connect(_mapWidthDoubleBtn, &QPushButton::clicked, this, [this]() {
         _mapWidthSpin->setValue(std::min(kMaxUiMapDimension, _mapWidthSpin->value() * 2));
     });
-    connect(_mapHeightSpin, qOverload<int>(&QSpinBox::valueChanged), this, [emit_map_geometry](int) { emit_map_geometry(); });
+    connect(_mapHeightSpin, &QSpinBox::valueChanged, this, [emit_map_geometry](int) { emit_map_geometry(); });
     connect(_mapAutoHeightBtn, &QPushButton::clicked, this, &ViceInspectorPanel::autoHeightRequested);
-    connect(_mapLayoutCombo, qOverload<int>(&QComboBox::currentIndexChanged), this, [emit_map_geometry](int) { emit_map_geometry(); });
+    connect(_mapLayoutCombo, &QComboBox::currentIndexChanged, this, [emit_map_geometry](int) { emit_map_geometry(); });
     connect(_map16BitCheck, &QCheckBox::toggled, this, [emit_map_geometry](bool) { emit_map_geometry(); });
 }
 
@@ -2039,7 +2043,7 @@ void ViceInspectorPanel::connectBitmapSignals()
         _bitmapColorRamAddrSpin->setEnabled(_validSnapshot && checked);
         emit customColorRamChanged(checked, _bitmapColorRamAddrSpin->value());
     });
-    connect(_bitmapColorRamAddrSpin, qOverload<int>(&QSpinBox::valueChanged), this, [this](int value) {
+    connect(_bitmapColorRamAddrSpin, &QSpinBox::valueChanged, this, [this](int value) {
         if (_bitmapCustomColorRamCheck->isChecked()) {
             emit customColorRamChanged(true, value);
         }
@@ -2117,10 +2121,10 @@ void ViceInspectorPanel::syncCharsetControls(vchar64::vice::ViceRipSession& sess
 
     // VIC Bank pills.
     const int current_bank = (clamped_screen >> 14) & 0x03;
-    for (size_t i = 0U; i < _vicBankBtns.size(); ++i) {
-        const QSignalBlocker blocker(_vicBankBtns[i]);
-        _vicBankBtns[i]->setChecked(static_cast<int>(i) == current_bank);
-        _vicBankBtns[i]->setEnabled(_validSnapshot);
+    for (size_t bank_index = 0U; bank_index < _vicBankBtns.size(); ++bank_index) {
+        const QSignalBlocker blocker(_vicBankBtns[bank_index]);
+        _vicBankBtns[bank_index]->setChecked(static_cast<int>(bank_index) == current_bank);
+        _vicBankBtns[bank_index]->setEnabled(_validSnapshot);
     }
 
     // Palette swatches.
@@ -2300,6 +2304,11 @@ void ViceInspectorPanel::syncMapControls(const vchar64::vice::ViceRipConfig& con
         _map16BitCheck->setChecked(config.map16BitLE);
     }
 
+    if (_hasRenderedMapThumbs
+        && (_lastMapThumbLayout != config.mapLayout || _lastMapThumb16BitLE != config.map16BitLE)) {
+        markThumbnailStageDirty(ViceViewportToolbar::StageKind::kMap);
+    }
+
     _customMapControlsWidget->setVisible(is_custom_map);
 
     _scanMapsBtn->setEnabled(_validSnapshot && !is_bitmap);
@@ -2391,8 +2400,8 @@ void ViceInspectorPanel::rebuildSceneList()
 {
     const QSignalBlocker blocker(_sceneListWidget);
     _sceneListWidget->clear();
-    for (size_t i = 0U; i < _scenes.size(); ++i) {
-        const vchar64::vice::ViceSceneDiscovery& scene = _scenes[i];
+    for (size_t scene_index = 0U; scene_index < _scenes.size(); ++scene_index) {
+        const vchar64::vice::ViceSceneDiscovery& scene = _scenes[scene_index];
         QString subtitle = scene.subtitle;
         if (scene.isLiveVic && _isC128 && !subtitle.contains(QStringLiteral("C128"))) {
             const QString prefix = tr("C128 B%1").arg(_ramBank);
@@ -2402,7 +2411,7 @@ void ViceInspectorPanel::rebuildSceneList()
             ? scene.title
             : QStringLiteral("%1\n%2").arg(scene.title, subtitle);
         auto* const item = new QListWidgetItem(text, _sceneListWidget);
-        item->setData(Qt::UserRole, static_cast<int>(i));
+        item->setData(Qt::UserRole, static_cast<int>(scene_index));
         item->setToolTip(tr("Click to apply scene: %1").arg(subtitle));
     }
     FitListHeight(_sceneListWidget, 40, 170);
@@ -2418,11 +2427,11 @@ void ViceInspectorPanel::rebuildCharsetList()
     _charsetRowWidgets.clear();
     _charsetRowWidgets.reserve(_charsets.size());
 
-    for (size_t i = 0U; i < _charsets.size(); ++i) {
-        const uint16_t address = _charsets[i].address;
+    for (size_t charset_index = 0U; charset_index < _charsets.size(); ++charset_index) {
+        const uint16_t address = _charsets[charset_index].address;
 
         auto* const item = new QListWidgetItem(_charsetListWidget);
-        item->setData(Qt::UserRole, static_cast<int>(i));
+        item->setData(Qt::UserRole, static_cast<int>(charset_index));
         item->setSizeHint(QSize(0, kRowHeightPx));
 
         auto* const row_widget = new QWidget(_charsetListWidget);
@@ -2513,15 +2522,15 @@ void ViceInspectorPanel::syncCharsetListRowStates()
     int primary_row = -1;
     bool has_unchecked_non_primary = false;
 
-    for (int i = 0; i < count; ++i) {
-        QListWidgetItem* const item = _charsetListWidget->item(i);
+    for (int charset_index = 0; charset_index < count; ++charset_index) {
+        QListWidgetItem* const item = _charsetListWidget->item(charset_index);
         if (item == nullptr) {
             continue;
         }
-        const vchar64::vice::CharsetDiscovery& charset = _charsets[static_cast<size_t>(i)];
+        const vchar64::vice::CharsetDiscovery& charset = _charsets[static_cast<size_t>(charset_index)];
         const bool is_primary = _multiCharsetEnabled && (charset.address == _primaryCharsetAddress);
         if (is_primary && primary_row < 0) {
-            primary_row = i;
+            primary_row = charset_index;
         }
 
         QStringList tags;
@@ -2544,8 +2553,8 @@ void ViceInspectorPanel::syncCharsetListRowStates()
             has_unchecked_non_primary = true;
         }
 
-        if (static_cast<size_t>(i) < _charsetRowWidgets.size()) {
-            const CharsetRowWidgets& row = _charsetRowWidgets[static_cast<size_t>(i)];
+        if (static_cast<size_t>(charset_index) < _charsetRowWidgets.size()) {
+            const CharsetRowWidgets& row = _charsetRowWidgets[static_cast<size_t>(charset_index)];
             if (row.addressLabel != nullptr) {
                 row.addressLabel->setText(FormatHex4(charset.address));
             }
@@ -2632,8 +2641,8 @@ void ViceInspectorPanel::rebuildPaletteList()
 {
     const QSignalBlocker blocker(_paletteListWidget);
     _paletteListWidget->clear();
-    for (size_t i = 0U; i < _paletteClusters.size(); ++i) {
-        const vchar64::vice::VicRegisterCluster& cluster = _paletteClusters[i];
+    for (size_t palette_index = 0U; palette_index < _paletteClusters.size(); ++palette_index) {
+        const vchar64::vice::VicRegisterCluster& cluster = _paletteClusters[palette_index];
         std::vector<uint8_t> colors;
         if (cluster.d021.has_value()) {
             colors.push_back(*cluster.d021);
@@ -2658,7 +2667,7 @@ void ViceInspectorPanel::rebuildPaletteList()
             label.append(QStringLiteral(" · $D018=%1").arg(FormatHex2(*cluster.d018)));
         }
         auto* const item = new QListWidgetItem(RenderSwatchStripIcon(colors), label, _paletteListWidget);
-        item->setData(Qt::UserRole, static_cast<int>(i));
+        item->setData(Qt::UserRole, static_cast<int>(palette_index));
     }
     _palettesSection->setVisible(!_paletteClusters.empty());
     FitListHeight(_paletteListWidget, 28, 120);
@@ -2668,8 +2677,8 @@ void ViceInspectorPanel::rebuildTilesetList()
 {
     const QSignalBlocker blocker(_tilesetListWidget);
     _tilesetListWidget->clear();
-    for (size_t i = 0U; i < _tilesets.size(); ++i) {
-        const vchar64::vice::TilesetDiscovery& tileset = _tilesets[i];
+    for (size_t tileset_index = 0U; tileset_index < _tilesets.size(); ++tileset_index) {
+        const vchar64::vice::TilesetDiscovery& tileset = _tilesets[tileset_index];
         QString label;
         if (tileset.sourceKind == vchar64::vice::TilesetSourceKind::kFormulaicCharset) {
             const QString pattern = (tileset.formulaicLayoutMode == State::TILE_LAYOUT_FORMULA_SHEET)
@@ -2707,7 +2716,7 @@ void ViceInspectorPanel::rebuildTilesetList()
                         .arg(FormatHex4(tileset.charsetAddress), TileLayoutShortName(tileset.layout));
         }
         auto* const item = new QListWidgetItem(label, _tilesetListWidget);
-        item->setData(Qt::UserRole, static_cast<int>(i));
+        item->setData(Qt::UserRole, static_cast<int>(tileset_index));
     }
     _tilesetsEmptyHint->setVisible(_tilesets.empty());
     _tilesetListWidget->setVisible(!_tilesets.empty());
@@ -2719,8 +2728,8 @@ void ViceInspectorPanel::rebuildMapList()
     const QSignalBlocker blocker(_mapCandidateListWidget);
     _mapCandidateListWidget->clear();
     _cropCandidateIndex = -1;
-    for (size_t i = 0U; i < _mapDiscoveries.size(); ++i) {
-        const vchar64::vice::MapDiscovery& map_discovery = _mapDiscoveries[i];
+    for (size_t map_index = 0U; map_index < _mapDiscoveries.size(); ++map_index) {
+        const vchar64::vice::MapDiscovery& map_discovery = _mapDiscoveries[map_index];
         QString label = QStringLiteral("%1 (%2x%3)")
                             .arg(FormatHex4(map_discovery.address))
                             .arg(map_discovery.width)
@@ -2743,14 +2752,14 @@ void ViceInspectorPanel::rebuildMapList()
         if (map_discovery.isDuplicateHalf) {
             details.append(tr("Dup %1%").arg(static_cast<int>(map_discovery.nonDominantMatch * 100.0 + 0.5)));
             if (_cropCandidateIndex < 0) {
-                _cropCandidateIndex = static_cast<int>(i);
+                _cropCandidateIndex = static_cast<int>(map_index);
             }
         }
         if (!details.isEmpty()) {
             label.append(QStringLiteral("\n%1").arg(details.join(QStringLiteral(" · "))));
         }
         auto* const item = new QListWidgetItem(label, _mapCandidateListWidget);
-        item->setData(Qt::UserRole, static_cast<int>(i));
+        item->setData(Qt::UserRole, static_cast<int>(map_index));
     }
     _mapsEmptyHint->setVisible(_mapDiscoveries.empty());
     _mapCandidateListWidget->setVisible(!_mapDiscoveries.empty());
@@ -2762,8 +2771,8 @@ void ViceInspectorPanel::rebuildBitmapList()
 {
     const QSignalBlocker blocker(_bitmapListWidget);
     _bitmapListWidget->clear();
-    for (size_t i = 0U; i < _bitmaps.size(); ++i) {
-        const vchar64::vice::BitmapDiscovery& bitmap = _bitmaps[i];
+    for (size_t bitmap_index = 0U; bitmap_index < _bitmaps.size(); ++bitmap_index) {
+        const vchar64::vice::BitmapDiscovery& bitmap = _bitmaps[bitmap_index];
         const QString label = QStringLiteral("%1 (%2)\nSR %3%4")
                                   .arg(
                                       FormatHex4(bitmap.address),
@@ -2771,7 +2780,7 @@ void ViceInspectorPanel::rebuildBitmapList()
                                       FormatHex4(bitmap.screenRamAddress),
                                       bitmap.isActiveVic ? tr(" · Active") : QString());
         auto* const item = new QListWidgetItem(label, _bitmapListWidget);
-        item->setData(Qt::UserRole, static_cast<int>(i));
+        item->setData(Qt::UserRole, static_cast<int>(bitmap_index));
     }
     _bitmapsEmptyHint->setVisible(_bitmaps.empty());
     _bitmapListWidget->setVisible(!_bitmaps.empty());
@@ -2782,17 +2791,17 @@ void ViceInspectorPanel::refreshCharsetThumbnails(const uint8_t* ram_64k, const 
 {
     ++_stageThumbnailRefreshCounts[static_cast<size_t>(ViceViewportToolbar::StageKind::kCharset)];
     const int charset_count = std::min(_charsetListWidget->count(), static_cast<int>(_charsets.size()));
-    for (int i = 0; i < charset_count; ++i) {
-        if (QListWidgetItem* const item = _charsetListWidget->item(i)) {
-            const vchar64::vice::CharsetDiscovery& charset = _charsets[static_cast<size_t>(i)];
+    for (int charset_index = 0; charset_index < charset_count; ++charset_index) {
+        if (QListWidgetItem* const item = _charsetListWidget->item(charset_index)) {
+            const vchar64::vice::CharsetDiscovery& charset = _charsets[static_cast<size_t>(charset_index)];
             const bool is_multicolor = charset.isActiveVic
                 ? (_activeVic.characterMode == static_cast<uint8_t>(State::CHARACTER_MODE_MULTICOLOR))
                 : charset.multicolorHint;
             const QIcon thumb = RenderCharsetThumb(ram_64k, charset.address, is_multicolor, preview_state, _activeVic);
             item->setIcon(thumb);
-            if (static_cast<size_t>(i) < _charsetRowWidgets.size()
-                && _charsetRowWidgets[static_cast<size_t>(i)].thumbLabel != nullptr) {
-                _charsetRowWidgets[static_cast<size_t>(i)].thumbLabel->setPixmap(
+            if (static_cast<size_t>(charset_index) < _charsetRowWidgets.size()
+                && _charsetRowWidgets[static_cast<size_t>(charset_index)].thumbLabel != nullptr) {
+                _charsetRowWidgets[static_cast<size_t>(charset_index)].thumbLabel->setPixmap(
                     thumb.pixmap(kCharsetThumbPx, kCharsetThumbPx));
             }
         }
@@ -2806,11 +2815,11 @@ void ViceInspectorPanel::refreshTilesetThumbnails(const uint8_t* ram_64k, const 
         ? static_cast<uint8_t>(preview_state->characterMode())
         : _activeVic.characterMode;
     const int tileset_count = std::min(_tilesetListWidget->count(), static_cast<int>(_tilesets.size()));
-    for (int i = 0; i < tileset_count; ++i) {
-        if (QListWidgetItem* const item = _tilesetListWidget->item(i)) {
+    for (int tileset_index = 0; tileset_index < tileset_count; ++tileset_index) {
+        if (QListWidgetItem* const item = _tilesetListWidget->item(tileset_index)) {
             item->setIcon(RenderTilesetThumb(
                 ram_64k,
-                _tilesets[static_cast<size_t>(i)],
+                _tilesets[static_cast<size_t>(tileset_index)],
                 preview_state,
                 _activeVic,
                 tileset_character_mode));
@@ -2827,12 +2836,15 @@ void ViceInspectorPanel::refreshMapThumbnails(
     if (preview_state == nullptr || preview_state->isBitmapMode() || _mapDiscoveries.empty()) {
         return;
     }
+    _lastMapThumbLayout = map_layout;
+    _lastMapThumb16BitLE = map_16bit_le;
+    _hasRenderedMapThumbs = true;
     ++_stageThumbnailRefreshCounts[static_cast<size_t>(ViceViewportToolbar::StageKind::kMap)];
     const vchar64::ViceTileMicroAtlas atlas = vchar64::BuildViceTileMicroAtlas(*preview_state);
     const int map_count = std::min(_mapCandidateListWidget->count(), static_cast<int>(_mapDiscoveries.size()));
-    for (int i = 0; i < map_count; ++i) {
-        if (QListWidgetItem* const item = _mapCandidateListWidget->item(i)) {
-            const vchar64::vice::MapDiscovery& discovery = _mapDiscoveries[static_cast<size_t>(i)];
+    for (int map_index = 0; map_index < map_count; ++map_index) {
+        if (QListWidgetItem* const item = _mapCandidateListWidget->item(map_index)) {
+            const vchar64::vice::MapDiscovery& discovery = _mapDiscoveries[static_cast<size_t>(map_index)];
             const vchar64::vice::ViceMapLayout effective_layout = discovery.layoutInferred ? discovery.suggestedLayout : map_layout;
             // Honor a live match's verified cell width so an 8-bit hit renders
             // cleanly even when the UI 16-bit checkbox is enabled.
@@ -2858,9 +2870,9 @@ void ViceInspectorPanel::refreshBitmapThumbnails(const uint8_t* ram_64k, const u
 {
     ++_stageThumbnailRefreshCounts[static_cast<size_t>(ViceViewportToolbar::StageKind::kBitmap)];
     const int bitmap_count = std::min(_bitmapListWidget->count(), static_cast<int>(_bitmaps.size()));
-    for (int i = 0; i < bitmap_count; ++i) {
-        if (QListWidgetItem* const item = _bitmapListWidget->item(i)) {
-            item->setIcon(RenderBitmapThumb(ram_64k, color_ram, _bitmaps[static_cast<size_t>(i)], _activeVic));
+    for (int bitmap_index = 0; bitmap_index < bitmap_count; ++bitmap_index) {
+        if (QListWidgetItem* const item = _bitmapListWidget->item(bitmap_index)) {
+            item->setIcon(RenderBitmapThumb(ram_64k, color_ram, _bitmaps[static_cast<size_t>(bitmap_index)], _activeVic));
         }
     }
 }

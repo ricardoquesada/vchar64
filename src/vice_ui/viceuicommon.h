@@ -22,7 +22,6 @@ limitations under the License.
 
 #include <algorithm>
 
-#include <QGuiApplication>
 #include <QKeyEvent>
 #include <QLatin1Char>
 #include <QMouseEvent>
@@ -30,9 +29,12 @@ limitations under the License.
 #include <QString>
 #include <QWheelEvent>
 #include <QWidget>
-#include <Qt>
 
-#include "colorrectwidget.h"
+class ColorRectWidget;
+
+namespace vchar64::vice {
+struct ViceRipConfig;
+} // namespace vchar64::vice
 
 namespace vchar64::vice::ui {
 
@@ -50,54 +52,14 @@ inline constexpr int kSwatchHeightPx = 18;
 // during Up/Down arrow stepping, mouse wheel scrolling, or spin-button clicks.
 class ViceHexSpinBox final : public QSpinBox {
 public:
-    explicit ViceHexSpinBox(QWidget* parent = nullptr)
-        : QSpinBox(parent)
-    {
-    }
+    explicit ViceHexSpinBox(QWidget* parent = nullptr);
 
-    void stepBy(int steps) override
-    {
-        const bool fine = _fineStepFromEvent
-            || ((QGuiApplication::keyboardModifiers() & Qt::ShiftModifier) != 0);
-        if (!fine) {
-            QSpinBox::stepBy(steps);
-            return;
-        }
-        const int fine_step = FineAddressStep(singleStep());
-        setValue(std::clamp(value() + steps * fine_step, minimum(), maximum()));
-    }
+    void stepBy(int steps) override;
 
 protected:
-    void keyPressEvent(QKeyEvent* event) override
-    {
-        if (event != nullptr
-            && ((event->modifiers() & Qt::ShiftModifier) != 0)
-            && ((event->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier)) == 0)
-            && (event->key() == Qt::Key_Up || event->key() == Qt::Key_Down)) {
-            _fineStepFromEvent = true;
-            stepBy((event->key() == Qt::Key_Up) ? 1 : -1);
-            _fineStepFromEvent = false;
-            event->accept();
-            return;
-        }
-        QSpinBox::keyPressEvent(event);
-    }
-
-    void wheelEvent(QWheelEvent* event) override
-    {
-        _fineStepFromEvent = (event != nullptr)
-            && ((event->modifiers() & Qt::ShiftModifier) != 0);
-        QSpinBox::wheelEvent(event);
-        _fineStepFromEvent = false;
-    }
-
-    void mousePressEvent(QMouseEvent* event) override
-    {
-        _fineStepFromEvent = (event != nullptr)
-            && ((event->modifiers() & Qt::ShiftModifier) != 0);
-        QSpinBox::mousePressEvent(event);
-        _fineStepFromEvent = false;
-    }
+    void keyPressEvent(QKeyEvent* event) override;
+    void wheelEvent(QWheelEvent* event) override;
+    void mousePressEvent(QMouseEvent* event) override;
 
 private:
     bool _fineStepFromEvent = false;
@@ -127,40 +89,26 @@ private:
     return std::clamp((clamped_value / alignment) * alignment, 0, maxValue);
 }
 
+// Returns true when `config` uses explicit per-tile or per-char-definition
+// foreground colors (or an explicit RAM tile/char color table) in text mode so
+// the Tileset footer checkbox stays enabled and checked even on 1x1 Standard
+// tilesets.
+[[nodiscard]] bool HasExplicitTileOrCharColors(const ViceRipConfig& config) noexcept;
+
 // Constructs a '$'-prefixed hexadecimal ViceHexSpinBox configured for C64/C128
-// address entry with Shift half-step support.
-[[nodiscard]] inline QSpinBox* MakeHexSpinBox(
+// address entry with Shift half-step support and deferred keyboard tracking.
+[[nodiscard]] QSpinBox* MakeHexSpinBox(
     QWidget* parentWidget,
     const QString& objectName,
     int maxValue,
     int singleStep,
-    int initialValue)
-{
-    auto* const spin_box = new ViceHexSpinBox(parentWidget);
-    spin_box->setObjectName(objectName);
-    spin_box->setRange(0, maxValue);
-    spin_box->setSingleStep(singleStep);
-    spin_box->setDisplayIntegerBase(16);
-    spin_box->setPrefix(QStringLiteral("$"));
-    spin_box->setValue(std::clamp(initialValue, 0, maxValue));
-    spin_box->setMinimumWidth(78);
-    return spin_box;
-}
+    int initialValue);
 
 // Constructs an interactive fixed-size (36x18) ColorRectWidget palette swatch.
-[[nodiscard]] inline ColorRectWidget* MakeSwatchWidget(
+[[nodiscard]] ColorRectWidget* MakeSwatchWidget(
     QWidget* parentWidget,
     const QString& objectName,
-    const QString& tooltip)
-{
-    ColorRectWidget* const swatch_widget = new ColorRectWidget(parentWidget);
-    swatch_widget->setObjectName(objectName);
-    swatch_widget->setFixedSize(kSwatchWidthPx, kSwatchHeightPx);
-    swatch_widget->setInteractive(true);
-    swatch_widget->setColorIndex(0);
-    swatch_widget->setToolTip(tooltip);
-    return swatch_widget;
-}
+    const QString& tooltip);
 
 } // namespace vchar64::vice::ui
 

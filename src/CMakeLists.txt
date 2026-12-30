@@ -221,7 +221,7 @@ set(VCHAR64_UI_SOURCES
     vice_ui/vicerecipeio.cpp vice_ui/vicerecipeio.h
     vice_ui/vicescancoordinator.cpp vice_ui/vicescancoordinator.h
     vice_ui/vicethumbnails.cpp vice_ui/vicethumbnails.h
-    vice_ui/viceuicommon.h
+    vice_ui/viceuicommon.cpp vice_ui/viceuicommon.h
     vice_ui/viceviewportcanvas.cpp vice_ui/viceviewportcanvas.h
     vice_ui/viceviewporttoolbar.cpp vice_ui/viceviewporttoolbar.h
     viewportcanvas.cpp viewportcanvas.h
