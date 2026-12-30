@@ -134,7 +134,7 @@ void State::_pasteCharsPayload(int dst_char_start, const ClipboardPayload& paylo
                     _charColors[dst_char_index] = static_cast<uint8_t>(payload.charColors[src_char_index] & 0x0FU);
                     any_char_color_updated = true;
                 }
-                if (src_char_index < payload.charScreenColors.size()) {
+                if (isBitmapMode() && src_char_index < payload.charScreenColors.size()) {
                     setCharScreenColorDirect(dst_char + col, payload.charScreenColors[src_char_index]);
                     any_char_color_updated = true;
                 }
@@ -211,9 +211,9 @@ void State::_pasteTilesPayload(int dst_tile_start, const ClipboardPayload& paylo
     bool any_table_updated = false;
 
     while (remaining > 0) {
-        for (int i = 0; i < payload.blockSize; ++i) {
-            const int src_tile = payload.offset + i + src_skip;
-            const int dst_tile = dst_tile_start + i + dst_skip;
+        for (int col = 0; col < payload.blockSize; ++col) {
+            const int src_tile = payload.offset + col + src_skip;
+            const int dst_tile = dst_tile_start + col + dst_skip;
             if (src_tile < 0 || src_tile >= src_max_tiles || dst_tile < 0 || dst_tile >= maxTiles()) {
                 break;
             }
@@ -359,7 +359,9 @@ void State::_pasteMap(
         std::max(1, maxTilesForBank(map_bank)) - 1);
     // Both Bitmap Hi-Res and Bitmap Multicolor map Screen RAM high/low nibbles
     // (`VmxHi` / `VmxLo`) to `PEN_MULTICOLOR1` and `PEN_MULTICOLOR2`, so fill
-    // Text-to-Bitmap pastes with those pens when the clipboard lacks screen colors.
+    // Text-to-Bitmap pastes with those pens only when the clipboard lacks screen
+    // colors and the target map uses FOREGROUND_COLOR_PER_CHAR.
+    const bool fill_default_screen_color = (foregroundColorModeForMap(_mapIndex) == FOREGROUND_COLOR_PER_CHAR);
     const uint8_t default_screen_color = packScreenColor(
         getGlobalColorForPen(PEN_MULTICOLOR1),
         getGlobalColorForPen(PEN_MULTICOLOR2));
@@ -398,7 +400,7 @@ void State::_pasteMap(
                     screen_color_buffer + static_cast<size_t>(src_row_offset),
                     static_cast<size_t>(valid_cols),
                     active_screen_map->data() + dst_row_offset);
-            } else {
+            } else if (fill_default_screen_color) {
                 std::fill_n(
                     active_screen_map->data() + dst_row_offset,
                     static_cast<size_t>(valid_cols),

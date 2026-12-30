@@ -36,7 +36,7 @@ quint8 utilsAsciiToScreenCode(const State* state, quint8 ascii)
 
     switch (state->getKeyboardMapping()) {
     case State::KeyboardMapping::KEYBOARD_MAPPING_C64:
-        return utilsAsciiToCommodore8Bit(ascii);
+        return vchar64::MapAsciiWithKeyMap(state->keyMapConfig(), ascii);
     case State::KeyboardMapping::KEYBOARD_MAPPING_ATARI8:
         return utilsAsciiToAtari8Bit(ascii);
     }

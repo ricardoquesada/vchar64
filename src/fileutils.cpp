@@ -30,6 +30,7 @@ limitations under the License.
 #include <QString>
 #include <QStringList>
 #include <QUrl>
+#include <QtGlobal>
 
 namespace {
 
@@ -169,20 +170,20 @@ QString FileUtils::replaceExtension(const QString& filename, const QString& new_
 
 QString FileUtils::appendSuffixBeforeExtension(const QString& path, const QString& suffix)
 {
-    const QFileInfo info(path);
-    const QString ext = info.suffix();
-    if (ext.isEmpty()) {
+    const QFileInfo file_info(path);
+    const QString extension = file_info.suffix();
+    if (extension.isEmpty()) {
         return path + suffix;
     }
-    const QString dir = info.path();
-    const QString file_name = info.completeBaseName() + suffix + QLatin1Char('.') + ext;
-    if (dir.isEmpty() || dir == QStringLiteral(".")) {
+    const QString directory_path = file_info.path();
+    const QString file_name = file_info.completeBaseName() + suffix + QLatin1Char('.') + extension;
+    if (directory_path.isEmpty() || directory_path == QStringLiteral(".")) {
         return file_name;
     }
-    if (dir.endsWith(QLatin1Char('/'))) {
-        return dir + file_name;
+    if (directory_path.endsWith(QLatin1Char('/'))) {
+        return directory_path + file_name;
     }
-    return dir + QLatin1Char('/') + file_name;
+    return directory_path + QLatin1Char('/') + file_name;
 }
 
 QList<FileUtils::DroppedFile> FileUtils::classifyDroppedFiles(const QList<QUrl>& urls)

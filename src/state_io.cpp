@@ -20,7 +20,6 @@ limitations under the License.
 #include "state.h"
 
 #include <algorithm>
-#include <array>
 #include <cstddef>
 #include <cstdint>
 
@@ -29,7 +28,7 @@ limitations under the License.
 #include <QIODevice>
 #include <QImage>
 #include <QLatin1Char>
-#include <QLatin1String>
+#include <QLatin1StringView>
 #include <QString>
 #include <QStringList>
 #include <QStringView>
@@ -52,21 +51,21 @@ enum class ImportedFileType {
     kCtm,
 };
 
-constexpr std::array<QLatin1String, 10> kFeatureSuffixes = {
-    QLatin1String("-charset"),
-    QLatin1String("-map"),
-    QLatin1String("-colors"),
-    QLatin1String("-char-colors"),
-    QLatin1String("-tiles"),
-    QLatin1String("-screen-colors"),
-    QLatin1String("-kerning"),
-    QLatin1String("-materials"),
-    QLatin1String("-tile-tags"),
-    QLatin1String("-entities"),
-};
+constexpr QLatin1StringView kCharsetSuffix("-charset");
+constexpr QLatin1StringView kMapSuffix("-map");
+constexpr QLatin1StringView kColorsSuffix("-colors");
+constexpr QLatin1StringView kCharColorsSuffix("-char-colors");
+constexpr QLatin1StringView kTilesSuffix("-tiles");
+constexpr QLatin1StringView kScreenColorsSuffix("-screen-colors");
+constexpr QLatin1StringView kKerningSuffix("-kerning");
+constexpr QLatin1StringView kMaterialsSuffix("-materials");
+constexpr QLatin1StringView kTileTagsSuffix("-tile-tags");
+constexpr QLatin1StringView kEntitiesSuffix("-entities");
 
-// Returns `filename` with "-charset", "-map", "-colors", "-char-colors", or
-// zero-padded "-map01".."-map255" / "-char-colors01".."-char-colors255" inserted
+// Returns `filename` with "-charset", "-map", "-colors", "-char-colors",
+// "-tiles", "-screen-colors", "-kerning", "-materials", "-tile-tags",
+// "-entities", or zero-padded multi-map variants ("-map01..255",
+// "-char-colors01..255", "-screen-colors01..255", "-entities01..255") inserted
 // before the file extension. Preserves multi-dot stems, "/" root paths,
 // extensionless files inside dotted directories, and non-map trailing digits
 // (e.g., "level01") or "-char" stems (e.g., "my-char.raw").
@@ -82,37 +81,37 @@ constexpr std::array<QLatin1String, 10> kFeatureSuffixes = {
     QString base_name = State::stripExportSuffix(info.completeBaseName());
 
     if (suffix == State::EXPORT_FEATURE_CHARSET) {
-        base_name.append(kFeatureSuffixes[0]);
+        base_name.append(kCharsetSuffix);
     } else if (suffix == State::EXPORT_FEATURE_MAP) {
-        base_name.append(kFeatureSuffixes[1]);
+        base_name.append(kMapSuffix);
         if (map_count > 1 && map_index >= 0) {
             base_name.append(QStringLiteral("%1").arg(map_index + 1, 2, 10, QLatin1Char('0')));
         }
     } else if (suffix == State::EXPORT_FEATURE_CHAR_COLORS) {
-        base_name.append(kFeatureSuffixes[3]);
+        base_name.append(kCharColorsSuffix);
         if (map_count > 1 && map_index >= 0) {
             base_name.append(QStringLiteral("%1").arg(map_index + 1, 2, 10, QLatin1Char('0')));
         }
     } else if (suffix == State::EXPORT_FEATURE_SCREEN_COLORS) {
-        base_name.append(kFeatureSuffixes[5]);
+        base_name.append(kScreenColorsSuffix);
         if (map_count > 1 && map_index >= 0) {
             base_name.append(QStringLiteral("%1").arg(map_index + 1, 2, 10, QLatin1Char('0')));
         }
     } else if (suffix == State::EXPORT_FEATURE_TILES) {
-        base_name.append(kFeatureSuffixes[4]);
+        base_name.append(kTilesSuffix);
     } else if (suffix == State::EXPORT_FEATURE_KERNING) {
-        base_name.append(kFeatureSuffixes[6]);
+        base_name.append(kKerningSuffix);
     } else if (suffix == State::EXPORT_FEATURE_CHAR_MATERIALS) {
-        base_name.append(kFeatureSuffixes[7]);
+        base_name.append(kMaterialsSuffix);
     } else if (suffix == State::EXPORT_FEATURE_TILE_TAGS) {
-        base_name.append(kFeatureSuffixes[8]);
+        base_name.append(kTileTagsSuffix);
     } else if (suffix == State::EXPORT_FEATURE_ENTITIES) {
-        base_name.append(kFeatureSuffixes[9]);
+        base_name.append(kEntitiesSuffix);
         if (map_count > 1 && map_index >= 0) {
             base_name.append(QStringLiteral("%1").arg(map_index + 1, 2, 10, QLatin1Char('0')));
         }
     } else {
-        base_name.append(kFeatureSuffixes[2]);
+        base_name.append(kColorsSuffix);
     }
 
     QString prefix;
@@ -478,36 +477,37 @@ QString State::mapFilenameFixSuffix(
 
 QString State::stripExportSuffix(QString base_name)
 {
-    // Strip longest/numbered suffixes first ("-screen-colors\d*", "-char-colors\d*"
-    // before "-colors", "-tiles", and "-map\d*") so "level-char-colors.bin" or
-    // "level-screen-colors.bin" never leaves a dangling stem, while preserving
-    // non-map trailing digits and user "-char" stems.
+    // Strip longest/numbered suffixes first ("-screen-colors\d*",
+    // "-char-colors\d*", "-entities\d*", and "-map\d*") before unnumbered
+    // suffixes ("-charset", "-colors", "-tiles", "-kerning", "-materials", and
+    // "-tile-tags") so multi-word stems never leave a dangling prefix, while
+    // preserving non-map trailing digits and user "-char" stems.
     qsizetype stem_end = base_name.size();
     while (stem_end > 0 && base_name.at(stem_end - 1).isDigit()) {
         --stem_end;
     }
 
     const QStringView prefix = QStringView(base_name).first(stem_end);
-    if (prefix.endsWith(kFeatureSuffixes[5])) {
-        base_name.truncate(stem_end - static_cast<qsizetype>(kFeatureSuffixes[5].size()));
-    } else if (prefix.endsWith(kFeatureSuffixes[3])) {
-        base_name.truncate(stem_end - static_cast<qsizetype>(kFeatureSuffixes[3].size()));
-    } else if (prefix.endsWith(kFeatureSuffixes[9])) {
-        base_name.truncate(stem_end - static_cast<qsizetype>(kFeatureSuffixes[9].size()));
-    } else if (prefix.endsWith(kFeatureSuffixes[1])) {
-        base_name.truncate(stem_end - static_cast<qsizetype>(kFeatureSuffixes[1].size()));
-    } else if (base_name.endsWith(kFeatureSuffixes[0])) {
-        base_name.chop(static_cast<qsizetype>(kFeatureSuffixes[0].size()));
-    } else if (base_name.endsWith(kFeatureSuffixes[2])) {
-        base_name.chop(static_cast<qsizetype>(kFeatureSuffixes[2].size()));
-    } else if (base_name.endsWith(kFeatureSuffixes[4])) {
-        base_name.chop(static_cast<qsizetype>(kFeatureSuffixes[4].size()));
-    } else if (base_name.endsWith(kFeatureSuffixes[6])) {
-        base_name.chop(static_cast<qsizetype>(kFeatureSuffixes[6].size()));
-    } else if (base_name.endsWith(kFeatureSuffixes[7])) {
-        base_name.chop(static_cast<qsizetype>(kFeatureSuffixes[7].size()));
-    } else if (base_name.endsWith(kFeatureSuffixes[8])) {
-        base_name.chop(static_cast<qsizetype>(kFeatureSuffixes[8].size()));
+    if (prefix.endsWith(kScreenColorsSuffix)) {
+        base_name.truncate(stem_end - kScreenColorsSuffix.size());
+    } else if (prefix.endsWith(kCharColorsSuffix)) {
+        base_name.truncate(stem_end - kCharColorsSuffix.size());
+    } else if (prefix.endsWith(kEntitiesSuffix)) {
+        base_name.truncate(stem_end - kEntitiesSuffix.size());
+    } else if (prefix.endsWith(kMapSuffix)) {
+        base_name.truncate(stem_end - kMapSuffix.size());
+    } else if (base_name.endsWith(kCharsetSuffix)) {
+        base_name.chop(kCharsetSuffix.size());
+    } else if (base_name.endsWith(kColorsSuffix)) {
+        base_name.chop(kColorsSuffix.size());
+    } else if (base_name.endsWith(kTilesSuffix)) {
+        base_name.chop(kTilesSuffix.size());
+    } else if (base_name.endsWith(kKerningSuffix)) {
+        base_name.chop(kKerningSuffix.size());
+    } else if (base_name.endsWith(kMaterialsSuffix)) {
+        base_name.chop(kMaterialsSuffix.size());
+    } else if (base_name.endsWith(kTileTagsSuffix)) {
+        base_name.chop(kTileTagsSuffix.size());
     }
     return base_name;
 }

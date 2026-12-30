@@ -33,8 +33,8 @@ limitations under the License.
 // - Character and Tile Metadata (_charMaterials, _tileTags, _tileNames): Lazy
 //   per-character 4-bit material/collision IDs (0..15), per-tile 8-bit tags
 //   (0..255), and sanitized per-tile ASCII names (<= 32 chars).
-// - Maps (_maps): 1..255 shared-dimension (1..4096 x 1..4096) 16-bit tile-index
-//   grids.
+// - Maps (_maps): 1..255 per-map-sized (1..4096 x 1..4096) 16-bit tile-index
+//   grids (uniform or heterogeneous dimensions via _mapSizes).
 //
 // All interactive edits route through QUndoCommand friends onto _undoStack,
 // while binary importers and preview dialogs mutate validated state directly
@@ -132,6 +132,7 @@ class RenameCharsetBankCommand;
 class MoveCharsetBankCommand;
 class SetMapBankCommand;
 class SetRoomBankOverrideCommand;
+class ClearRoomBankOverridesCommand;
 
 namespace vchar64 {
 struct AssetOptimizationOptions;
@@ -217,6 +218,7 @@ class State : public QObject {
     friend class MoveCharsetBankCommand;
     friend class SetMapBankCommand;
     friend class SetRoomBankOverrideCommand;
+    friend class ClearRoomBankOverridesCommand;
 
 public:
     // charCount * 8 bytes (2,048 in Text/ECM, up to 32,768 in Bitmap modes).
@@ -683,18 +685,18 @@ public:
     // Hard upper bound on map width or height (4,096 cells) to prevent OOM
     // allocations.
     static constexpr int kMaxMapDim = 4096;
-    // Maximum total cell count per single map (4,096 * 4,096 = 16,777,216 bytes).
+    // Maximum total cell count per single map (4,096 * 4,096 = 16,777,216 cells).
     static constexpr size_t kMaxMapCells = 4096ULL * 4096ULL;
     // Maximum number of maps (levels/rooms) per project (255).
     static constexpr int kMaxMaps = 255;
-    // Maximum number of shared Charset/Tileset banks per Character-mode project
-    // (64 banks = 128 KiB max charset data).
+    // Maximum number of self-contained Charset/Tileset banks per project (64
+    // banks across all Text, ECM, and Bitmap modes).
     static constexpr int kMaxCharsetBanks = 64;
     // Maximum UTF-16 character length stored for a custom Charset Bank name.
     static constexpr int kMaxBankNameLength = 64;
     // Maximum UTF-16 character length stored for a custom map name.
     static constexpr int kMaxMapNameLength = 64;
-    // Maximum aggregate map cells across all maps (64 MiB = 67,108,864 bytes).
+    // Maximum aggregate map cells across all maps (67,108,864 cells).
     static constexpr size_t kMaxTotalMapCells = 64ULL * 1024ULL * 1024ULL;
     // Maximum depth of _undoStack (128 commands) to bound snapshot memory per
     // document.
@@ -742,6 +744,14 @@ public:
         uint8_t screenColor = kDefaultScreenColor;
     };
 
+    // Single pixel write specification for per-point pen tile painting
+    // (PaintTileCommand), enabling strokes straddling a PER_CHAR_DEF
+    // Multicolor/Hi-Res seam to coalesce cleanly into one undo command.
+    struct TilePixelPenEdit {
+        QPoint point;
+        int pen = 0;
+    };
+
     // Packs upper (VmxHi) and lower (VmxLo) 4-bit C64 colors into one Screen
     // RAM byte.
     [[nodiscard]] static constexpr uint8_t packScreenColor(int vmxHi, int vmxLo) noexcept
@@ -778,8 +788,9 @@ public:
     // Deep-copies document buffers and properties from `state` and clears
     // _undoStack.
     void copyState(const State& state);
-    // Resets the document to the default C64 Upper/Graphics ROM charset and
-    // 40x25 map.
+    // Resets the document to a zeroed 256-char Hi-Res charset, default colors
+    // and properties, and a single zero-filled map preserving _mapSize, and
+    // clears _undoStack.
     void reset();
 
     // Auto-detects format by extension (.vchar64proj, .ctm, .prg/.64c, or raw)
@@ -867,8 +878,8 @@ public:
     [[nodiscard]] size_t exportKerningByteCount() const;
 
     // Inserts -charset, -map, -colors, -char-colors, -tiles, -screen-colors,
-    // -kerning, -materials, or -tile-tags before the file extension when
-    // exporting multi-file formats.
+    // -kerning, -materials, -tile-tags, or -entities before the file extension
+    // when exporting multi-file formats.
     [[nodiscard]] static QString filenameFixSuffix(const QString& filename, ExportFeature suffix);
     // Inserts -map, -char-colors, or -screen-colors (when mapCount <= 1) or
     // zero-padded 01..255 variants before the file extension.
@@ -882,13 +893,9 @@ public:
     // `baseName`.
     [[nodiscard]] static QString stripExportSuffix(QString baseName);
 
-    // Resolves the C64 color index (0..15, or 0..7 for Text Multicolor
-    // PEN_FOREGROUND) for `pen` on `tileIdx`.
-    //
-    // When pen == PEN_FOREGROUND and Text Multicolor
-    // (CHARACTER_MODE_MULTICOLOR) decoding is active for `tileIdx`, masks out
-    // bit 3 (& 0x07) to match VIC-II hardware Color RAM behavior. Bitmap
-    // Multicolor (CHARACTER_MODE_BITMAP_MULTICOLOR) retains all 4 bits (0..15).
+    // Resolves the raw 4-bit C64 color index (0..15) for `pen` on `tileIdx`,
+    // honoring PER_TILE, PER_CHAR_DEF, and active map color overrides without
+    // masking out Text Multicolor bit 3.
     [[nodiscard]] int getColorForPen(int pen, int tileIdx) const;
     [[nodiscard]] int getColorForPen(int pen) const;
     [[nodiscard]] int getColorForPenForChar(int pen, int charIndex) const;
@@ -1263,10 +1270,12 @@ public:
     // Pushes an undoable command setting (or clearing when `bankIndex < 0`)
     // Room Grid room `roomIndex`'s bank override on `mapIndex`.
     void setRoomBankOverride(int mapIndex, int roomIndex, int bankIndex);
-    // Pushes a grouped undoable macro clearing all room bank overrides on `mapIndex`.
+    // Pushes an undoable ClearRoomBankOverridesCommand clearing all room bank
+    // overrides on `mapIndex`.
     void clearRoomBankOverridesForMap(int mapIndex = -1);
-    // Directly replaces all banks and map/room assignments without undo or
-    // signals (for v6 importers and tests).
+    // Directly installs Bank 0's name, inactive banks `1..N-1`, and map/room
+    // assignments without undo or signals (preserving Bank 0's already
+    // imported live buffers; for v6 importers and tests).
     void setCharsetBanksDirect(
         std::vector<CharsetBank> banks,
         std::vector<int> mapBankIndices,
@@ -1376,12 +1385,12 @@ public:
         const QString& mapName = QString(),
         int bankIndex = -1);
 
-    // Computes a 4-connected flood-fill region via iterative breadth-first
-    // search (BFS).
+    // Computes a 4-connected flood-fill region via iterative depth-first
+    // search (DFS).
     //
-    // Uses an explicit std::vector<QPoint> queue and flat visited bitmask
-    // rather than recursion so 4096 x 4096 maps (16.7M cells) never overflow
-    // the call stack.
+    // Uses an explicit std::vector<QPoint> worklist stack and flat visited
+    // byte array rather than recursion so 4096 x 4096 maps (16.7M cells) never
+    // overflow the call stack.
     [[nodiscard]] FloodFillPlan collectFloodFillRegion(
         const QPoint& startCoord,
         uint16_t targetTile,
@@ -1404,8 +1413,9 @@ public:
     // Wraps `region` (or the entire active map if empty) by (dx, dy) cells,
     // including color planes.
     void mapScroll(const QRect& region, int dx, int dy);
-    // Crops all project maps and color planes to normalized, clamped `region`
-    // (undoable).
+    // Crops all project maps (when dimensions are uniform) or only the active
+    // map (when heterogeneous), along with their color planes, entity layers,
+    // and room overrides, to normalized, clamped `region` (undoable).
     void mapCrop(const QRect& region);
     // Returns all cell coordinates in `mapIndex` (active map when -1) equal to
     // `tileIndex`.
@@ -1425,17 +1435,17 @@ public:
     // row-major with startTileIdx, startTileIdx + 1, ... (wrapping at
     // maxTiles()).
     void mapFillRectIncremental(const QRect& region, int startTileIdx);
-    // Inserts a blank row at `row` across all project maps and color planes
-    // (undoable).
+    // Inserts a blank row at `row` across all project maps (when uniform) or
+    // only the active map (when heterogeneous) (undoable).
     void mapInsertRow(int row);
-    // Deletes row `row` across all project maps and color planes when
-    // height > 1 (undoable).
+    // Deletes row `row` across all project maps (when uniform) or only the
+    // active map (when heterogeneous) when height > 1 (undoable).
     void mapDeleteRow(int row);
-    // Inserts a blank column at `col` across all project maps and color planes
-    // (undoable).
+    // Inserts a blank column at `col` across all project maps (when uniform)
+    // or only the active map (when heterogeneous) (undoable).
     void mapInsertColumn(int col);
-    // Deletes column `col` across all project maps and color planes when
-    // width > 1 (undoable).
+    // Deletes column `col` across all project maps (when uniform) or only the
+    // active map (when heterogeneous) when width > 1 (undoable).
     void mapDeleteColumn(int col);
     void mapClear(int tileIdx);
     // Pushes an undoable PaintColorMapCommand setting a single cell's $D800
@@ -1750,7 +1760,7 @@ public:
         MapBuffer mapCells,
         ColorMapBuffer colorCells,
         ScreenColorMapBuffer screenColorCells = { });
-    // Copies up to CHAR_BUFFER_SIZE bytes into _charset and zero-pads any
+    // Copies up to _charset.size() bytes into _charset and zero-pads any
     // trailing bytes.
     void setCharsetBytes(const uint8_t* data, size_t byteCount) noexcept;
     // Copies up to _tileColors.size() bytes into _tileColors (4-bit masked) and
@@ -1871,6 +1881,13 @@ public:
     // Paints multiple pixel points onto `tileIndex` in one undoable and
     // mergeable command (for example, a 2x2 brush).
     void tilePaintPixels(int tileIndex, const QList<QPoint>& points, int pen, bool mergeable = false);
+    // Paints multiple pixel points with individual per-point pens onto
+    // `tileIndex` in one undoable and mergeable command (for example, brush
+    // strokes straddling a PER_CHAR_DEF Multicolor/Hi-Res seam).
+    void tilePaintPixels(
+        int tileIndex,
+        const std::vector<TilePixelPenEdit>& edits,
+        bool mergeable = false);
     // Performs 4-connected pixel flood fill on `tileIndex` starting at
     // `pixelPos` with `pen`.
     void tileFloodFill(int tileIndex, const QPoint& pixelPos, int pen);
@@ -1887,11 +1904,13 @@ public:
     // (undoable).
     void charsSwapPens(const std::vector<int>& charIndices, int penA, int penB);
     // Swaps `charA` and `charB` (glyphs, per-char colors, materials) and
-    // auto-corrects references (undoable).
-    void swapChars(int charA, int charB);
+    // auto-corrects references (undoable). Returns true if a swap command was
+    // pushed, or false on a no-op or invalid swap.
+    bool swapChars(int charA, int charB);
     // Swaps `tileA` and `tileB` (composition/glyphs, colors, tags, names,
-    // kerning, terrains) and remaps all maps (undoable).
-    void swapTiles(int tileA, int tileB);
+    // kerning, terrains) and remaps all maps (undoable). Returns true if a swap
+    // command was pushed, or false on a no-op or invalid swap.
+    bool swapTiles(int tileA, int tileB);
     // Inserts a blank glyph slot at `charIndex`, shifting higher glyphs up and
     // remapping references (undoable).
     void charInsertAt(int charIndex);
@@ -2059,12 +2078,18 @@ protected:
     // currently mismatched/empty) or clears to empty for non-Bitmap maps.
     void _ensureMapScreenColorPlane(int mapIndex, uint8_t fillScreenColor = kDefaultScreenColor);
     // Clamps map cells inside Room Grid `roomIndex` on `mapIndex` to
-    // `maxTilesForBank(bankIndex) - 1`. Sets `*outMapCellsClamped` when modified.
+    // `maxTilesForBank(bankIndex) - 1`, computing the room tile rectangle
+    // directly from `_roomGrid.roomSize` regardless of `_roomGrid.enabled`.
+    // When `allowFallbackSweep` is true and the room rectangle is empty or out
+    // of range, clamps all map cells not covered by any remaining room override
+    // against the map's default bank limit. Sets `*outMapCellsClamped` when
+    // modified.
     void _clampMapCellsForRoom(
         int mapIndex,
         int roomIndex,
         int bankIndex,
-        bool* outMapCellsClamped = nullptr);
+        bool* outMapCellsClamped = nullptr,
+        bool allowFallbackSweep = true);
     // Erases any Room Grid bank overrides on `affectedMap` (all maps when < 0)
     // that fail `isRoomBankCompatible()` and clamps reverted room cells to the
     // map's default bank limit. Returns true if at least one override was pruned.
@@ -2267,6 +2292,16 @@ protected:
         int roomIndex,
         int bankIndex,
         const MapBuffer* restoreMap = nullptr);
+    // Clears all per-room bank overrides on `mapIndex`, clamps map cells to the
+    // map's default bank limit in a single pass, syncs the active editing bank
+    // if affected, and emits update signals once.
+    void _clearRoomBankOverridesForMap(int mapIndex);
+    // Atomically restores all per-room bank overrides on `mapIndex` together
+    // with an optional pre-change map buffer snapshot for lossless undo.
+    void _restoreRoomBankOverridesForMap(
+        int mapIndex,
+        const RoomBankMap& roomBankOverrides,
+        const MapBuffer* restoreMap = nullptr);
     // Atomically restores all banks, assignments, optional bank-scoped metadata,
     // map buffers, and sparse Screen RAM planes (used by bank deletion undo).
     void _restoreAllBanksState(
@@ -2296,7 +2331,7 @@ protected:
     void _replaceCharMaterials(const std::vector<uint8_t>& materials);
     void _applyMapCellEdits(const std::vector<MapCellEdit>& edits);
     void _transformMapRegion(const QRect& region, MapRegionTransform transform);
-    void _cropMaps(const QRect& region);
+    void _cropMaps(const QRect& region, bool singleMapOnly = false);
     void _tileRotate(int tileIndex);
     void _tileShiftLeft(int tileIndex);
     void _tileShiftRight(int tileIndex);
@@ -2304,6 +2339,7 @@ protected:
     void _tileShiftDown(int tileIndex);
 
     void _applyTilePoints(int tileIndex, const QList<QPoint>& points, int pen);
+    void _applyTilePointEdits(int tileIndex, const std::vector<TilePixelPenEdit>& edits);
     [[nodiscard]] int _resolveLeadCharForTile(int tileIndex) const noexcept;
     // Switches the active bank's VIC-II display mode, reconciling sparse Screen
     // RAM planes and pruning incompatible room bank overrides before clamping
@@ -2518,6 +2554,21 @@ protected:
     std::unique_ptr<QUndoStack> _undoStack;
 
     KeyboardMapping _keyboardMapping = KEYBOARD_MAPPING_C64;
+
+private:
+    // Shared atomic validation and commit implementation backing both
+    // `assignImportedBuffers()` and `assignImportedBuffersVariableMaps()`.
+    [[nodiscard]] bool assignImportedBuffersImpl(
+        const CharsetBuffer& charsetBuf,
+        const TileColorsBuffer& tileColorsBuf,
+        std::vector<QSize> mapSizes,
+        std::vector<MapBuffer> maps,
+        std::vector<ColorMapBuffer> newColorMaps,
+        const TileProperties& tileProperties,
+        std::vector<uint16_t> tileTable,
+        CharacterMode targetMode,
+        TileScreenColorsBuffer tileScreenColors,
+        std::vector<ScreenColorMapBuffer> newScreenColorMaps);
 };
 
 #endif // VCHAR64_STATE_H_

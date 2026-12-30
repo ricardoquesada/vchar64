@@ -247,6 +247,27 @@ void State::tilePaintPixels(int tile_index, const QList<QPoint>& points, int pen
     _undoStack->push(new PaintTileCommand(this, tile_index, points, pen, mergeable));
 }
 
+void State::tilePaintPixels(
+    int tile_index,
+    const std::vector<TilePixelPenEdit>& edits,
+    bool mergeable)
+{
+    if (!isValidTileIndex(tile_index) || edits.empty()) {
+        return;
+    }
+    std::vector<TilePixelPenEdit> valid_edits;
+    valid_edits.reserve(edits.size());
+    for (const TilePixelPenEdit& edit : edits) {
+        if (edit.pen >= 0 && edit.pen < PEN_MAX) {
+            valid_edits.push_back(edit);
+        }
+    }
+    if (valid_edits.empty()) {
+        return;
+    }
+    _undoStack->push(new PaintTileCommand(this, tile_index, std::move(valid_edits), mergeable));
+}
+
 void State::tileFloodFill(int tile_index, const QPoint& pixel_pos, int pen)
 {
     if (!isValidTileIndex(tile_index) || pen < 0 || pen >= PEN_MAX) {
@@ -1076,7 +1097,7 @@ void State::_applyTilePoints(int tile_index, const QList<QPoint>& points, int pe
     }
 
     bool any_changed = false;
-    const bool is_ecm = isExtendedColorMode();
+    const bool is_extended_color_mode = isExtendedColorMode();
 
     for (const QPoint& position : points) {
         if (WriteTilePixelPen(
@@ -1085,7 +1106,37 @@ void State::_applyTilePoints(int tile_index, const QList<QPoint>& points, int pe
                 tile_index,
                 position,
                 pen,
-                is_ecm)) {
+                is_extended_color_mode)) {
+            any_changed = true;
+        }
+    }
+
+    if (any_changed) {
+        emit tileUpdated(tile_index);
+        emit contentsChanged();
+    }
+}
+
+void State::_applyTilePointEdits(int tile_index, const std::vector<TilePixelPenEdit>& edits)
+{
+    if (!isValidTileIndex(tile_index) || edits.empty()) {
+        return;
+    }
+
+    bool any_changed = false;
+    const bool is_extended_color_mode = isExtendedColorMode();
+
+    for (const TilePixelPenEdit& edit : edits) {
+        if (edit.pen < 0 || edit.pen >= PEN_MAX) {
+            continue;
+        }
+        if (WriteTilePixelPen(
+                *this,
+                _charset,
+                tile_index,
+                edit.point,
+                edit.pen,
+                is_extended_color_mode)) {
             any_changed = true;
         }
     }

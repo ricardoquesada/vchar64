@@ -23,9 +23,10 @@ limitations under the License.
 // - Pre-mutation flood-fill patches: FillMapCommand::redo() captures _before
 //   over _plan.bounds before writing _plan.coords, preserving untouched obstacle
 //   walls and interior pockets on undo().
-// - Earliest-first brush union: PaintMapCommand::mergeWith() checks the
-//   earlier patch before the later patch and current map, preserving
-//   pre-stroke cell values across self-overlapping drags.
+// - Earliest-first sparse brush recording: PaintMapCommand::mergeWith()
+//   inserts incoming sparse cells into _seenBeforeIndices and keeps only the
+//   first pre-stroke snapshot per linearIndex, preserving original cell values
+//   across self-overlapping drags in O(1) amortized time.
 
 #include "commands.h"
 
@@ -45,6 +46,7 @@ limitations under the License.
 #include <QSize>
 #include <QString>
 #include <QUndoCommand>
+#include <QtGlobal>
 
 #include "core/animation.h"
 #include "core/clipboardcodec.h"
@@ -268,6 +270,23 @@ PaintTileCommand::PaintTileCommand(
     setText(QObject::tr("Paint Tile #%1").arg(_tileIndex));
 }
 
+PaintTileCommand::PaintTileCommand(
+    State* state,
+    int tile_index,
+    std::vector<State::TilePixelPenEdit> edits,
+    bool mergeable,
+    QUndoCommand* parent)
+    : QUndoCommand(parent)
+    , _state(state)
+    , _bankIndex(state->activeBankIndex())
+    , _tileIndex(tile_index)
+    , _pen(-1)
+    , _edits(std::move(edits))
+    , _mergeable(mergeable)
+{
+    setText(QObject::tr("Paint Tile #%1").arg(_tileIndex));
+}
+
 void PaintTileCommand::undo()
 {
     if (_captured && !_buffer.empty()) {
@@ -284,10 +303,16 @@ void PaintTileCommand::redo()
             return;
         }
         CaptureTileBuffer(*_state, _tileIndex, _buffer);
-        _state->_applyTilePoints(_tileIndex, _points, _pen);
+        if (_pen < 0) {
+            _state->_applyTilePointEdits(_tileIndex, _edits);
+        } else {
+            _state->_applyTilePoints(_tileIndex, _points, _pen);
+        }
         CaptureTileBuffer(*_state, _tileIndex, _afterBuffer);
         _points.clear();
         _points.squeeze();
+        _edits.clear();
+        _edits.shrink_to_fit();
         _captured = true;
         return;
     }
@@ -305,6 +330,8 @@ bool PaintTileCommand::mergeWith(const QUndoCommand* other)
 
     const PaintTileCommand* const other_command = dynamic_cast<const PaintTileCommand*>(other);
     if (other_command == nullptr
+        || !_captured
+        || !other_command->_captured
         || _state != other_command->_state
         || _bankIndex != other_command->_bankIndex
         || _pen != other_command->_pen
@@ -792,10 +819,10 @@ void ClearTileCommand::redo()
             const int tile_width = tile_properties.size.width();
             const int tile_height = tile_properties.size.height();
             _oldTileRow.resize(static_cast<size_t>(tile_width * tile_height));
-            for (int y = 0; y < tile_height; ++y) {
-                for (int x = 0; x < tile_width; ++x) {
-                    const int char_index = _state->getTileCharIndex(_tileIndex, x, y);
-                    _oldTileRow[static_cast<size_t>(y * tile_width + x)] = (char_index >= 0)
+            for (int sub_y = 0; sub_y < tile_height; ++sub_y) {
+                for (int sub_x = 0; sub_x < tile_width; ++sub_x) {
+                    const int char_index = _state->getTileCharIndex(_tileIndex, sub_x, sub_y);
+                    _oldTileRow[static_cast<size_t>(sub_y * tile_width + sub_x)] = (char_index >= 0)
                         ? static_cast<uint16_t>(char_index)
                         : uint16_t { 0U };
                 }
@@ -987,10 +1014,10 @@ void AddTileCommand::redo()
             }
             _insertIndex = _sourceTileIndex + 1;
             _tileChars.resize(tile_area);
-            for (int y = 0; y < tile_height; ++y) {
-                for (int x = 0; x < tile_width; ++x) {
-                    const int char_index = _state->getTileCharIndex(_sourceTileIndex, x, y);
-                    _tileChars[static_cast<size_t>(y * tile_width + x)] = (char_index >= 0)
+            for (int sub_y = 0; sub_y < tile_height; ++sub_y) {
+                for (int sub_x = 0; sub_x < tile_width; ++sub_x) {
+                    const int char_index = _state->getTileCharIndex(_sourceTileIndex, sub_x, sub_y);
+                    _tileChars[static_cast<size_t>(sub_y * tile_width + sub_x)] = (char_index >= 0)
                         ? static_cast<uint16_t>(char_index)
                         : uint16_t { 0U };
                 }
@@ -1075,10 +1102,10 @@ void DeleteTileCommand::redo()
         const int tile_height = tile_properties.size.height();
         _previousTileIndex = _state->getTileIndex();
         _deletedChars.resize(static_cast<size_t>(tile_width * tile_height));
-        for (int y = 0; y < tile_height; ++y) {
-            for (int x = 0; x < tile_width; ++x) {
-                const int char_index = _state->getTileCharIndex(_tileIndex, x, y);
-                _deletedChars[static_cast<size_t>(y * tile_width + x)] = (char_index >= 0)
+        for (int sub_y = 0; sub_y < tile_height; ++sub_y) {
+            for (int sub_x = 0; sub_x < tile_width; ++sub_x) {
+                const int char_index = _state->getTileCharIndex(_tileIndex, sub_x, sub_y);
+                _deletedChars[static_cast<size_t>(sub_y * tile_width + sub_x)] = (char_index >= 0)
                     ? static_cast<uint16_t>(char_index)
                     : uint16_t { 0U };
             }
@@ -1147,10 +1174,10 @@ void DetachSharedTileCharsCommand::redo()
         const int tile_width = tile_properties.size.width();
         const int tile_height = tile_properties.size.height();
         _oldRow.resize(static_cast<size_t>(tile_width * tile_height));
-        for (int y = 0; y < tile_height; ++y) {
-            for (int x = 0; x < tile_width; ++x) {
-                const int char_index = _state->getTileCharIndex(_tileIndex, x, y);
-                _oldRow[static_cast<size_t>(y * tile_width + x)] = (char_index >= 0)
+        for (int sub_y = 0; sub_y < tile_height; ++sub_y) {
+            for (int sub_x = 0; sub_x < tile_width; ++sub_x) {
+                const int char_index = _state->getTileCharIndex(_tileIndex, sub_x, sub_y);
+                _oldRow[static_cast<size_t>(sub_y * tile_width + sub_x)] = (char_index >= 0)
                     ? static_cast<uint16_t>(char_index)
                     : uint16_t { 0U };
             }
@@ -1306,7 +1333,10 @@ void SetCharacterModeCommand::undo()
             &_oldRoomBankOverrides);
         return;
     }
-    _state->_setCharacterMode(_old, &_oldRoomBankOverrides, &_oldMaps);
+    _state->_setCharacterMode(
+        _old,
+        _oldRoomBankOverrides.empty() ? nullptr : &_oldRoomBankOverrides,
+        _oldMaps.empty() ? nullptr : &_oldMaps);
 }
 
 void SetCharacterModeCommand::redo()
@@ -1315,9 +1345,9 @@ void SetCharacterModeCommand::redo()
         _bankIndex = _state->activeBankIndex();
         _old = _state->characterMode();
         _hasBitmapSnapshot = State::isBitmapMode(_old) || State::isBitmapMode(_new);
-        _oldMaps = _state->maps();
-        _oldRoomBankOverrides = _state->roomBankOverrides();
         if (_hasBitmapSnapshot) {
+            _oldMaps = _state->maps();
+            _oldRoomBankOverrides = _state->roomBankOverrides();
             _oldCharset = _state->charset();
             _oldTileColors = _state->tileColors();
             _oldTileScreenColors = _state->tileScreenColors();
@@ -1334,6 +1364,9 @@ void SetCharacterModeCommand::redo()
             _oldAnimationSet = _state->animationSet();
             _oldCharIndex = _state->getCharIndex();
             _oldTileIndex = _state->getTileIndex();
+        } else if (_state->hasAnyRoomBankOverrides()) {
+            _oldMaps = _state->maps();
+            _oldRoomBankOverrides = _state->roomBankOverrides();
         }
         _captured = true;
     } else {
@@ -1453,7 +1486,10 @@ void SetForegroundColorMode::undo()
 {
     if (_captured) {
         EnsureActiveBank(_state, _bankIndex);
-        _state->_setForegroundColorMode(_oldMode, &_oldRoomBankOverrides, &_oldMaps);
+        _state->_setForegroundColorMode(
+            _oldMode,
+            _oldRoomBankOverrides.empty() ? nullptr : &_oldRoomBankOverrides,
+            _oldMaps.empty() ? nullptr : &_oldMaps);
     }
 }
 
@@ -1462,8 +1498,10 @@ void SetForegroundColorMode::redo()
     if (!_captured) {
         _bankIndex = _state->activeBankIndex();
         _oldMode = _state->getForegroundColorMode();
-        _oldRoomBankOverrides = _state->roomBankOverrides();
-        _oldMaps = _state->maps();
+        if (_state->hasAnyRoomBankOverrides()) {
+            _oldRoomBankOverrides = _state->roomBankOverrides();
+            _oldMaps = _state->maps();
+        }
         _captured = true;
     } else {
         EnsureActiveBank(_state, _bankIndex);
@@ -1647,12 +1685,12 @@ bool PaintMapCommand::mergeWith(const QUndoCommand* other)
     }
 
     const size_t count = other_command->_beforeCells.size();
-    for (size_t i = 0U; i < count; ++i) {
-        const State::SparseMapCell& incoming = other_command->_beforeCells[i];
+    for (size_t cell_index = 0U; cell_index < count; ++cell_index) {
+        const State::SparseMapCell& incoming = other_command->_beforeCells[cell_index];
         if (_seenBeforeIndices.insert(incoming.linearIndex).second) {
             _beforeCells.push_back(incoming);
-            if (static_cast<qsizetype>(i) < other_command->_points.size()) {
-                _points.append(other_command->_points[static_cast<qsizetype>(i)]);
+            if (static_cast<qsizetype>(cell_index) < other_command->_points.size()) {
+                _points.append(other_command->_points[static_cast<qsizetype>(cell_index)]);
             }
         }
     }
@@ -2025,8 +2063,8 @@ void ModifyMapRowColCommand::redo()
                     _deletedMaps.reserve(map_count);
                     _deletedColorMaps.reserve(_state->colorMaps().size());
                     _deletedScreenColorMaps.reserve(_state->screenColorMaps().size());
-                    for (size_t i = 0U; i < map_count; ++i) {
-                        capture_row_slice(i, row_offset);
+                    for (size_t map_slot = 0U; map_slot < map_count; ++map_slot) {
+                        capture_row_slice(map_slot, row_offset);
                     }
                 }
                 _applied = true;
@@ -2042,8 +2080,8 @@ void ModifyMapRowColCommand::redo()
                     _deletedMaps.reserve(map_count);
                     _deletedColorMaps.reserve(_state->colorMaps().size());
                     _deletedScreenColorMaps.reserve(_state->screenColorMaps().size());
-                    for (size_t i = 0U; i < map_count; ++i) {
-                        capture_col_slice(i);
+                    for (size_t map_slot = 0U; map_slot < map_count; ++map_slot) {
+                        capture_col_slice(map_slot);
                     }
                 }
                 _applied = true;
@@ -2620,9 +2658,7 @@ void SwapPensCommand::undo()
 {
     if (_captured) {
         EnsureActiveBank(_state, _bankIndex);
-        _state->setCharsetBytes(_beforeCharset.data(), _beforeCharset.size());
-        emit _state->charsetUpdated();
-        emit _state->contentsChanged();
+        _state->_replaceCharset(_beforeCharset);
     }
 }
 
@@ -2636,9 +2672,7 @@ void SwapPensCommand::redo()
         _captured = true;
         return;
     }
-    _state->setCharsetBytes(_afterCharset.data(), _afterCharset.size());
-    emit _state->charsetUpdated();
-    emit _state->contentsChanged();
+    _state->_replaceCharset(_afterCharset);
 }
 
 SwapCharsCommand::SwapCharsCommand(State* state, int char_a, int char_b, QUndoCommand* parent)
@@ -2796,6 +2830,8 @@ bool PaintMapCellsCommand::mergeWith(const QUndoCommand* other)
     if (other_command == nullptr
         || _state != other_command->_state
         || _mapIndex != other_command->_mapIndex
+        || _restoreScreenColors != other_command->_restoreScreenColors
+        || text() != other_command->text()
         || !other_command->_mergeable) {
         return false;
     }
@@ -2873,6 +2909,7 @@ CropMapCommand::CropMapCommand(State* state, const QRect& region, QUndoCommand* 
     : QUndoCommand(parent)
     , _state(state)
     , _mapIndex(state->getMapIndex())
+    , _singleMapOnly(!state->hasUniformMapSizes())
     , _region(region)
 {
     setText(QObject::tr("Crop Map to Selection"));
@@ -2880,19 +2917,32 @@ CropMapCommand::CropMapCommand(State* state, const QRect& region, QUndoCommand* 
 
 void CropMapCommand::undo()
 {
-    if (_captured) {
-        if (_state->getMapIndex() != _mapIndex) {
-            _state->_setMapIndex(_mapIndex);
-        }
-        _state->_restoreMapsVariable(
-            _oldMaps,
-            _oldColorMaps,
-            _oldMapSizes,
-            _oldScreenColorMaps.empty() ? nullptr : &_oldScreenColorMaps,
-            _oldEntityLayers,
-            &_oldRoomColorOverrides,
-            &_oldRoomBankOverrides);
+    if (!_captured) {
+        return;
     }
+    if (_state->getMapIndex() != _mapIndex) {
+        _state->_setMapIndex(_mapIndex);
+    }
+    if (_singleMapOnly) {
+        _state->_restoreSingleMap(
+            _mapIndex,
+            _oldMapSizes[0],
+            _oldMaps[0],
+            _oldColorMaps[0],
+            _oldScreenColorMaps.empty() ? nullptr : &_oldScreenColorMaps[0],
+            _oldEntityLayers[0],
+            &_oldRoomColorOverrides[0],
+            &_oldRoomBankOverrides[0]);
+        return;
+    }
+    _state->_restoreMapsVariable(
+        _oldMaps,
+        _oldColorMaps,
+        _oldMapSizes,
+        _oldScreenColorMaps.empty() ? nullptr : &_oldScreenColorMaps,
+        _oldEntityLayers,
+        &_oldRoomColorOverrides,
+        &_oldRoomBankOverrides);
 }
 
 void CropMapCommand::redo()
@@ -2901,16 +2951,29 @@ void CropMapCommand::redo()
         _state->_setMapIndex(_mapIndex);
     }
     if (!_captured) {
-        _oldMapSizes = _state->mapSizes();
-        _oldMaps = _state->maps();
-        _oldColorMaps = _state->colorMaps();
-        _oldScreenColorMaps = _state->screenColorMaps();
-        _oldEntityLayers = _state->entityLayers();
-        _oldRoomColorOverrides = _state->roomColorOverrides();
-        _oldRoomBankOverrides = _state->roomBankOverrides();
+        if (_singleMapOnly) {
+            _oldMapSizes = { _state->getMapSize(_mapIndex) };
+            _oldMaps = { _state->mapAt(_mapIndex) };
+            _oldColorMaps = { _state->colorMapAt(_mapIndex) };
+            if (const State::ScreenColorMapBuffer* const screen_color_map = _state->screenColorMapAt(_mapIndex);
+                screen_color_map != nullptr) {
+                _oldScreenColorMaps = { *screen_color_map };
+            }
+            _oldEntityLayers = { _state->entityLayer(_mapIndex) };
+            _oldRoomColorOverrides = { _state->roomColorOverridesForMap(_mapIndex) };
+            _oldRoomBankOverrides = { _state->roomBankOverridesForMap(_mapIndex) };
+        } else {
+            _oldMapSizes = _state->mapSizes();
+            _oldMaps = _state->maps();
+            _oldColorMaps = _state->colorMaps();
+            _oldScreenColorMaps = _state->screenColorMaps();
+            _oldEntityLayers = _state->entityLayers();
+            _oldRoomColorOverrides = _state->roomColorOverrides();
+            _oldRoomBankOverrides = _state->roomBankOverrides();
+        }
         _captured = true;
     }
-    _state->_cropMaps(_region);
+    _state->_cropMaps(_region, _singleMapOnly);
 }
 
 SetMaterialPaletteCommand::SetMaterialPaletteCommand(
@@ -3467,10 +3530,7 @@ void DeleteCharsetBankCommand::redo()
         _beforeBanks = _state->captureAllCharsetBanks();
         _beforeActiveBank = _state->activeBankIndex();
         _beforeMapBanks = _state->mapBankIndices();
-        _beforeRoomBanks.clear();
-        for (int i = 0; i < _state->getMapCount(); ++i) {
-            _beforeRoomBanks.push_back(_state->roomBankOverridesForMap(i));
-        }
+        _beforeRoomBanks = _state->roomBankOverrides();
         _beforeMaps = _state->maps();
         _beforeScreenColorMaps = _state->screenColorMaps();
         _beforeFontKerning = _state->fontKerning();
@@ -3607,4 +3667,35 @@ void SetRoomBankOverrideCommand::redo()
         _captured = true;
     }
     _state->_setRoomBankOverride(_mapIndex, _roomIndex, _after);
+}
+
+ClearRoomBankOverridesCommand::ClearRoomBankOverridesCommand(
+    State* state,
+    int map_index,
+    QUndoCommand* parent)
+    : QUndoCommand(parent)
+    , _state(state)
+    , _mapIndex(map_index)
+{
+    setText(QObject::tr("Clear Map #%1 Room Bank Overrides").arg(_mapIndex + 1));
+}
+
+void ClearRoomBankOverridesCommand::undo()
+{
+    if (_captured) {
+        _state->_restoreRoomBankOverridesForMap(
+            _mapIndex,
+            _oldRoomBankOverrides,
+            &_oldMapBuffer);
+    }
+}
+
+void ClearRoomBankOverridesCommand::redo()
+{
+    if (!_captured) {
+        _oldRoomBankOverrides = _state->roomBankOverridesForMap(_mapIndex);
+        _oldMapBuffer = _state->mapAt(_mapIndex);
+        _captured = true;
+    }
+    _state->_clearRoomBankOverridesForMap(_mapIndex);
 }

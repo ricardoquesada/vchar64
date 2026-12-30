@@ -22,7 +22,8 @@ limitations under the License.
 //   ReadClampedTileColors(), and metadata readers (CTM v4-v7 char_attribs,
 //   CTM v8-v9 CHARMATRS / CTM v6-v9 TILETAGS / TILENAMES, and VChar64 v6
 //   FourCC chunks "MNAM", "KERN", "CHCL", "CHMT", "TLTG", "TLNM", "MTNM",
-//   "TRRN", "ENTY", "MCOL", "ROOM", "XOPT", "ANIM", "HWP0", and "KMAP") store
+//   "TRRN", "ENTY", "MCOL", "RCOL", "ROOM", "XOPT", "ANIM", "HWP0", "KMAP",
+//   "BNKS", "MBNK", "RBNK", and "MSCR") store
 //   at most 256 chars (2,048 B) and 1,024 tiles in Text/ECM modes, or up to
 //   4,096 chars (32,768 B) and 4,096 tiles in Bitmap CTM v8-v9 / VChar64 v6
 //   files, and seek() past excess records so subsequent blocks remain
@@ -104,7 +105,7 @@ constexpr uint8_t kCtm8PrototypeVersion = 82U;
     qsizetype offset = 2;
     out_names->assign(static_cast<size_t>(std::max(0, map_count)), QString());
 
-    for (quint16 i = 0U; i < entry_count; ++i) {
+    for (quint16 map_index = 0U; map_index < entry_count; ++map_index) {
         if (offset + 2 > payload.size()) {
             return false;
         }
@@ -114,12 +115,12 @@ constexpr uint8_t kCtm8PrototypeVersion = 82U;
         if (offset + static_cast<qsizetype>(byte_length) > payload.size()) {
             return false;
         }
-        if (static_cast<int>(i) < map_count && byte_length > 0U) {
-            (*out_names)[static_cast<size_t>(i)] = QString::fromUtf8(
+        if (static_cast<int>(map_index) < map_count && byte_length > 0U) {
+            (*out_names)[static_cast<size_t>(map_index)] = QString::fromUtf8(
                 payload.constData() + offset,
                 static_cast<qsizetype>(byte_length))
-                                                       .trimmed()
-                                                       .left(State::kMaxMapNameLength);
+                                                               .trimmed()
+                                                               .left(State::kMaxMapNameLength);
         }
         offset += static_cast<qsizetype>(byte_length);
     }
@@ -199,7 +200,7 @@ struct ParsedKerningChunk {
     if (kerning_enabled) {
         parsed.table.glyphs.reserve(static_cast<size_t>(glyph_count));
         size_t offset = 10U;
-        for (uint16_t i = 0U; i < glyph_count; ++i) {
+        for (uint16_t glyph_index = 0U; glyph_index < glyph_count; ++glyph_index) {
             const int16_t left_margin = static_cast<int16_t>(
                 qFromLittleEndian<quint16>(bytes + offset));
             const uint16_t advance_width = qFromLittleEndian<quint16>(bytes + offset + 2U);
@@ -216,7 +217,7 @@ struct ParsedKerningChunk {
         }
 
         parsed.table.pairs.reserve(static_cast<size_t>(pair_count));
-        for (uint16_t i = 0U; i < pair_count; ++i) {
+        for (uint16_t pair_index = 0U; pair_index < pair_count; ++pair_index) {
             const uint16_t left_tile = qFromLittleEndian<quint16>(bytes + offset);
             const uint16_t right_tile = qFromLittleEndian<quint16>(bytes + offset + 2U);
             const int16_t delta_px = static_cast<int16_t>(
@@ -345,9 +346,9 @@ struct ParsedCharMaterialsChunk {
     if (count > 0U) {
         bool any_non_zero = false;
         parsed.materials.resize(static_cast<size_t>(count), 0U);
-        for (size_t i = 0U; i < static_cast<size_t>(count); ++i) {
-            const uint8_t material = static_cast<uint8_t>(bytes[5U + i] & State::kMaxCharMaterial);
-            parsed.materials[i] = material;
+        for (size_t char_index = 0U; char_index < static_cast<size_t>(count); ++char_index) {
+            const uint8_t material = static_cast<uint8_t>(bytes[5U + char_index] & State::kMaxCharMaterial);
+            parsed.materials[char_index] = material;
             if (material != 0U) {
                 any_non_zero = true;
             }
@@ -405,9 +406,9 @@ struct ParsedTileTagsChunk {
     if (count > 0U) {
         bool any_non_zero = false;
         parsed.tags.resize(static_cast<size_t>(count), 0U);
-        for (size_t i = 0U; i < static_cast<size_t>(count); ++i) {
-            parsed.tags[i] = bytes[5U + i];
-            if (parsed.tags[i] != 0U) {
+        for (size_t tile_index = 0U; tile_index < static_cast<size_t>(count); ++tile_index) {
+            parsed.tags[tile_index] = bytes[5U + tile_index];
+            if (parsed.tags[tile_index] != 0U) {
                 any_non_zero = true;
             }
         }
@@ -441,7 +442,7 @@ struct ParsedTileTagsChunk {
 
     qsizetype offset = 2;
     std::vector<QString> parsed(static_cast<size_t>(num_tiles));
-    for (quint16 i = 0U; i < entry_count; ++i) {
+    for (quint16 tile_index = 0U; tile_index < entry_count; ++tile_index) {
         if (offset + 2 > payload.size()) {
             return false;
         }
@@ -452,7 +453,7 @@ struct ParsedTileTagsChunk {
             return false;
         }
         if (byte_length > 0U) {
-            parsed[static_cast<size_t>(i)] = State::sanitizeTileName(
+            parsed[static_cast<size_t>(tile_index)] = State::sanitizeTileName(
                 QString::fromUtf8(
                     payload.constData() + offset,
                     static_cast<qsizetype>(byte_length)));
@@ -652,18 +653,18 @@ vchar64::Result<ResultT> OpenAndParseFile(const QString& filename, ParserFn&& pa
     }
     out_bytes_consumed += static_cast<qint64>(stored_bytes);
 
-    for (size_t i = 0U; i < stored_count; ++i) {
-        const size_t entry_offset = i * static_cast<size_t>(stride);
+    for (size_t entry_index = 0U; entry_index < stored_count; ++entry_index) {
+        const size_t entry_offset = entry_index * static_cast<size_t>(stride);
         if (stride == 2) {
             const uint8_t vmx_lo = static_cast<uint8_t>(raw_attributes[entry_offset] & 0x0FU);
             const uint8_t vmx_hi = static_cast<uint8_t>(raw_attributes[entry_offset + 1U] & 0x0FU);
-            out_screen_colors[i] = static_cast<uint8_t>((vmx_hi << 4U) | vmx_lo);
+            out_screen_colors[entry_index] = static_cast<uint8_t>((vmx_hi << 4U) | vmx_lo);
         } else {
             const uint8_t cmx_lo = static_cast<uint8_t>(raw_attributes[entry_offset] & 0x0FU);
             const uint8_t vmx_lo = static_cast<uint8_t>(raw_attributes[entry_offset + 1U] & 0x0FU);
             const uint8_t vmx_hi = static_cast<uint8_t>(raw_attributes[entry_offset + 2U] & 0x0FU);
-            out_colors[i] = cmx_lo;
-            out_screen_colors[i] = static_cast<uint8_t>((vmx_hi << 4U) | vmx_lo);
+            out_colors[entry_index] = cmx_lo;
+            out_screen_colors[entry_index] = static_cast<uint8_t>((vmx_hi << 4U) | vmx_lo);
         }
     }
 
@@ -813,9 +814,10 @@ vchar64::Result<ResultT> OpenAndParseFile(const QString& filename, ParserFn&& pa
     if (out_materials != nullptr) {
         bool any_non_zero = false;
         std::vector<uint8_t> materials(stored_count, 0U);
-        for (size_t i = 0U; i < stored_count; ++i) {
-            const uint8_t material = static_cast<uint8_t>((raw_attributes[i] >> 4U) & State::kMaxCharMaterial);
-            materials[i] = material;
+        for (size_t char_index = 0U; char_index < stored_count; ++char_index) {
+            const uint8_t material = static_cast<uint8_t>(
+                (raw_attributes[char_index] >> 4U) & State::kMaxCharMaterial);
+            materials[char_index] = material;
             if (material != 0U) {
                 any_non_zero = true;
             }
@@ -870,9 +872,9 @@ vchar64::Result<ResultT> OpenAndParseFile(const QString& filename, ParserFn&& pa
     total_bytes_consumed += static_cast<qint64>(stored);
 
     bool any_non_zero = false;
-    for (size_t i = 0U; i < stored_count; ++i) {
-        raw_bytes[i] = static_cast<uint8_t>(raw_bytes[i] & byte_mask);
-        if (raw_bytes[i] != 0U) {
+    for (size_t entry_index = 0U; entry_index < stored_count; ++entry_index) {
+        raw_bytes[entry_index] = static_cast<uint8_t>(raw_bytes[entry_index] & byte_mask);
+        if (raw_bytes[entry_index] != 0U) {
             any_non_zero = true;
         }
     }
@@ -990,18 +992,18 @@ vchar64::Result<ResultT> OpenAndParseFile(const QString& filename, ParserFn&& pa
     }
 
     std::vector<State::MapColorOverride> parsed(map_count);
-    for (quint16 i = 0U; i < count; ++i) {
-        const qsizetype base = 3 + static_cast<qsizetype>(i) * 6;
+    for (quint16 map_index = 0U; map_index < count; ++map_index) {
+        const qsizetype base = 3 + static_cast<qsizetype>(map_index) * 6;
         if (data[base] > 1U) {
             return false;
         }
-        if (static_cast<size_t>(i) < parsed.size()) {
+        if (static_cast<size_t>(map_index) < parsed.size()) {
             State::MapColorOverride color_override;
             color_override.enabled = (data[base] == 1U);
             for (int pen = 0; pen < State::PEN_MAX; ++pen) {
                 color_override.penColors[static_cast<size_t>(pen)] = static_cast<uint8_t>(data[base + 1 + pen] & 0x0FU);
             }
-            parsed[static_cast<size_t>(i)] = color_override;
+            parsed[static_cast<size_t>(map_index)] = color_override;
         }
     }
     *out_overrides = std::move(parsed);
@@ -1030,8 +1032,8 @@ vchar64::Result<ResultT> OpenAndParseFile(const QString& filename, ParserFn&& pa
     }
 
     std::vector<State::RoomColorMap> parsed(map_count);
-    for (quint32 i = 0U; i < count; ++i) {
-        const qsizetype base = 5 + static_cast<qsizetype>(i) * 10;
+    for (quint32 record_index = 0U; record_index < count; ++record_index) {
+        const qsizetype base = 5 + static_cast<qsizetype>(record_index) * 10;
         const quint16 map_index = qFromLittleEndian<quint16>(data + base);
         const quint16 room_index = qFromLittleEndian<quint16>(data + base + 2);
         const uint8_t enabled = data[base + 4];
@@ -1185,13 +1187,13 @@ vchar64::Result<ResultT> OpenAndParseFile(const QString& filename, ParserFn&& pa
 
         const bool bank_is_arbitrary = (bank_layout_mode == State::TILE_LAYOUT_ARBITRARY);
         if (!bank_is_arbitrary) {
-            const State::TileProperties formula_props {
+            const State::TileProperties formula_properties {
                 QSize(tile_width, tile_height),
                 interleaved,
                 bank_layout_mode,
                 0
             };
-            const int expected_formula_tiles = State::formulaMaxTiles(formula_props, effective_bank_chars);
+            const int expected_formula_tiles = State::formulaMaxTiles(formula_properties, effective_bank_chars);
             if (static_cast<int>(tile_count) != expected_formula_tiles) {
                 return false;
             }
@@ -1244,14 +1246,14 @@ vchar64::Result<ResultT> OpenAndParseFile(const QString& filename, ParserFn&& pa
             const uint16_t max_valid_char = static_cast<uint16_t>(effective_bank_chars - 1);
             bank.tileTable.resize(entries);
             if (tile_table_cell_width == 1U) {
-                for (size_t i = 0U; i < entries; ++i) {
-                    const uint16_t char_index = static_cast<uint16_t>(data[offset + i]);
-                    bank.tileTable[i] = std::min(char_index, max_valid_char);
+                for (size_t entry_index = 0U; entry_index < entries; ++entry_index) {
+                    const uint16_t char_index = static_cast<uint16_t>(data[offset + entry_index]);
+                    bank.tileTable[entry_index] = std::min(char_index, max_valid_char);
                 }
             } else {
-                for (size_t i = 0U; i < entries; ++i) {
-                    const uint16_t char_index = qFromLittleEndian<quint16>(data + offset + i * 2U);
-                    bank.tileTable[i] = std::min(char_index, max_valid_char);
+                for (size_t entry_index = 0U; entry_index < entries; ++entry_index) {
+                    const uint16_t char_index = qFromLittleEndian<quint16>(data + offset + entry_index * 2U);
+                    bank.tileTable[entry_index] = std::min(char_index, max_valid_char);
                 }
             }
             offset += table_bytes;
@@ -1318,7 +1320,7 @@ vchar64::Result<ResultT> OpenAndParseFile(const QString& filename, ParserFn&& pa
                 return false;
             }
             bank.tileNames.resize(static_cast<size_t>(tile_name_count));
-            for (size_t i = 0U; i < static_cast<size_t>(tile_name_count); ++i) {
+            for (size_t tile_index = 0U; tile_index < static_cast<size_t>(tile_name_count); ++tile_index) {
                 uint16_t name_length = 0U;
                 if (!read_u16(&name_length)
                     || name_length > 128U
@@ -1326,7 +1328,7 @@ vchar64::Result<ResultT> OpenAndParseFile(const QString& filename, ParserFn&& pa
                     return false;
                 }
                 if (name_length > 0U) {
-                    bank.tileNames[i] = State::sanitizeTileName(QString::fromLatin1(
+                    bank.tileNames[tile_index] = State::sanitizeTileName(QString::fromLatin1(
                         payload.constData() + static_cast<qsizetype>(offset),
                         static_cast<qsizetype>(name_length)));
                     offset += static_cast<size_t>(name_length);
@@ -1455,8 +1457,8 @@ struct ParsedMapScreenColorsChunk {
         return false;
     }
     std::vector<State::RoomBankMap> parsed(map_count);
-    for (quint32 i = 0U; i < count; ++i) {
-        const size_t base = 5U + static_cast<size_t>(i) * 5U;
+    for (quint32 record_index = 0U; record_index < count; ++record_index) {
+        const size_t base = 5U + static_cast<size_t>(record_index) * 5U;
         const quint16 map_index = qFromLittleEndian<quint16>(data + base);
         const quint16 room_index = qFromLittleEndian<quint16>(data + base + 2U);
         const uint8_t bank_index = data[base + 4U];
@@ -2539,13 +2541,13 @@ template <typename HeaderT>
 
         staged_tile_table.resize(tile_table_cells, uint8_t { 0U });
         size_t clamped_tile_chars = 0U;
-        for (size_t i = 0U; i < tile_table_cells; ++i) {
-            const uint16_t raw_char = qFromLittleEndian<quint16>(raw_tile_data[i]);
+        for (size_t cell_offset = 0U; cell_offset < tile_table_cells; ++cell_offset) {
+            const uint16_t raw_char = qFromLittleEndian<quint16>(raw_tile_data[cell_offset]);
             if (raw_char > 255U) {
                 ++clamped_tile_chars;
-                staged_tile_table[i] = uint8_t { 255U };
+                staged_tile_table[cell_offset] = uint8_t { 255U };
             } else {
-                staged_tile_table[i] = static_cast<uint8_t>(raw_char);
+                staged_tile_table[cell_offset] = static_cast<uint8_t>(raw_char);
             }
         }
         if (clamped_tile_chars > 0U) {
@@ -3419,13 +3421,13 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
                         vchar64::ErrorCode::FileReadFailed,
                         QStringLiteral("Truncated VChar64 arbitrary tile table"));
                 }
-                for (size_t i = 0U; i < static_cast<size_t>(tile_table_entries); ++i) {
-                    uint16_t char_index = raw_table[i];
+                for (size_t entry_index = 0U; entry_index < static_cast<size_t>(tile_table_entries); ++entry_index) {
+                    uint16_t char_index = raw_table[entry_index];
                     if (char_index > max_valid_char) {
                         char_index = max_valid_char;
                         ++clamped_tile_chars;
                     }
-                    staged_tile_table[i] = char_index;
+                    staged_tile_table[entry_index] = char_index;
                 }
             }
             bytes_consumed += static_cast<qint64>(tile_table_bytes);
@@ -3489,8 +3491,8 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
         staged_maps.reserve(static_cast<size_t>(num_maps));
         const bool is_16bit_map = (header.version >= 5U && v5_map_cell_width == 2U);
         // Defer map cell clamping on all v6 files until trailing
-        // `BNKS`/`MBNK`/`RBNK` chunks are parsed so banks with more tiles than
-        // Bank 0 do not have their cell indices prematurely clamped.
+        // `BNKS`/`MBNK`/`RBNK`/`ROOM` chunks are parsed so each cell can be
+        // clamped in place against its resolved bank tile limit.
         const bool clamp_to_num_tiles = (header.version < 6U);
         size_t clamped_map_cells = 0U;
 
@@ -3887,71 +3889,78 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
                 QStringLiteral("Skipped %1 unrecognized VChar64 v6 metadata chunks.")
                     .arg(unrecognized_chunk_count));
         }
+    }
 
-        const int staged_bank_count = has_staged_banks_chunk
-            ? static_cast<int>(staged_banks.size())
-            : 1;
-        const auto staged_bank_mode = [&](int bank_index) -> State::CharacterMode {
-            if (bank_index <= 0 || bank_index >= staged_bank_count) {
-                return target_mode;
-            }
-            return staged_banks[static_cast<size_t>(bank_index)].characterMode;
-        };
-        const auto staged_bank_fg_mode = [&](int bank_index) -> State::ForegroundColorMode {
-            if (bank_index <= 0 || bank_index >= staged_bank_count) {
-                return staged_foreground_mode;
-            }
-            return staged_banks[static_cast<size_t>(bank_index)].foregroundColorMode;
-        };
-        const auto staged_bank_tile_size = [&](int bank_index) -> QSize {
-            if (bank_index <= 0 || bank_index >= staged_bank_count) {
-                return QSize(tile_width, tile_height);
-            }
-            return staged_banks[static_cast<size_t>(bank_index)].tileProperties.size;
-        };
-        const auto staged_bank_tile_count = [&](int bank_index) -> int {
-            if (bank_index <= 0 || bank_index >= staged_bank_count) {
-                return v5_num_tiles;
-            }
-            const State::CharsetBank& bank = staged_banks[static_cast<size_t>(bank_index)];
-            if (bank.tileProperties.layoutMode == State::TILE_LAYOUT_ARBITRARY) {
-                return std::clamp(
-                    bank.tileProperties.tileCount,
-                    1,
-                    State::maxAllowedTiles(bank.characterMode));
-            }
-            const int bank_chars = State::isBitmapMode(bank.characterMode)
-                ? std::max(1, static_cast<int>(bank.charset.size() / 8U))
-                : 256;
-            return State::formulaMaxTiles(bank.tileProperties, bank_chars);
-        };
-
-        // Validate staged "KERN" glyph count and pixel width against the exact
-        // maxima across all loaded banks before mutating `state` so single-bank
-        // out-of-range payloads remain rejected.
-        if (has_staged_kerning_chunk && staged_kerning_chunk.table.enabled) {
-            int max_tiles_across_banks = v5_num_tiles;
-            int max_tile_width_across_banks = tile_width;
-            for (int bank_index = 1; bank_index < staged_bank_count; ++bank_index) {
-                max_tiles_across_banks = std::max(
-                    max_tiles_across_banks,
-                    staged_bank_tile_count(bank_index));
-                max_tile_width_across_banks = std::max(
-                    max_tile_width_across_banks,
-                    staged_bank_tile_size(bank_index).width());
-            }
-            if (static_cast<int>(staged_kerning_chunk.raw_glyph_count) > max_tiles_across_banks) {
-                return vchar64::Result<vchar64::ImportReport>::err(
-                    vchar64::ErrorCode::FileReadFailed,
-                    QStringLiteral("Malformed VChar64 v6 KERN metadata chunk"));
-            }
-            staged_kerning_chunk.table.normalize(
-                max_tiles_across_banks,
-                max_tile_width_across_banks * 8);
+    const int staged_bank_count = has_staged_banks_chunk
+        ? static_cast<int>(staged_banks.size())
+        : 1;
+    const auto staged_bank_mode = [&](int bank_index) -> State::CharacterMode {
+        if (bank_index <= 0 || bank_index >= staged_bank_count) {
+            return target_mode;
         }
+        return staged_banks[static_cast<size_t>(bank_index)].characterMode;
+    };
+    const auto staged_bank_fg_mode = [&](int bank_index) -> State::ForegroundColorMode {
+        if (bank_index <= 0 || bank_index >= staged_bank_count) {
+            return staged_foreground_mode;
+        }
+        return staged_banks[static_cast<size_t>(bank_index)].foregroundColorMode;
+    };
+    const auto staged_bank_tile_size = [&](int bank_index) -> QSize {
+        if (bank_index <= 0 || bank_index >= staged_bank_count) {
+            return QSize(tile_width, tile_height);
+        }
+        return staged_banks[static_cast<size_t>(bank_index)].tileProperties.size;
+    };
+    const auto staged_bank_tile_count = [&](int bank_index) -> int {
+        if (bank_index <= 0 || bank_index >= staged_bank_count) {
+            return v5_num_tiles;
+        }
+        const State::CharsetBank& bank = staged_banks[static_cast<size_t>(bank_index)];
+        if (bank.tileProperties.layoutMode == State::TILE_LAYOUT_ARBITRARY) {
+            return std::clamp(
+                bank.tileProperties.tileCount,
+                1,
+                State::maxAllowedTiles(bank.characterMode));
+        }
+        const int bank_chars = State::isBitmapMode(bank.characterMode)
+            ? std::max(1, static_cast<int>(bank.charset.size() / 8U))
+            : 256;
+        return State::formulaMaxTiles(bank.tileProperties, bank_chars);
+    };
 
-        // Reconcile per-map Bitmap Screen RAM color planes from "MSCR" (and any
-        // primary-body planes) against each map's resolved default bank mode.
+    // Validate staged "KERN" glyph count and pixel width against the exact
+    // maxima across all loaded banks before mutating `state` so single-bank
+    // out-of-range payloads remain rejected.
+    if (has_staged_kerning_chunk && staged_kerning_chunk.table.enabled) {
+        int max_tiles_across_banks = v5_num_tiles;
+        int max_tile_width_across_banks = tile_width;
+        for (int bank_index = 1; bank_index < staged_bank_count; ++bank_index) {
+            max_tiles_across_banks = std::max(
+                max_tiles_across_banks,
+                staged_bank_tile_count(bank_index));
+            max_tile_width_across_banks = std::max(
+                max_tile_width_across_banks,
+                staged_bank_tile_size(bank_index).width());
+        }
+        if (static_cast<int>(staged_kerning_chunk.raw_glyph_count) > max_tiles_across_banks) {
+            return vchar64::Result<vchar64::ImportReport>::err(
+                vchar64::ErrorCode::FileReadFailed,
+                QStringLiteral("Malformed VChar64 v6 KERN metadata chunk"));
+        }
+        staged_kerning_chunk.table.normalize(
+            max_tiles_across_banks,
+            max_tile_width_across_banks * 8);
+    }
+
+    // Reconcile per-map Bitmap Screen RAM color planes from "MSCR" and any
+    // primary-body planes against each map's resolved default bank mode so
+    // non-Bitmap maps never pass non-empty screen-color planes into `State`
+    // (including single-bank v6 files with no trailing metadata chunks).
+    if (is_v6) {
+        if (!is_bitmap_target && v6_has_screen_colors) {
+            staged_tile_screen_colors.clear();
+        }
         bool any_staged_bank_is_bitmap = is_bitmap_target;
         for (int bank_index = 1; bank_index < staged_bank_count; ++bank_index) {
             if (State::isBitmapMode(staged_bank_mode(bank_index))) {
@@ -3959,12 +3968,18 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
                 break;
             }
         }
-        if (v6_per_map_screen_colors || has_staged_mscr_chunk || (staged_bank_count > 1 && any_staged_bank_is_bitmap)) {
+        if (v6_per_map_screen_colors
+            || has_staged_mscr_chunk
+            || !staged_screen_color_maps.empty()
+            || (staged_bank_count > 1 && any_staged_bank_is_bitmap)) {
             std::vector<State::ScreenColorMapBuffer> reconciled_screen_maps(static_cast<size_t>(num_maps));
             size_t missing_mscr_maps = 0U;
             size_t unexpected_mscr_maps = 0U;
+            size_t unexpected_dense_screen_maps = 0U;
             for (size_t map_index = 0U; map_index < static_cast<size_t>(num_maps); ++map_index) {
-                const int map_bank = (has_staged_map_banks_chunk && map_index < staged_map_banks.size())
+                const int map_bank = (staged_bank_count > 1
+                                         && has_staged_map_banks_chunk
+                                         && map_index < staged_map_banks.size())
                     ? std::clamp(staged_map_banks[map_index], 0, staged_bank_count - 1)
                     : 0;
                 const bool map_is_bitmap = State::isBitmapMode(staged_bank_mode(map_bank));
@@ -3974,18 +3989,25 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
                 const bool has_mscr_entry = has_staged_mscr_chunk
                     && map_index < staged_mscr_chunk.has_entry.size()
                     && staged_mscr_chunk.has_entry[map_index];
+                const bool has_dense_plane = map_index < staged_screen_color_maps.size()
+                    && !staged_screen_color_maps[map_index].empty();
                 if (map_is_bitmap) {
                     if (has_mscr_entry) {
                         reconciled_screen_maps[map_index] = std::move(staged_mscr_chunk.planes[map_index]);
-                    } else if (map_index < staged_screen_color_maps.size()
+                    } else if (has_dense_plane
                         && staged_screen_color_maps[map_index].size() == expected_cells) {
                         reconciled_screen_maps[map_index] = std::move(staged_screen_color_maps[map_index]);
                     } else {
                         reconciled_screen_maps[map_index].assign(expected_cells, State::kDefaultScreenColor);
                         ++missing_mscr_maps;
                     }
-                } else if (has_mscr_entry) {
-                    ++unexpected_mscr_maps;
+                } else {
+                    if (has_mscr_entry) {
+                        ++unexpected_mscr_maps;
+                    }
+                    if (has_dense_plane) {
+                        ++unexpected_dense_screen_maps;
+                    }
                 }
             }
             if (missing_mscr_maps > 0U) {
@@ -3998,40 +4020,48 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
                     QStringLiteral("Ignored %1 non-Bitmap map entry(ies) in VChar64 v6 MSCR chunk.")
                         .arg(unexpected_mscr_maps));
             }
+            if (unexpected_dense_screen_maps > 0U) {
+                report.warnings.append(
+                    QStringLiteral("Ignored %1 unexpected screen-color map plane(s) on non-Bitmap map(s).")
+                        .arg(unexpected_dense_screen_maps));
+            }
             staged_screen_color_maps = std::move(reconciled_screen_maps);
         }
+    }
 
-        // Discard and warn on any RBNK room override whose target bank does not
-        // match the map's default bank (characterMode, foregroundColorMode,
-        // tileProperties.size).
-        if (has_staged_room_banks_chunk) {
-            size_t incompatible_rbnk_count = 0U;
-            for (size_t map_index = 0U; map_index < staged_room_banks.size(); ++map_index) {
-                const int map_bank = (has_staged_map_banks_chunk && map_index < staged_map_banks.size())
-                    ? std::clamp(staged_map_banks[map_index], 0, staged_bank_count - 1)
-                    : 0;
-                const State::CharacterMode map_mode = staged_bank_mode(map_bank);
-                const State::ForegroundColorMode map_fg_mode = staged_bank_fg_mode(map_bank);
-                const QSize map_tile_size = staged_bank_tile_size(map_bank);
-                State::RoomBankMap& room_map = staged_room_banks[map_index];
-                for (auto it = room_map.begin(); it != room_map.end();) {
-                    const int clamped_bank = std::clamp(it->second, 0, staged_bank_count - 1);
-                    const bool compatible = (staged_bank_mode(clamped_bank) == map_mode)
-                        && (staged_bank_fg_mode(clamped_bank) == map_fg_mode)
-                        && (staged_bank_tile_size(clamped_bank) == map_tile_size);
-                    if (!compatible) {
-                        it = room_map.erase(it);
-                        ++incompatible_rbnk_count;
-                    } else {
-                        ++it;
-                    }
+    // Discard and warn on any RBNK room override whose target bank does not
+    // match the map's default bank (characterMode, foregroundColorMode,
+    // tileProperties.size), normalizing kept bank IDs to [0, staged_bank_count - 1].
+    if (has_staged_room_banks_chunk) {
+        size_t incompatible_rbnk_count = 0U;
+        for (size_t map_index = 0U; map_index < staged_room_banks.size(); ++map_index) {
+            const int map_bank = (staged_bank_count > 1
+                                     && has_staged_map_banks_chunk
+                                     && map_index < staged_map_banks.size())
+                ? std::clamp(staged_map_banks[map_index], 0, staged_bank_count - 1)
+                : 0;
+            const State::CharacterMode map_mode = staged_bank_mode(map_bank);
+            const State::ForegroundColorMode map_fg_mode = staged_bank_fg_mode(map_bank);
+            const QSize map_tile_size = staged_bank_tile_size(map_bank);
+            State::RoomBankMap& room_map = staged_room_banks[map_index];
+            for (auto it = room_map.begin(); it != room_map.end();) {
+                const int clamped_bank = std::clamp(it->second, 0, staged_bank_count - 1);
+                const bool compatible = (staged_bank_mode(clamped_bank) == map_mode)
+                    && (staged_bank_fg_mode(clamped_bank) == map_fg_mode)
+                    && (staged_bank_tile_size(clamped_bank) == map_tile_size);
+                if (!compatible) {
+                    it = room_map.erase(it);
+                    ++incompatible_rbnk_count;
+                } else {
+                    it->second = clamped_bank;
+                    ++it;
                 }
             }
-            if (incompatible_rbnk_count > 0U) {
-                report.warnings.append(
-                    QStringLiteral("Ignored %1 incompatible VChar64 v6 RBNK room bank override(s).")
-                        .arg(incompatible_rbnk_count));
-            }
+        }
+        if (incompatible_rbnk_count > 0U) {
+            report.warnings.append(
+                QStringLiteral("Ignored %1 incompatible VChar64 v6 RBNK room bank override(s).")
+                    .arg(incompatible_rbnk_count));
         }
     }
 
@@ -4111,31 +4141,87 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
         staged_export_properties.entitySortOrder = staged_export_options.entity_sort_order;
     }
 
-    // Preserve unclamped map cells when trailing multi-bank chunks are present
-    // because Bank 1..N may have larger tile counts than Bank 0. For
-    // single-bank v6 files, apply the deferred clamp now.
-    const bool preserve_multi_bank_maps = has_staged_banks_chunk
-        || has_staged_map_banks_chunk
-        || has_staged_room_banks_chunk;
-    std::vector<State::MapBuffer> raw_multi_bank_maps;
-    if (preserve_multi_bank_maps) {
-        raw_multi_bank_maps = staged_maps;
-    } else if (header.version >= 6U) {
+    // Clamp v6 map cells in place against each cell's resolved bank tile limit
+    // before moving `staged_maps` into `State`, avoiding a deep copy while
+    // preserving larger-bank tiles and reporting clamped cells in `report.warnings`.
+    if (header.version >= 6U) {
         size_t deferred_clamped = 0U;
-        for (State::MapBuffer& map_buf : staged_maps) {
-            for (uint16_t& tile_index : map_buf) {
-                if (tile_index >= static_cast<uint16_t>(v5_num_tiles)) {
-                    tile_index = static_cast<uint16_t>(v5_num_tiles - 1);
-                    ++deferred_clamped;
+        if (staged_bank_count <= 1) {
+            const uint16_t max_tile = static_cast<uint16_t>(std::max(1, v5_num_tiles) - 1);
+            for (State::MapBuffer& map_buffer : staged_maps) {
+                for (uint16_t& tile_index : map_buffer) {
+                    if (tile_index > max_tile) {
+                        tile_index = max_tile;
+                        ++deferred_clamped;
+                    }
+                }
+            }
+        } else {
+            const bool room_grid_enabled = has_staged_room_grid_chunk && staged_room_grid.enabled;
+            const int room_width = std::max(1, staged_room_grid.roomSize.width());
+            const int room_height = std::max(1, staged_room_grid.roomSize.height());
+            for (size_t map_index = 0U; map_index < staged_maps.size(); ++map_index) {
+                State::MapBuffer& map_buffer = staged_maps[map_index];
+                const int map_bank = (has_staged_map_banks_chunk && map_index < staged_map_banks.size())
+                    ? std::clamp(staged_map_banks[map_index], 0, staged_bank_count - 1)
+                    : 0;
+                const bool has_room_overrides = room_grid_enabled
+                    && has_staged_room_banks_chunk
+                    && map_index < staged_room_banks.size()
+                    && !staged_room_banks[map_index].empty();
+                if (!has_room_overrides) {
+                    const uint16_t max_tile = static_cast<uint16_t>(
+                        std::max(1, staged_bank_tile_count(map_bank)) - 1);
+                    for (uint16_t& tile_index : map_buffer) {
+                        if (tile_index > max_tile) {
+                            tile_index = max_tile;
+                            ++deferred_clamped;
+                        }
+                    }
+                } else {
+                    const State::RoomBankMap& room_map = staged_room_banks[map_index];
+                    const QSize map_dim = staged_map_sizes[map_index];
+                    const int map_width = std::max(1, map_dim.width());
+                    const int map_height = std::max(1, map_dim.height());
+                    const int rooms_x = std::max(1, (map_width + room_width - 1) / room_width);
+                    for (int cell_y = 0; cell_y < map_height; ++cell_y) {
+                        const int room_row_base = (cell_y / room_height) * rooms_x;
+                        const size_t row_base = static_cast<size_t>(cell_y)
+                            * static_cast<size_t>(map_width);
+                        for (int cell_x = 0; cell_x < map_width; ++cell_x) {
+                            const size_t offset = row_base + static_cast<size_t>(cell_x);
+                            if (offset >= map_buffer.size()) {
+                                continue;
+                            }
+                            const int room_index = room_row_base + (cell_x / room_width);
+                            const State::RoomBankMap::const_iterator room_it = room_map.find(room_index);
+                            const int cell_bank = (room_it != room_map.end())
+                                ? std::clamp(room_it->second, 0, staged_bank_count - 1)
+                                : map_bank;
+                            const uint16_t max_tile = static_cast<uint16_t>(
+                                std::max(1, staged_bank_tile_count(cell_bank)) - 1);
+                            if (map_buffer[offset] > max_tile) {
+                                map_buffer[offset] = max_tile;
+                                ++deferred_clamped;
+                            }
+                        }
+                    }
                 }
             }
         }
         if (deferred_clamped > 0U) {
-            report.warnings.append(
-                QStringLiteral("Clamped %1 VChar64 v%2 map cell(s) exceeding tile count %3.")
-                    .arg(deferred_clamped)
-                    .arg(header.version)
-                    .arg(v5_num_tiles));
+            if (staged_bank_count > 1) {
+                report.warnings.append(
+                    QStringLiteral("Clamped %1 VChar64 v%2 map cell(s) exceeding bank tile limits.")
+                        .arg(deferred_clamped)
+                        .arg(header.version));
+            } else {
+                report.warnings.append(
+                    QStringLiteral("Clamped %1 VChar64 v%2 map cell(s) exceeding tile count %3.")
+                        .arg(deferred_clamped)
+                        .arg(header.version)
+                        .arg(v5_num_tiles));
+            }
         }
     }
 
@@ -4189,8 +4275,8 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
     state.setForegroundColorModeDirect(staged_foreground_mode);
     state.setExportPropertiesDirect(staged_export_properties);
     state.setKeyboardMappingDirect(staged_keyboard_mapping);
-    for (size_t i = 0U; i < staged_map_names.size(); ++i) {
-        state.setMapNameDirect(static_cast<int>(i), staged_map_names[i]);
+    for (size_t map_index = 0U; map_index < staged_map_names.size(); ++map_index) {
+        state.setMapNameDirect(static_cast<int>(map_index), staged_map_names[map_index]);
     }
     // Commit Bank 0 metadata while Bank 0 is active, before
     // `setCharsetBanksDirect()` populates additional banks and potentially
@@ -4222,14 +4308,16 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
         state.setMaterialPaletteDirect(staged_material_palette);
     }
     if (has_staged_map_color_overrides_chunk) {
-        for (size_t i = 0U; i < staged_map_color_overrides.size(); ++i) {
-            state.setMapColorOverrideDirect(static_cast<int>(i), staged_map_color_overrides[i]);
+        for (size_t map_index = 0U; map_index < staged_map_color_overrides.size(); ++map_index) {
+            state.setMapColorOverrideDirect(
+                static_cast<int>(map_index),
+                staged_map_color_overrides[map_index]);
         }
     }
     if (has_staged_room_color_overrides_chunk) {
-        for (size_t map_i = 0U; map_i < staged_room_color_overrides.size(); ++map_i) {
-            for (const auto& [room_id, room_override] : staged_room_color_overrides[map_i]) {
-                state.setRoomColorOverrideDirect(static_cast<int>(map_i), room_id, room_override);
+        for (size_t map_index = 0U; map_index < staged_room_color_overrides.size(); ++map_index) {
+            for (const auto& [room_id, room_override] : staged_room_color_overrides[map_index]) {
+                state.setRoomColorOverrideDirect(static_cast<int>(map_index), room_id, room_override);
             }
         }
     }
@@ -4248,7 +4336,8 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
     // Commit charset banks AFTER Bank 0 metadata and `ROOM` (needed to resolve
     // per-room bank cell limits) and BEFORE bank-dependent metadata (`TRRN`,
     // `KERN`, `ANIM`) so every bank's tile count and mode are known before
-    // clamping.
+    // clamping. Pass `&state.maps()` as a zero-copy in-place backstop (cells
+    // were already clamped in place above for warning reporting).
     if (has_staged_banks_chunk || has_staged_map_banks_chunk || has_staged_room_banks_chunk) {
         if (staged_banks.empty()) {
             staged_banks.resize(1U);
@@ -4257,7 +4346,7 @@ vchar64::Result<vchar64::ImportReport> StateImport::loadVChar64(State& state, QI
             std::move(staged_banks),
             std::move(staged_map_banks),
             std::move(staged_room_banks),
-            raw_multi_bank_maps.empty() ? nullptr : &raw_multi_bank_maps);
+            &state.maps());
     }
     if (has_staged_terrain_sets_chunk) {
         state.setTerrainSetsDirect(staged_terrain_sets);

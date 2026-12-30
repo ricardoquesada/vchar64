@@ -705,6 +705,8 @@ private slots:
     void testPerBankV6BnksV2AndMscrRoundTripBothOrderings();
     void testPerBankV6PreBnksKernTrrnAnimBounds();
     void testPerBankBnksV2MscrAndRbnkAdversarialRejection();
+    void testV6NonBitmapWithScreenColorsReconcilesAndResaves();
+    void testV6MultiBankInPlaceClampingAndWarnings();
 };
 
 void StateImportTest::initTestCase()
@@ -7323,6 +7325,436 @@ void StateImportTest::testPerBankBnksV2MscrAndRbnkAdversarialRejection()
         QVERIFY2(res.isOk(), qPrintable(res.isOk() ? QString() : res.error().detail));
         QVERIFY(!res.value().warnings.isEmpty());
         QVERIFY(recovered.roomBankOverridesForMap(0).empty());
+    }
+}
+
+void StateImportTest::testV6NonBitmapWithScreenColorsReconcilesAndResaves()
+{
+    QTemporaryDir temp_dir;
+    QVERIFY(temp_dir.isValid());
+
+    const auto build_crafted_non_bitmap_v6 = [](bool with_metadata_chunk, bool variable_map_sizes) -> QByteArray {
+        const uint8_t num_maps = variable_map_sizes ? 2U : 1U;
+        StateImport::VChar64Header header { };
+        std::memcpy(header.id, "VChar", 5);
+        header.version = 6U;
+        header.colors[0] = 0U;
+        header.colors[1] = 11U;
+        header.colors[2] = 12U;
+        header.colors[3] = 1U;
+        header.vic_res = static_cast<uint8_t>(State::CHARACTER_MODE_HIRES);
+        header.num_chars = qToLittleEndian<quint16>(256U);
+        header.tile_width = 1U;
+        header.tile_height = 1U;
+        header.char_interleaved = 1U;
+        header.color_mode = static_cast<uint8_t>(State::FOREGROUND_COLOR_PER_CHAR);
+        header.map_width = qToLittleEndian<quint16>(4U);
+        header.map_height = qToLittleEndian<quint16>(3U);
+        header.export_features = static_cast<uint8_t>(State::EXPORT_FEATURE_ALL);
+        header.export_format = static_cast<uint8_t>(State::EXPORT_FORMAT_RAW);
+        header.keyboard_mapping = static_cast<uint8_t>(State::KEYBOARD_MAPPING_C64);
+        header.bg_color_3 = 6U;
+        header.num_maps = num_maps;
+
+        StateImport::VChar64V5ExtHeader ext_header { };
+        ext_header.tile_layout_mode = static_cast<uint8_t>(State::TILE_LAYOUT_FORMULA);
+        ext_header.map_cell_width = 1U;
+        ext_header.num_tiles = qToLittleEndian<quint16>(256U);
+        ext_header.colors_count = qToLittleEndian<quint16>(256U);
+        ext_header.address_tiles = qToLittleEndian<quint16>(0x4800U);
+        ext_header.map_export_width = static_cast<uint8_t>(State::MapExportWidth::kAuto);
+        ext_header.reserved[0] = 1U;
+        ext_header.reserved[1] = 1U; // Unexpected has_screen_colors on Text Hi-Res.
+        qToLittleEndian<quint16>(0x4C00U, &ext_header.reserved[2]);
+        uint8_t v6_flags = 0U;
+        if (with_metadata_chunk) {
+            v6_flags = static_cast<uint8_t>(v6_flags | StateImport::kV6FlagHasMetadataChunks);
+        }
+        if (variable_map_sizes) {
+            v6_flags = static_cast<uint8_t>(v6_flags | StateImport::kV6FlagVariableMapSizes);
+        }
+        ext_header.reserved[4] = v6_flags;
+
+        QByteArray data;
+        data.append(reinterpret_cast<const char*>(&header), static_cast<qsizetype>(sizeof(header)));
+        data.append(reinterpret_cast<const char*>(&ext_header), static_cast<qsizetype>(sizeof(ext_header)));
+        data.append(2048, '\x55'); // Charset
+        data.append(256, '\x07'); // Tile colors
+        if (variable_map_sizes) {
+            std::array<uint8_t, 8> dims { };
+            qToLittleEndian<quint16>(4U, dims.data() + 0);
+            qToLittleEndian<quint16>(3U, dims.data() + 2);
+            qToLittleEndian<quint16>(5U, dims.data() + 4);
+            qToLittleEndian<quint16>(2U, dims.data() + 6);
+            data.append(reinterpret_cast<const char*>(dims.data()), 8);
+        }
+        data.append(12, '\x11'); // Map 0 cells (4x3)
+        if (variable_map_sizes) {
+            data.append(10, '\x22'); // Map 1 cells (5x2)
+        }
+        data.append(12, '\x03'); // Color map 0
+        if (variable_map_sizes) {
+            data.append(10, '\x05'); // Color map 1
+        }
+        data.append(256, static_cast<char>(0xABU)); // Crafted tile screen colors
+        data.append(12, static_cast<char>(0xCDU)); // Crafted dense screen-color map 0
+        if (variable_map_sizes) {
+            data.append(10, static_cast<char>(0xEFU)); // Crafted dense screen-color map 1
+        }
+        if (with_metadata_chunk) {
+            QByteArray mnam_payload;
+            std::array<uint8_t, 2> count_bytes { };
+            qToLittleEndian<quint16>(1U, count_bytes.data());
+            mnam_payload.append(reinterpret_cast<const char*>(count_bytes.data()), 2);
+            const QByteArray name_utf8 = QByteArrayLiteral("Town");
+            std::array<uint8_t, 2> len_bytes { };
+            qToLittleEndian<quint16>(static_cast<quint16>(name_utf8.size()), len_bytes.data());
+            mnam_payload.append(reinterpret_cast<const char*>(len_bytes.data()), 2);
+            mnam_payload.append(name_utf8);
+
+            std::array<uint8_t, 4> chunk_len_bytes { };
+            qToLittleEndian<quint32>(static_cast<quint32>(mnam_payload.size()), chunk_len_bytes.data());
+            data.append("MNAM", 4);
+            data.append(reinterpret_cast<const char*>(chunk_len_bytes.data()), 4);
+            data.append(mnam_payload);
+        }
+        return data;
+    };
+
+    // 1. Single-bank Text Hi-Res with has_screen_colors=1 and NO metadata chunks.
+    {
+        QByteArray raw = build_crafted_non_bitmap_v6(/*with_metadata_chunk=*/false, /*variable_map_sizes=*/false);
+        QBuffer buffer(&raw);
+        State loaded;
+        const vchar64::Result<vchar64::ImportReport> load_res = StateImport::loadVChar64(loaded, buffer);
+        QVERIFY2(load_res.isOk(), qPrintable(load_res.isOk() ? QString() : load_res.error().detail));
+        QCOMPARE(load_res.value().warnings.size(), 1);
+        QVERIFY(load_res.value().warnings[0].contains(QStringLiteral("screen-color")));
+        QCOMPARE(loaded.screenColorMapAt(0), nullptr);
+        QVERIFY(!loaded.hasAnyScreenColorMap());
+        QCOMPARE(loaded.getScreenColorForTile(0), State::kDefaultScreenColor);
+
+        const QString resaved_path = temp_dir.filePath(QStringLiteral("reconciled_no_chunks.vchar64proj"));
+        const vchar64::Result<qint64> save_res = StateExport::saveVChar64(loaded, resaved_path);
+        QVERIFY2(save_res.isOk(), qPrintable(save_res.isOk() ? QString() : save_res.error().detail));
+
+        State round_tripped;
+        const vchar64::Result<vchar64::ImportReport> reload_res = StateImport::loadVChar64(round_tripped, resaved_path);
+        QVERIFY2(reload_res.isOk(), qPrintable(reload_res.isOk() ? QString() : reload_res.error().detail));
+        QVERIFY(reload_res.value().warnings.isEmpty());
+        QCOMPARE(round_tripped.screenColorMapAt(0), nullptr);
+    }
+
+    // 2. Single-bank Text Hi-Res with has_screen_colors=1 AND a metadata chunk ("MNAM").
+    {
+        QByteArray raw = build_crafted_non_bitmap_v6(/*with_metadata_chunk=*/true, /*variable_map_sizes=*/false);
+        QBuffer buffer(&raw);
+        State loaded;
+        const vchar64::Result<vchar64::ImportReport> load_res = StateImport::loadVChar64(loaded, buffer);
+        QVERIFY2(load_res.isOk(), qPrintable(load_res.isOk() ? QString() : load_res.error().detail));
+        QCOMPARE(load_res.value().warnings.size(), 1);
+        QCOMPARE(loaded.getMapName(0), QStringLiteral("Town"));
+        QCOMPARE(loaded.screenColorMapAt(0), nullptr);
+        QVERIFY(!loaded.hasAnyScreenColorMap());
+
+        const QString resaved_path = temp_dir.filePath(QStringLiteral("reconciled_with_mnam.vchar64proj"));
+        QVERIFY(StateExport::saveVChar64(loaded, resaved_path).isOk());
+    }
+
+    // 3. Single-bank Text Hi-Res with has_screen_colors=1 AND variable map sizes (2 maps, no chunks).
+    {
+        QByteArray raw = build_crafted_non_bitmap_v6(/*with_metadata_chunk=*/false, /*variable_map_sizes=*/true);
+        QBuffer buffer(&raw);
+        State loaded;
+        const vchar64::Result<vchar64::ImportReport> load_res = StateImport::loadVChar64(loaded, buffer);
+        QVERIFY2(load_res.isOk(), qPrintable(load_res.isOk() ? QString() : load_res.error().detail));
+        QCOMPARE(load_res.value().warnings.size(), 1);
+        QCOMPARE(loaded.getMapCount(), 2);
+        QCOMPARE(loaded.getMapSize(0), QSize(4, 3));
+        QCOMPARE(loaded.getMapSize(1), QSize(5, 2));
+        QCOMPARE(loaded.screenColorMapAt(0), nullptr);
+        QCOMPARE(loaded.screenColorMapAt(1), nullptr);
+        QVERIFY(!loaded.hasAnyScreenColorMap());
+
+        const QString resaved_path = temp_dir.filePath(QStringLiteral("reconciled_var_maps.vchar64proj"));
+        QVERIFY(StateExport::saveVChar64(loaded, resaved_path).isOk());
+    }
+
+    // 4. Legitimate single-bank Bitmap v6 dense round-trip still emits zero warnings.
+    {
+        State bitmap_state;
+        bitmap_state.setCharacterMode(State::CHARACTER_MODE_BITMAP_MULTICOLOR);
+        bitmap_state.setForegroundColorMode(State::FOREGROUND_COLOR_PER_CHAR);
+        bitmap_state.setMapSize(QSize(4, 3));
+        bitmap_state.screenColorMapPaint(QPoint(2, 1), 0x6AU);
+
+        const QString bitmap_path = temp_dir.filePath(QStringLiteral("valid_single_bitmap.vchar64proj"));
+        QVERIFY(StateExport::saveVChar64(bitmap_state, bitmap_path).isOk());
+
+        State reloaded;
+        const vchar64::Result<vchar64::ImportReport> reload_res = StateImport::loadVChar64(reloaded, bitmap_path);
+        QVERIFY2(reload_res.isOk(), qPrintable(reload_res.isOk() ? QString() : reload_res.error().detail));
+        QVERIFY(reload_res.value().warnings.isEmpty());
+        QVERIFY(reloaded.screenColorMapAt(0) != nullptr);
+        QCOMPARE((*reloaded.screenColorMapAt(0))[1U * 4U + 2U], uint8_t { 0x6AU });
+    }
+}
+
+void StateImportTest::testV6MultiBankInPlaceClampingAndWarnings()
+{
+    QTemporaryDir temp_dir;
+    QVERIFY(temp_dir.isValid());
+
+    // Build a 3-bank variable-map-size project with distinct per-bank tile limits:
+    // - Bank 0: 1x1 Text Hi-Res Arbitrary, 10 tiles (0..9)
+    // - Bank 1: 1x1 Text Hi-Res Arbitrary, 300 tiles (0..299) -> 16-bit map cells
+    // - Bank 2: 1x1 Text Hi-Res Arbitrary, 40 tiles (0..39)
+    // Map 0 (4x2, default Bank 0, 2x2 rooms): R0 -> Bank 0 (10), R1 -> Bank 2 (40) via RBNK
+    // Map 1 (6x2, default Bank 1, 2x2 rooms): R0/R1 -> Bank 1 (300), R2 -> Bank 0 (10) via RBNK
+    State source;
+    source.setCharacterMode(State::CHARACTER_MODE_HIRES);
+    source.setForegroundColorMode(State::FOREGROUND_COLOR_GLOBAL);
+    source.setTileProperties(State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 10 });
+    source.setMapSize(QSize(4, 2));
+
+    const int bank1 = source.addCharsetBank(
+        QStringLiteral("LargeBank"),
+        -1,
+        nullptr,
+        -1,
+        -1,
+        State::CHARACTER_MODE_HIRES,
+        State::FOREGROUND_COLOR_GLOBAL,
+        State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 300 });
+    QCOMPARE(bank1, 1);
+
+    const int bank2 = source.addCharsetBank(
+        QStringLiteral("MediumBank"),
+        -1,
+        nullptr,
+        -1,
+        -1,
+        State::CHARACTER_MODE_HIRES,
+        State::FOREGROUND_COLOR_GLOBAL,
+        State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 40 });
+    QCOMPARE(bank2, 2);
+
+    source.mapAdd();
+    source.setMapIndex(1);
+    source.setActiveMapSize(QSize(6, 2));
+    source.setMapBankIndex(1, 1);
+
+    State::RoomGridConfig grid;
+    grid.enabled = true;
+    grid.roomSize = QSize(2, 2);
+    source.setRoomGridDirect(grid);
+    source.setRoomBankOverride(0, 1, 2);
+    source.setRoomBankOverride(1, 2, 0);
+
+    // Clear both maps to tile 0 and plant distinct sentinel tiles at known coordinates
+    // to verify map buffer offsets and avoid default 0x20 fill polluting clamp counts.
+    source.setMapIndex(0);
+    source.mapClear(0);
+    source.setActiveBankIndex(0);
+    source.mapPaint(QPoint(0, 0), 7, false);
+    source.setActiveBankIndex(2);
+    source.mapPaint(QPoint(2, 0), 35, false);
+    source.mapPaint(QPoint(3, 0), 36, false);
+
+    source.setMapIndex(1);
+    source.mapClear(0);
+    source.setActiveBankIndex(1);
+    source.mapPaint(QPoint(0, 0), 280, false);
+    source.mapPaint(QPoint(1, 0), 281, false);
+    source.setActiveBankIndex(0);
+    source.mapPaint(QPoint(4, 0), 5, false);
+
+    const QString base_path = temp_dir.filePath(QStringLiteral("multibank_clamp.vchar64proj"));
+    QVERIFY(StateExport::saveVChar64(source, base_path).isOk());
+
+    // Baseline round-trips cleanly with zero warnings.
+    {
+        State baseline_reloaded;
+        const vchar64::Result<vchar64::ImportReport> baseline_res = StateImport::loadVChar64(
+            baseline_reloaded,
+            base_path);
+        QVERIFY2(
+            baseline_res.isOk(),
+            qPrintable(baseline_res.isOk() ? QString() : baseline_res.error().detail));
+        QVERIFY(baseline_res.value().warnings.isEmpty());
+    }
+
+    QFile saved_file(base_path);
+    QVERIFY(saved_file.open(QIODevice::ReadOnly));
+    const QByteArray baseline_bytes = saved_file.readAll();
+    saved_file.close();
+
+    // Baseline offset: 32 (hdr) + 16 (ext) + 2048 (charset) + 10 (colors) + 10 (tile table) + 8 (var map sizes).
+    constexpr qsizetype kMap0Offset = 32 + 16 + 2048 + 10 + 10 + 8;
+    constexpr qsizetype kMap1Offset = kMap0Offset + 8 * 2;
+    const auto read_u16_le = [](const QByteArray& bytes, qsizetype offset) -> uint16_t {
+        return qFromLittleEndian<quint16>(reinterpret_cast<const uchar*>(bytes.constData() + offset));
+    };
+    const auto write_u16_le = [](QByteArray& bytes, qsizetype offset, uint16_t value) {
+        qToLittleEndian<quint16>(value, reinterpret_cast<uchar*>(bytes.data() + offset));
+    };
+    QCOMPARE(read_u16_le(baseline_bytes, kMap0Offset + 0 * 2), uint16_t { 7U });
+    QCOMPARE(read_u16_le(baseline_bytes, kMap0Offset + 2 * 2), uint16_t { 35U });
+    QCOMPARE(read_u16_le(baseline_bytes, kMap1Offset + 0 * 2), uint16_t { 280U });
+    QCOMPARE(read_u16_le(baseline_bytes, kMap1Offset + 4 * 2), uint16_t { 5U });
+
+    const auto assert_state_cell_parity = [](const State& loaded) {
+        for (int map_index = 0; map_index < loaded.getMapCount(); ++map_index) {
+            const QSize map_size = loaded.getMapSize(map_index);
+            const State::MapBuffer& map_buffer = loaded.mapAt(map_index);
+            for (int y = 0; y < map_size.height(); ++y) {
+                for (int x = 0; x < map_size.width(); ++x) {
+                    const uint16_t cell = map_buffer[static_cast<size_t>(y) * static_cast<size_t>(map_size.width())
+                        + static_cast<size_t>(x)];
+                    const int limit = loaded.maxTilesForCell(QPoint(x, y), map_index);
+                    QVERIFY2(
+                        static_cast<int>(cell) < limit,
+                        qPrintable(QStringLiteral("Map %1 cell (%2,%3)=%4 >= limit %5")
+                                .arg(map_index)
+                                .arg(x)
+                                .arg(y)
+                                .arg(cell)
+                                .arg(limit)));
+                }
+            }
+        }
+    };
+
+    // 1. Over-range cells in both map-default and room-override regions clamp with warning while
+    //    valid larger-bank tiles (35 in Bank 2, 280 in Bank 1) remain intact.
+    {
+        QByteArray patched = baseline_bytes;
+        write_u16_le(patched, kMap0Offset + 0 * 2, 25U); // Map 0 R0 (Bank 0, max 9) -> 9
+        write_u16_le(patched, kMap0Offset + 3 * 2, 99U); // Map 0 R1 (Bank 2, max 39) -> 39
+        write_u16_le(patched, kMap1Offset + 1 * 2, 500U); // Map 1 R0 (Bank 1, max 299) -> 299
+        write_u16_le(patched, kMap1Offset + 4 * 2, 75U); // Map 1 R2 (Bank 0, max 9) -> 9
+
+        QBuffer buffer(&patched);
+        State loaded;
+        const vchar64::Result<vchar64::ImportReport> load_res = StateImport::loadVChar64(loaded, buffer);
+        QVERIFY2(load_res.isOk(), qPrintable(load_res.isOk() ? QString() : load_res.error().detail));
+        QCOMPARE(load_res.value().warnings.size(), 1);
+        QVERIFY(load_res.value().warnings[0].contains(QStringLiteral("Clamped 4")));
+        QVERIFY(load_res.value().warnings[0].contains(QStringLiteral("bank tile limits")));
+
+        QCOMPARE(loaded.mapAt(0)[0U], uint16_t { 9U });
+        QCOMPARE(loaded.mapAt(0)[2U], uint16_t { 35U });
+        QCOMPARE(loaded.mapAt(0)[3U], uint16_t { 39U });
+        QCOMPARE(loaded.mapAt(1)[0U], uint16_t { 280U });
+        QCOMPARE(loaded.mapAt(1)[1U], uint16_t { 299U });
+        QCOMPARE(loaded.mapAt(1)[4U], uint16_t { 9U });
+        assert_state_cell_parity(loaded);
+    }
+
+    // 2. Same patched maps with ROOM grid disabled: RBNK overrides do not apply, so Map 0 R1
+    //    clamps to Bank 0 (9) and Map 1 R2 preserves value 75 under Bank 1 (300).
+    {
+        QByteArray patched = baseline_bytes;
+        write_u16_le(patched, kMap0Offset + 0 * 2, 25U);
+        write_u16_le(patched, kMap0Offset + 3 * 2, 99U);
+        write_u16_le(patched, kMap1Offset + 1 * 2, 500U);
+        write_u16_le(patched, kMap1Offset + 4 * 2, 75U);
+
+        const qsizetype room_pos = patched.indexOf(QByteArrayLiteral("ROOM"), kMap1Offset);
+        QVERIFY(room_pos > 0);
+        // ROOM chunk: 4-byte tag + 4-byte len + [0]=version(1), [1]=enabled(1->0).
+        patched[room_pos + 8 + 1] = '\x00';
+
+        QBuffer buffer(&patched);
+        State loaded;
+        const vchar64::Result<vchar64::ImportReport> load_res = StateImport::loadVChar64(loaded, buffer);
+        QVERIFY2(load_res.isOk(), qPrintable(load_res.isOk() ? QString() : load_res.error().detail));
+        QCOMPARE(load_res.value().warnings.size(), 1);
+        QVERIFY(load_res.value().warnings[0].contains(QStringLiteral("Clamped 4")));
+
+        QCOMPARE(loaded.mapAt(0)[0U], uint16_t { 9U });
+        QCOMPARE(loaded.mapAt(0)[2U], uint16_t { 9U });
+        QCOMPARE(loaded.mapAt(0)[3U], uint16_t { 9U });
+        QCOMPARE(loaded.mapAt(1)[0U], uint16_t { 280U });
+        QCOMPARE(loaded.mapAt(1)[1U], uint16_t { 299U });
+        QCOMPARE(loaded.mapAt(1)[4U], uint16_t { 75U });
+        assert_state_cell_parity(loaded);
+    }
+
+    // 3. Out-of-range MBNK bank ID (200) clamps to the LAST bank (Bank 2, 40 tiles), matching State.
+    {
+        QByteArray patched = baseline_bytes;
+        write_u16_le(patched, kMap1Offset + 0 * 2, 35U); // Valid in Bank 2 (40 tiles)
+        write_u16_le(patched, kMap1Offset + 1 * 2, 100U); // Exceeds Bank 2 -> clamps to 39
+        const qsizetype room_pos = patched.indexOf(QByteArrayLiteral("ROOM"), kMap1Offset);
+        QVERIFY(room_pos > 0);
+        patched[room_pos + 8 + 1] = '\x00';
+        const qsizetype mbnk_pos = patched.indexOf(QByteArrayLiteral("MBNK"), kMap1Offset);
+        QVERIFY(mbnk_pos > 0);
+        // MBNK payload: [0]=version(1), [1..2]=count(2), [3]=map0_bank(0), [4]=map1_bank(1->200).
+        patched[mbnk_pos + 8 + 4] = static_cast<char>(200U);
+
+        QBuffer buffer(&patched);
+        State loaded;
+        const vchar64::Result<vchar64::ImportReport> load_res = StateImport::loadVChar64(loaded, buffer);
+        QVERIFY2(load_res.isOk(), qPrintable(load_res.isOk() ? QString() : load_res.error().detail));
+        QCOMPARE(load_res.value().warnings.size(), 1);
+        QCOMPARE(loaded.mapBankIndex(1), 2);
+        QCOMPARE(loaded.mapAt(1)[0U], uint16_t { 35U });
+        QCOMPARE(loaded.mapAt(1)[1U], uint16_t { 39U });
+        assert_state_cell_parity(loaded);
+    }
+
+    // 4. RBNK chunk present WITHOUT BNKS (single-bank project): clamps cleanly against
+    //    Bank 0's tile limit (10) with the single-bank warning and no crash.
+    {
+        State single_bank;
+        single_bank.setCharacterMode(State::CHARACTER_MODE_HIRES);
+        single_bank.setTileProperties(State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 10 });
+        single_bank.setMapSize(QSize(4, 2));
+        single_bank.mapClear(0);
+        const QString single_path = temp_dir.filePath(QStringLiteral("rbnk_no_bnks.vchar64proj"));
+        QVERIFY(StateExport::saveVChar64(single_bank, single_path).isOk());
+
+        QFile single_file(single_path);
+        QVERIFY(single_file.open(QIODevice::ReadOnly));
+        QByteArray raw = single_file.readAll();
+        single_file.close();
+
+        // Set kV6FlagHasMetadataChunks on ext_header.reserved[4], corrupt map
+        // cell 0 to 42 (> 9), and append a valid RBNK chunk referencing bank 1.
+        constexpr qsizetype kV6FlagsOffset = static_cast<qsizetype>(
+            sizeof(StateImport::VChar64Header)
+            + offsetof(StateImport::VChar64V5ExtHeader, reserved)
+            + 4U);
+        raw[kV6FlagsOffset] = static_cast<char>(
+            static_cast<uint8_t>(raw[kV6FlagsOffset]) | StateImport::kV6FlagHasMetadataChunks);
+        constexpr qsizetype kSingleMapOffset = 32 + 16 + 2048 + 10 + 10;
+        QCOMPARE(static_cast<uint8_t>(raw[kSingleMapOffset]), uint8_t { 0U });
+        raw[kSingleMapOffset] = static_cast<char>(42U);
+
+        QByteArray rbnk_payload(10, '\x00');
+        rbnk_payload[0] = '\x01';
+        qToLittleEndian<quint32>(1U, reinterpret_cast<uchar*>(rbnk_payload.data() + 1));
+        qToLittleEndian<quint16>(0U, reinterpret_cast<uchar*>(rbnk_payload.data() + 5));
+        qToLittleEndian<quint16>(0U, reinterpret_cast<uchar*>(rbnk_payload.data() + 7));
+        rbnk_payload[9] = '\x01';
+        QByteArray chunk_hdr(8, '\0');
+        std::memcpy(chunk_hdr.data(), "RBNK", 4);
+        qToLittleEndian<quint32>(
+            static_cast<quint32>(rbnk_payload.size()),
+            reinterpret_cast<uchar*>(chunk_hdr.data() + 4));
+        raw.append(chunk_hdr);
+        raw.append(rbnk_payload);
+
+        QBuffer buffer(&raw);
+        State loaded;
+        const vchar64::Result<vchar64::ImportReport> load_res = StateImport::loadVChar64(loaded, buffer);
+        QVERIFY2(load_res.isOk(), qPrintable(load_res.isOk() ? QString() : load_res.error().detail));
+        QCOMPARE(load_res.value().warnings.size(), 1);
+        QVERIFY(load_res.value().warnings[0].contains(QStringLiteral("exceeding tile count 10")));
+        QCOMPARE(loaded.mapAt(0)[0U], uint16_t { 9U });
+        assert_state_cell_parity(loaded);
     }
 }
 

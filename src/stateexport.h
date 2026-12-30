@@ -24,6 +24,7 @@ limitations under the License.
 #include <QImage>
 #include <QSize>
 #include <QString>
+#include <QtGlobal>
 
 #include "core/asmdialect.h"
 #include "core/entitylayer.h"

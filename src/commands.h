@@ -66,8 +66,9 @@ enum UndoCommands {
 // Paints one or more pixels on a single tile with drag-stroke coalescing.
 //
 // Captures the tile's original W * H * 8 byte glyph data once (_captured) and
-// accumulates subsequent drag points via mergeWith() when _mergeable is true
-// and both commands target the same _tileIndex and _pen.
+// accumulates subsequent drag strokes via mergeWith() when _mergeable is true
+// and both commands target the same _bankIndex, _tileIndex, and _pen mode
+// (uniform pen >= 0 or per-point pen sentinel -1).
 class PaintTileCommand : public QUndoCommand {
 public:
     PaintTileCommand(
@@ -84,20 +85,27 @@ public:
         int pen,
         bool mergeable,
         QUndoCommand* parent = nullptr);
+    PaintTileCommand(
+        State* state,
+        int tileIndex,
+        std::vector<State::TilePixelPenEdit> edits,
+        bool mergeable,
+        QUndoCommand* parent = nullptr);
     void undo() override;
     void redo() override;
     [[nodiscard]] int id() const override { return Cmd_PaintTile; }
     bool mergeWith(const QUndoCommand* other) override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     int _bankIndex = 0;
-    int _tileIndex;
-    int _pen;
+    int _tileIndex = 0;
+    int _pen = -1;
     std::vector<uint8_t> _buffer;
     std::vector<uint8_t> _afterBuffer;
     QList<QPoint> _points;
-    bool _mergeable;
+    std::vector<State::TilePixelPenEdit> _edits;
+    bool _mergeable = false;
     bool _captured = false;
 };
 
@@ -124,7 +132,7 @@ public:
     void redo() override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     int _offset;
     int _mapIndex = 0;
     int _bankIndex = 0;
@@ -166,7 +174,7 @@ public:
     void redo() override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     int _offset = 0;
     int _mapIndex = 0;
     int _bankIndex = 0;
@@ -190,7 +198,7 @@ public:
     void redo() override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     int _bankIndex = 0;
     int _tileIndex;
     std::vector<uint8_t> _buffer;
@@ -206,7 +214,7 @@ public:
     void redo() override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     int _bankIndex = 0;
     int _tileIndex;
 };
@@ -225,7 +233,7 @@ public:
     void redo() override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     int _bankIndex = 0;
     int _tileIndex;
     std::vector<uint8_t> _buffer;
@@ -247,7 +255,7 @@ public:
     void redo() override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     int _bankIndex = 0;
     int _tileIndex;
     std::vector<uint8_t> _buffer;
@@ -263,7 +271,7 @@ public:
     void redo() override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     int _bankIndex = 0;
     int _tileIndex;
 };
@@ -276,7 +284,7 @@ public:
     void redo() override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     int _bankIndex = 0;
     int _tileIndex;
 };
@@ -293,7 +301,7 @@ public:
     void redo() override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     int _bankIndex = 0;
     int _tileIndex;
     std::vector<uint8_t> _buffer;
@@ -309,7 +317,7 @@ public:
     void redo() override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     int _bankIndex = 0;
     int _tileIndex;
 };
@@ -323,7 +331,7 @@ public:
     void redo() override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     int _bankIndex = 0;
     int _tileIndex;
     std::vector<uint8_t> _buffer;
@@ -357,7 +365,7 @@ public:
     bool mergeWith(const QUndoCommand* other) override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     int _bankIndex = 0;
     int _tileIndex;
     bool _mergeable;
@@ -375,7 +383,7 @@ public:
     void redo() override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     int _bankIndex = 0;
     int _sourceTileIndex = -1;
     int _insertIndex = -1;
@@ -403,7 +411,7 @@ public:
     void redo() override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     int _bankIndex = 0;
     int _tileIndex;
     int _previousTileIndex = 0;
@@ -446,7 +454,7 @@ public:
     void redo() override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     int _bankIndex = 0;
     int _tileIndex;
     std::vector<uint16_t> _oldRow;
@@ -467,7 +475,7 @@ public:
     void redo() override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     State::TileProperties _new;
     State::TileProperties _old { };
     std::vector<uint16_t> _oldTileTable;
@@ -493,7 +501,7 @@ public:
     void redo() override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     State::ExportProperties _new;
     State::ExportProperties _old { };
     bool _captured = false;
@@ -512,7 +520,7 @@ public:
     void redo() override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     State::CharacterMode _old = State::CHARACTER_MODE_HIRES;
     State::CharacterMode _new;
     bool _hasBitmapSnapshot = false;
@@ -553,7 +561,7 @@ public:
     void redo() override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     int _mapIndex = 0;
     int _bankIndex = 0;
     int _pen;
@@ -577,7 +585,7 @@ public:
     void redo() override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     int _bankIndex = 0;
     State::ForegroundColorMode _mode;
     State::ForegroundColorMode _oldMode = State::FOREGROUND_COLOR_GLOBAL;
@@ -586,8 +594,9 @@ private:
     bool _captured = false;
 };
 
-// Resizes all project maps while lazily snapshotting _oldMaps and _oldColorMaps
-// so undo() recovers cropped cells.
+// Resizes all project maps to a uniform size while lazily snapshotting per-map
+// sizes, map/color/screen-color planes, entity layers, and room overrides so
+// undo() restores everything losslessly.
 class SetMapSizeCommand : public QUndoCommand {
 public:
     SetMapSizeCommand(State* state, const QSize& mapSize, QUndoCommand* parent = nullptr);
@@ -595,7 +604,7 @@ public:
     void redo() override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     QSize _new;
     std::vector<QSize> _oldMapSizes;
     std::vector<State::MapBuffer> _oldMaps;
@@ -630,7 +639,7 @@ public:
     [[nodiscard]] size_t retainedPlanCoordCapacity() const noexcept { return _plan.coords.capacity(); }
 
 private:
-    State* _state;
+    State* _state = nullptr;
     int _mapIndex = 0;
     uint16_t _tileIdx = 0U;
     QPoint _startCoord { -1, -1 };
@@ -666,7 +675,7 @@ public:
     bool mergeWith(const QUndoCommand* other) override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     int _mapIndex = 0;
     uint16_t _tileIdx;
     bool _mergeable;
@@ -704,7 +713,7 @@ public:
     void redo() override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     int _mapIndex = 0;
     QRect _region { };
     uint8_t _newColor = State::TILE_COLORS_DEFAULT;
@@ -727,7 +736,7 @@ public:
     void redo() override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     int _mapIndex = 0;
     QRect _region { };
     uint16_t _tileIdx = 0U;
@@ -752,7 +761,7 @@ public:
     void redo() override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     int _mapIndex = 0;
     QRect _region { };
     uint16_t _startTileIdx = 0U;
@@ -785,7 +794,7 @@ public:
     void redo() override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     Operation _operation;
     int _index = 0;
     int _resolvedIndex = 0;
@@ -812,7 +821,7 @@ public:
     void redo() override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     int _mapIndex = 0;
     int _tileIdx;
     State::MapBuffer _oldMap;
@@ -854,7 +863,7 @@ public:
     void redo() override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     int _insertIndex = -1;
     int _previousMapIndex = 0;
     State::MapBuffer _initialMap;
@@ -880,7 +889,7 @@ public:
     void redo() override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     int _mapIndex = 0;
     State::MapBuffer _oldMap;
     State::ColorMapBuffer _oldColorMap;
@@ -904,7 +913,7 @@ public:
     void redo() override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     int _fromIndex = 0;
     int _toIndex = 0;
 };
@@ -918,7 +927,7 @@ public:
     void redo() override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     int _mapIndex = 0;
     QString _oldName;
     QString _newName;
@@ -944,7 +953,7 @@ public:
     void redo() override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     State::AssetOptimizationSnapshot _before { };
     State::AssetOptimizationSnapshot _after;
     bool _captured = false;
@@ -962,7 +971,7 @@ public:
     void redo() override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     vchar64::FontKerningTable _before;
     vchar64::FontKerningTable _after;
     bool _captured = false;
@@ -981,7 +990,7 @@ public:
     void redo() override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     int _bankIndex = 0;
     int _charIndex = 0;
     uint8_t _old = 0U;
@@ -1001,7 +1010,7 @@ public:
     void redo() override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     int _bankIndex = 0;
     int _tileIndex = 0;
     uint8_t _old = 0U;
@@ -1022,7 +1031,7 @@ public:
     void redo() override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     int _bankIndex = 0;
     int _tileIndex = 0;
     QString _old;
@@ -1044,7 +1053,7 @@ public:
     void redo() override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     int _bankIndex = 0;
     int _tileIndex = 0;
     QPoint _pixelPos;
@@ -1063,7 +1072,7 @@ public:
     void redo() override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     int _bankIndex = 0;
     int _tileIndex = 0;
     std::vector<uint8_t> _buffer;
@@ -1080,7 +1089,7 @@ public:
     void redo() override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     int _bankIndex = 0;
     int _tileIndex = 0;
     std::vector<uint8_t> _buffer;
@@ -1103,7 +1112,7 @@ public:
     void redo() override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     int _bankIndex = 0;
     std::vector<int> _charIndices;
     int _penA = 0;
@@ -1122,7 +1131,7 @@ public:
     void redo() override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     int _bankIndex = 0;
     int _charA = 0;
     int _charB = 0;
@@ -1138,7 +1147,7 @@ public:
     void redo() override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     int _bankIndex = 0;
     int _tileA = 0;
     int _tileB = 0;
@@ -1158,7 +1167,7 @@ public:
     void redo() override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     int _bankIndex = 0;
     int _charIndex = 0;
     bool _isInsert = true;
@@ -1182,7 +1191,7 @@ public:
     bool mergeWith(const QUndoCommand* other) override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     int _mapIndex = 0;
     std::vector<State::MapCellEdit> _edits;
     std::vector<State::SparseMapCell> _beforeCells;
@@ -1206,7 +1215,7 @@ public:
     void redo() override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     int _mapIndex = 0;
     QRect _region;
     State::MapRegionTransform _transform = State::MapRegionTransform::kFlipH;
@@ -1215,8 +1224,9 @@ private:
     bool _captured = false;
 };
 
-// Crops all project maps and color planes to _region, restoring full buffers
-// on undo().
+// Crops all project maps (when dimensions are uniform) or only the active map
+// (when heterogeneous) to _region, restoring affected buffers, entity layers,
+// and room overrides on undo().
 class CropMapCommand : public QUndoCommand {
 public:
     CropMapCommand(State* state, const QRect& region, QUndoCommand* parent = nullptr);
@@ -1224,8 +1234,9 @@ public:
     void redo() override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     int _mapIndex = 0;
+    bool _singleMapOnly = false;
     QRect _region;
     std::vector<QSize> _oldMapSizes;
     std::vector<State::MapBuffer> _oldMaps;
@@ -1248,7 +1259,7 @@ public:
     void redo() override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     vchar64::MaterialPalette _before;
     vchar64::MaterialPalette _after;
     bool _captured = false;
@@ -1265,7 +1276,7 @@ public:
     void redo() override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     std::vector<vchar64::TerrainSet> _before;
     std::vector<vchar64::TerrainSet> _after;
     bool _captured = false;
@@ -1280,7 +1291,7 @@ public:
     void redo() override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     int _mapIndex = 0;
     QSize _newSize;
     QSize _oldSize;
@@ -1306,7 +1317,7 @@ public:
     void redo() override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     int _mapIndex = 0;
     State::MapColorOverride _before;
     State::MapColorOverride _after;
@@ -1326,7 +1337,7 @@ public:
     void redo() override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     int _mapIndex = 0;
     int _roomIndex = 0;
     State::RoomColorOverride _before;
@@ -1345,7 +1356,7 @@ public:
     void redo() override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     State::RoomGridConfig _before;
     State::RoomGridConfig _after;
     bool _captured = false;
@@ -1362,7 +1373,7 @@ public:
     void redo() override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     std::vector<vchar64::EntityType> _before;
     std::vector<vchar64::EntityType> _after;
     bool _captured = false;
@@ -1382,7 +1393,7 @@ public:
     void redo() override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     int _mapIndex = 0;
     vchar64::MapEntityLayer _before;
     vchar64::MapEntityLayer _after;
@@ -1397,7 +1408,7 @@ public:
     void redo() override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     vchar64::AnimationSet _before;
     vchar64::AnimationSet _after;
     bool _captured = false;
@@ -1411,7 +1422,7 @@ public:
     void redo() override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     vchar64::HardwarePlatform _before = vchar64::HardwarePlatform::kC64VicII;
     vchar64::HardwarePlatform _after = vchar64::HardwarePlatform::kC64VicII;
     State::KeyboardMapping _beforeKeyboardMapping = State::KEYBOARD_MAPPING_C64;
@@ -1426,7 +1437,7 @@ public:
     void redo() override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     vchar64::KeyMapConfig _before;
     vchar64::KeyMapConfig _after;
     State::KeyboardMapping _beforeKeyboardMapping = State::KEYBOARD_MAPPING_C64;
@@ -1442,7 +1453,7 @@ public:
     void redo() override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     int _bankIndex = 0;
     State::CharsetBuffer _before;
     State::CharsetBuffer _after;
@@ -1458,7 +1469,7 @@ public:
     void redo() override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     int _bankIndex = 0;
     State::TilesetSnapshot _before;
     State::TilesetSnapshot _after;
@@ -1474,7 +1485,7 @@ public:
     void redo() override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     int _bankIndex = 0;
     std::vector<uint8_t> _before;
     std::vector<uint8_t> _after;
@@ -1495,7 +1506,7 @@ public:
     void redo() override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     State::CharsetBank _bank;
     int _insertIndex = -1;
     int _assignToMap = -1;
@@ -1518,7 +1529,7 @@ public:
     void redo() override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     int _bankIndex = 0;
     std::vector<State::CharsetBank> _beforeBanks;
     int _beforeActiveBank = 0;
@@ -1544,7 +1555,7 @@ public:
     void redo() override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     int _bankIndex = 0;
     QString _before;
     QString _after;
@@ -1564,7 +1575,7 @@ public:
     void redo() override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     int _fromIndex = 0;
     int _toIndex = 0;
 };
@@ -1581,7 +1592,7 @@ public:
     void redo() override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     int _mapIndex = 0;
     int _before = 0;
     int _after = 0;
@@ -1604,11 +1615,31 @@ public:
     void redo() override;
 
 private:
-    State* _state;
+    State* _state = nullptr;
     int _mapIndex = 0;
     int _roomIndex = 0;
     int _before = -1;
     int _after = -1;
+    State::MapBuffer _oldMapBuffer;
+    bool _captured = false;
+};
+
+// Clears all Room Grid per-room bank overrides on _mapIndex in a single batch
+// command, snapshotting _oldRoomBankOverrides and _oldMapBuffer once for
+// lossless undo().
+class ClearRoomBankOverridesCommand : public QUndoCommand {
+public:
+    ClearRoomBankOverridesCommand(
+        State* state,
+        int mapIndex,
+        QUndoCommand* parent = nullptr);
+    void undo() override;
+    void redo() override;
+
+private:
+    State* _state = nullptr;
+    int _mapIndex = 0;
+    State::RoomBankMap _oldRoomBankOverrides;
     State::MapBuffer _oldMapBuffer;
     bool _captured = false;
 };

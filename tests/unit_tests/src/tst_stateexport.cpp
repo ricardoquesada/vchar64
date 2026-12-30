@@ -138,6 +138,8 @@ private slots:
     void testWave2MultiBankCharMaterialsAndTileTagsExport();
     void testWave3RoomTableAtomicityLfAndMultiDotBankPaths();
     void testPerBankHeterogeneousExportsRawAsmCAndBankModes();
+    void testSingleBankNonBitmapSkipsScreenColorsUnbundledAndBundled();
+    void testRoomSlicedDirectStreamAndDialectIndentation();
 };
 
 void TestStateExport::initTestCase()
@@ -3453,6 +3455,184 @@ void TestStateExport::testPerBankHeterogeneousExportsRawAsmCAndBankModes()
         QVERIFY(StateExport::exportProjectAssets(single_bitmap, solo_raw, solo_props, State::EXPORT_FORMAT_RAW).isOk());
         QCOMPARE(ReadWholeFile(temp_dir.filePath(QStringLiteral("solo-screen-colors.bin"))).size(), 12);
         QVERIFY(!QFileInfo::exists(temp_dir.filePath(QStringLiteral("solo-screen-colors_b0.bin"))));
+    }
+}
+
+void TestStateExport::testSingleBankNonBitmapSkipsScreenColorsUnbundledAndBundled()
+{
+    QTemporaryDir temp_dir;
+    QVERIFY(temp_dir.isValid());
+
+    const std::array<std::pair<State::CharacterMode, State::ForegroundColorMode>, 3> non_bitmap_cases { {
+        { State::CHARACTER_MODE_HIRES, State::FOREGROUND_COLOR_PER_TILE },
+        { State::CHARACTER_MODE_MULTICOLOR, State::FOREGROUND_COLOR_PER_CHAR_DEF },
+        { State::CHARACTER_MODE_EXTENDED_COLOR, State::FOREGROUND_COLOR_PER_CHAR },
+    } };
+
+    const QString c17_compiler = FindC17Compiler();
+    for (size_t case_index = 0U; case_index < non_bitmap_cases.size(); ++case_index) {
+        State state;
+        state.setCharacterModeDirect(non_bitmap_cases[case_index].first);
+        state.setForegroundColorModeDirect(non_bitmap_cases[case_index].second);
+        state.setMapSize(QSize(4, 3));
+        QCOMPARE(state.exportScreenColorsByteCount(), size_t { 0U });
+
+        State::ExportProperties props = state.exportProperties();
+        props.features = static_cast<uint16_t>(
+            State::EXPORT_FEATURE_CHARSET | State::EXPORT_FEATURE_SCREEN_COLORS);
+        props.bundleSingleFile = false;
+
+        const QString prefix = QStringLiteral("text_case%1").arg(case_index);
+        const QString raw_base = temp_dir.filePath(prefix + QStringLiteral(".bin"));
+        QVERIFY(StateExport::exportProjectAssets(state, raw_base, props, State::EXPORT_FORMAT_RAW).isOk());
+        QVERIFY(QFileInfo::exists(State::filenameFixSuffix(raw_base, State::EXPORT_FEATURE_CHARSET)));
+        QVERIFY(!QFileInfo::exists(State::filenameFixSuffix(raw_base, State::EXPORT_FEATURE_SCREEN_COLORS)));
+
+        const QString prg_base = temp_dir.filePath(prefix + QStringLiteral(".prg"));
+        QVERIFY(StateExport::exportProjectAssets(state, prg_base, props, State::EXPORT_FORMAT_PRG).isOk());
+        QVERIFY(!QFileInfo::exists(State::filenameFixSuffix(prg_base, State::EXPORT_FEATURE_SCREEN_COLORS)));
+
+        const QString asm_base = temp_dir.filePath(prefix + QStringLiteral(".asm"));
+        QVERIFY(StateExport::exportProjectAssets(state, asm_base, props, State::EXPORT_FORMAT_ASM).isOk());
+        QVERIFY(!QFileInfo::exists(State::filenameFixSuffix(asm_base, State::EXPORT_FEATURE_SCREEN_COLORS)));
+
+        const QString c_base = temp_dir.filePath(prefix + QStringLiteral(".c"));
+        QVERIFY(StateExport::exportProjectAssets(state, c_base, props, State::EXPORT_FORMAT_C).isOk());
+        QVERIFY(!QFileInfo::exists(State::filenameFixSuffix(c_base, State::EXPORT_FEATURE_SCREEN_COLORS)));
+
+        // Single-file bundled ASM & C must omit any bogus `screen_colors` section.
+        props.bundleSingleFile = true;
+        const QString bundled_asm = temp_dir.filePath(prefix + QStringLiteral("_bundle.asm"));
+        QVERIFY(StateExport::exportProjectAssets(state, bundled_asm, props, State::EXPORT_FORMAT_ASM).isOk());
+        const QString bundled_asm_text = QString::fromUtf8(ReadWholeFile(bundled_asm));
+        QVERIFY(bundled_asm_text.contains(QStringLiteral("charset")));
+        QVERIFY(!bundled_asm_text.contains(QStringLiteral("screen_colors")));
+
+        const QString bundled_c = temp_dir.filePath(prefix + QStringLiteral("_bundle.c"));
+        QVERIFY(StateExport::exportProjectAssets(state, bundled_c, props, State::EXPORT_FORMAT_C).isOk());
+        const QString bundled_c_text = QString::fromUtf8(ReadWholeFile(bundled_c));
+        QVERIFY(bundled_c_text.contains(QStringLiteral("charset")));
+        QVERIFY(!bundled_c_text.contains(QStringLiteral("screen_colors")));
+        VerifyC17SyntaxWithHostCompiler(c17_compiler, bundled_c);
+    }
+}
+
+void TestStateExport::testRoomSlicedDirectStreamAndDialectIndentation()
+{
+    QTemporaryDir temp_dir;
+    QVERIFY(temp_dir.isValid());
+
+    State state;
+    state.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
+    state.setMapSize(QSize(4, 2));
+    state.setPenColorDirect(State::PEN_BACKGROUND, 0U);
+    state.setPenColorDirect(State::PEN_MULTICOLOR1, 11U);
+    state.setPenColorDirect(State::PEN_MULTICOLOR2, 12U);
+    state.setPenColorDirect(State::PEN_FOREGROUND, 1U);
+    state.setPenColorDirect(State::PEN_BACKGROUND3, 6U);
+
+    State::RoomGridConfig grid;
+    grid.enabled = true;
+    grid.roomSize = QSize(2, 2);
+    state.setRoomGridDirect(grid);
+
+    State::RoomColorOverride room1_colors;
+    room1_colors.enabled = true;
+    room1_colors.penColors = { 2U, 4U, 5U, 7U, 8U };
+    state.setRoomColorOverrideDirect(0, 1, room1_colors);
+
+    const int bank1 = state.addCharsetBank(QStringLiteral("Cavern"), 0, nullptr, 0, 1);
+    QCOMPARE(bank1, 1);
+    state.setRoomBankOverride(0, 1, 1);
+
+    const QString c17_compiler = FindC17Compiler();
+
+    // 1. 64tass 8-bit room-sliced ASM: `.byte ` starts at column 0 (no hardcoded 4-space prefix),
+    //    pure LF, and both room tables appear after `MAP_COUNT`.
+    {
+        State::ExportProperties props = state.exportProperties();
+        props.features = State::EXPORT_FEATURE_MAP;
+        props.mapExportOrder = vchar64::MapExportOrder::kRoomSliced;
+        props.mapWidth = State::MapExportWidth::k8Bit;
+        props.rleCompressMap = false;
+        props.asmDialect = vchar64::AsmDialect::k64tass;
+
+        const QString asm_base = temp_dir.filePath(QStringLiteral("tass_room.asm"));
+        QVERIFY(StateExport::exportProjectAssets(state, asm_base, props, State::EXPORT_FORMAT_ASM).isOk());
+        const QByteArray raw = ReadWholeFile(State::filenameFixSuffix(asm_base, State::EXPORT_FEATURE_MAP));
+        QVERIFY(!raw.contains("\r\n"));
+        const QString text = QString::fromUtf8(raw);
+        const qsizetype count_pos = text.indexOf(QStringLiteral("MAP_COUNT ="));
+        const qsizetype rcol_pos = text.indexOf(QStringLiteral("map_room_colors"));
+        const qsizetype rbnk_pos = text.indexOf(QStringLiteral("map_room_banks"));
+        QVERIFY(count_pos > 0);
+        QVERIFY(rcol_pos > count_pos);
+        QVERIFY(rbnk_pos > rcol_pos);
+        QVERIFY(text.contains(QStringLiteral("\n.byte $00, $0b, $0c, $01, $06 ; R0\n")));
+        QVERIFY(text.contains(QStringLiteral("\n.byte $02, $04, $05, $07, $08 ; R1\n")));
+        QVERIFY(text.contains(QStringLiteral("\n.byte $00 ; R0 (Bank 0)\n")));
+        QVERIFY(text.contains(QStringLiteral("\n.byte $01 ; R1 (Cavern)\n")));
+        QVERIFY(!text.contains(QStringLiteral("\n    .byte ")));
+    }
+
+    // 2. DASM 16-bit room-sliced ASM: single 4-space indent from `spec.byteDirective` (`"    dc.b "`),
+    //    never double-indented `"        dc.b "`.
+    {
+        State::ExportProperties props = state.exportProperties();
+        props.features = State::EXPORT_FEATURE_MAP;
+        props.mapExportOrder = vchar64::MapExportOrder::kRoomSliced;
+        props.mapWidth = State::MapExportWidth::k16Bit;
+        props.rleCompressMap = false;
+        props.asmDialect = vchar64::AsmDialect::kDasm;
+
+        const QString dasm_base = temp_dir.filePath(QStringLiteral("dasm_room16.asm"));
+        QVERIFY(StateExport::exportProjectAssets(state, dasm_base, props, State::EXPORT_FORMAT_ASM).isOk());
+        const QByteArray raw = ReadWholeFile(State::filenameFixSuffix(dasm_base, State::EXPORT_FEATURE_MAP));
+        QVERIFY(!raw.contains("\r\n"));
+        const QString text = QString::fromUtf8(raw);
+        QVERIFY(text.contains(QStringLiteral("map_room_colors:")));
+        QVERIFY(text.contains(QStringLiteral("map_room_banks:")));
+        QVERIFY(text.contains(QStringLiteral("\n    dc.b $00, $0b, $0c, $01, $06 ; R0\n")));
+        QVERIFY(text.contains(QStringLiteral("\n    dc.b $01 ; R1 (Cavern)\n")));
+        QVERIFY(!text.contains(QStringLiteral("        dc.b ")));
+
+        const QString c16_base = temp_dir.filePath(QStringLiteral("room16.c"));
+        QVERIFY(StateExport::exportProjectAssets(state, c16_base, props, State::EXPORT_FORMAT_C).isOk());
+        const QString c16_map_path = State::filenameFixSuffix(c16_base, State::EXPORT_FEATURE_MAP);
+        const QByteArray c16_raw = ReadWholeFile(c16_map_path);
+        QVERIFY(!c16_raw.contains("\r\n"));
+        const QString c16_text = QString::fromUtf8(c16_raw);
+        QVERIFY(c16_text.contains(QStringLiteral("map_room_colors[10]")));
+        QVERIFY(c16_text.contains(QStringLiteral("map_room_banks[2]")));
+        VerifyC17SyntaxWithHostCompiler(c17_compiler, c16_map_path);
+    }
+
+    // 3. RLE-compressed room-sliced ASM & C stream room tables into the same atomic QSaveFile.
+    {
+        State::ExportProperties props = state.exportProperties();
+        props.features = State::EXPORT_FEATURE_MAP;
+        props.mapExportOrder = vchar64::MapExportOrder::kRoomSliced;
+        props.mapWidth = State::MapExportWidth::k8Bit;
+        props.rleCompressMap = true;
+        props.asmDialect = vchar64::AsmDialect::k64tass;
+
+        const QString rle_asm_base = temp_dir.filePath(QStringLiteral("rle_room.asm"));
+        QVERIFY(StateExport::exportProjectAssets(state, rle_asm_base, props, State::EXPORT_FORMAT_ASM).isOk());
+        const QByteArray rle_asm_raw = ReadWholeFile(State::filenameFixSuffix(rle_asm_base, State::EXPORT_FEATURE_MAP));
+        QVERIFY(!rle_asm_raw.contains("\r\n"));
+        const QString rle_asm_text = QString::fromUtf8(rle_asm_raw);
+        QVERIFY(rle_asm_text.contains(QStringLiteral("map_room_colors")));
+        QVERIFY(rle_asm_text.contains(QStringLiteral("map_room_banks")));
+
+        const QString rle_c_base = temp_dir.filePath(QStringLiteral("rle_room.c"));
+        QVERIFY(StateExport::exportProjectAssets(state, rle_c_base, props, State::EXPORT_FORMAT_C).isOk());
+        const QString rle_c_map_path = State::filenameFixSuffix(rle_c_base, State::EXPORT_FEATURE_MAP);
+        const QByteArray rle_c_raw = ReadWholeFile(rle_c_map_path);
+        QVERIFY(!rle_c_raw.contains("\r\n"));
+        const QString rle_c_text = QString::fromUtf8(rle_c_raw);
+        QVERIFY(rle_c_text.contains(QStringLiteral("map_room_colors[10]")));
+        QVERIFY(rle_c_text.contains(QStringLiteral("map_room_banks[2]")));
+        VerifyC17SyntaxWithHostCompiler(c17_compiler, rle_c_map_path);
     }
 }
 

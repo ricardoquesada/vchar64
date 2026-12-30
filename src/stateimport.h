@@ -239,9 +239,10 @@ public:
 
     // Loads a C64 `.prg` or `.64c` file (2-byte little-endian load address +
     // raw glyph payload) into `state`, mutating `state` only on success.
-    // `device` must be an open, readable `QIODevice` containing at least 3
-    // bytes (2-byte address and at least 1 glyph byte). When non-null,
-    // `outAddress` receives the decoded 16-bit little-endian load address.
+    // `device` must be an open, readable `QIODevice` containing at least 10
+    // bytes (2-byte little-endian load address and at least one 8-byte glyph).
+    // When non-null, `outAddress` receives the decoded 16-bit little-endian
+    // load address.
     [[nodiscard]] static vchar64::Result<vchar64::ImportReport> loadPRG(
         State& state,
         QIODevice& device,

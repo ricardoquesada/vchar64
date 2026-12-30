@@ -259,6 +259,7 @@ private slots:
     void testRoomOverridePruneBeforeClampOnModeSwitchAndReplaceTileset();
     void testDocumentImageRendererTileAtlasAndCharsetCacheCrossBankIsolation();
     void testInterleavedFormulaicOverflowCharMapsToContainingTile();
+    void testWave1ACoreStateAndCommandRegressions();
 };
 
 void TestStateAndCommands::initTestCase()
@@ -6553,10 +6554,11 @@ void TestStateAndCommands::testUtilsAsciiToScreenCodeC64AndAtari()
     QCOMPARE(utilsAsciiToAtari8Bit(static_cast<quint8>('a')), quint8 { 0x61U });
     QCOMPARE(utilsAsciiToAtari8Bit(0xF0U), quint8 { 0xF0U });
 
-    // State-dispatched wrapper respects keyboard mapping.
+    // State-dispatched wrapper routes default C64 through KeyMapPreset::kC64UpperScreen
+    // ('A' -> 1) and Atari through utilsAsciiToAtari8Bit.
     State state;
     state.setKeyboardMappingDirect(State::KEYBOARD_MAPPING_C64);
-    QCOMPARE(utilsAsciiToScreenCode(&state, static_cast<quint8>('A')), utilsAsciiToCommodore8Bit(static_cast<quint8>('A')));
+    QCOMPARE(utilsAsciiToScreenCode(&state, static_cast<quint8>('A')), quint8 { 1U });
     state.setKeyboardMappingDirect(State::KEYBOARD_MAPPING_ATARI8);
     QCOMPARE(utilsAsciiToScreenCode(&state, static_cast<quint8>('A')), utilsAsciiToAtari8Bit(static_cast<quint8>('A')));
 }
@@ -13067,6 +13069,434 @@ void TestStateAndCommands::testInterleavedFormulaicOverflowCharMapsToContainingT
         State::TileProperties { QSize(1, 2), 128, State::TILE_LAYOUT_FORMULA, 0 }));
     QCOMPARE(state.getTileIndexFromCharIndex(5), 5);
     QCOMPARE(state.getTileIndexFromCharIndex(133), 5);
+}
+
+void TestStateAndCommands::testWave1ACoreStateAndCommandRegressions()
+{
+    // P1-1 & swapTiles() bool return: reject overlapping interleaved Formulaic tile swaps
+    // where a third tile shares touched physical chars; accept disjoint swaps.
+    {
+        State state;
+        QVERIFY(state.setTilePropertiesDirect(
+            State::TileProperties { QSize(1, 2), 64, State::TILE_LAYOUT_FORMULA, 0 }));
+        State::CharsetBuffer seeded = State::makeDefaultCharsetBuffer();
+        seeded[64U * 8U] = 0xAAU;
+        seeded[65U * 8U] = 0x55U;
+        state.setCharsetBytes(seeded.data(), seeded.size());
+        state.clearUndoStack();
+
+        // Tiles 0 and 1 touch chars 64 and 65, which also belong to tiles 64 and 65.
+        QVERIFY(!state.swapTiles(0, 1));
+        QCOMPARE(state.getUndoStack()->count(), 0);
+        QCOMPARE(state.charset()[64U * 8U], uint8_t { 0xAAU });
+        QCOMPARE(state.charset()[65U * 8U], uint8_t { 0x55U });
+
+        // Non-overlapping 1x2 interleaved=128 allows swapping tile 0 and tile 1.
+        QVERIFY(state.setTilePropertiesDirect(
+            State::TileProperties { QSize(1, 2), 128, State::TILE_LAYOUT_FORMULA, 0 }));
+        state.clearUndoStack();
+        QVERIFY(!state.swapTiles(0, 0));
+        QVERIFY(!state.swapTiles(-1, 1));
+        QVERIFY(state.swapTiles(0, 1));
+        QCOMPARE(state.getUndoStack()->count(), 1);
+    }
+
+    // P1-2, P1-3, P2-6: multi-bank FontKerning preservation on _insertCharsetBank,
+    // _charShiftSlot, and ECM _swapChars (higher-bank kerning pairs >= 256 survive).
+    {
+        State state;
+        state.setCharacterModeDirect(State::CHARACTER_MODE_EXTENDED_COLOR);
+        vchar64::FontKerningTable kerning;
+        kerning.enabled = true;
+        kerning.glyphs.resize(256U, vchar64::GlyphSpacingMetric { 0, 8U, 0U });
+        kerning.normalize(256, 8);
+        state.setFontKerningDirect(kerning);
+        state.clearUndoStack();
+
+        // P2-6: adding a 512-tile Bitmap bank grows _fontKerning and emits fontKerningUpdated().
+        QSignalSpy kerning_spy(&state, &State::fontKerningUpdated);
+        const State::CharsetBuffer bitmap_cs = State::makeDefaultCharsetBuffer(512);
+        const int bank1 = state.addCharsetBank(
+            QStringLiteral("Bitmap512"),
+            -1,
+            &bitmap_cs,
+            -1,
+            -1,
+            State::CHARACTER_MODE_BITMAP_HIRES,
+            State::FOREGROUND_COLOR_GLOBAL,
+            State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 });
+        QCOMPARE(bank1, 1);
+        QCOMPARE(state.fontKerning().glyphs.size(), size_t { 512U });
+        QVERIFY(kerning_spy.count() >= 1);
+
+        // Seed distinct higher-bank kerning glyph metrics and pair (258, 322)
+        // (note 258 & 0x3F == 2 and 322 & 0x3F == 2 in ECM!).
+        vchar64::FontKerningTable multi_kerning = state.fontKerning();
+        multi_kerning.glyphs[258] = vchar64::GlyphSpacingMetric { 1, 5U, U'W' };
+        multi_kerning.glyphs[322] = vchar64::GlyphSpacingMetric { 2, 6U, U'X' };
+        multi_kerning.setPairDelta(258U, 322U, -3);
+        state.setFontKerningDirect(multi_kerning);
+        state.setActiveBankIndex(0);
+        state.clearUndoStack();
+
+        // P1-3: ECM swapChars(2, 5) must NOT truncate higher-bank pair (258, 322).
+        QVERIFY(state.swapChars(2, 5));
+        QCOMPARE(state.fontKerning().glyphs[258], (vchar64::GlyphSpacingMetric { 1, 5U, U'W' }));
+        QCOMPARE(state.fontKerning().glyphs[322], (vchar64::GlyphSpacingMetric { 2, 6U, U'X' }));
+        QCOMPARE(state.fontKerning().pairDelta(258U, 322U), int16_t { -3 });
+        state.undo();
+        QCOMPARE(state.fontKerning().pairDelta(258U, 322U), int16_t { -3 });
+
+        // P1-2: charInsertAt / charDeleteAt on Bank 0 (256 tiles) must identity-preserve
+        // higher-bank [256, 512) glyph metrics and kerning pairs.
+        state.charInsertAt(2);
+        QCOMPARE(state.fontKerning().glyphs.size(), size_t { 512U });
+        QCOMPARE(state.fontKerning().glyphs[258], (vchar64::GlyphSpacingMetric { 1, 5U, U'W' }));
+        QCOMPARE(state.fontKerning().glyphs[322], (vchar64::GlyphSpacingMetric { 2, 6U, U'X' }));
+        QCOMPARE(state.fontKerning().pairDelta(258U, 322U), int16_t { -3 });
+        state.undo();
+        QCOMPARE(state.fontKerning().pairDelta(258U, 322U), int16_t { -3 });
+    }
+
+    // P2-1: ClearRoomBankOverridesCommand batches clearing all room overrides into one
+    // undo command and emits roomBankOverridesUpdated, mapContentUpdated, contentsChanged once.
+    {
+        State state(QString(), QSize(16, 8));
+        const State::TileProperties props_300 { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 300 };
+        const int bank1 = state.addCharsetBank(
+            QStringLiteral("Arb300"),
+            0,
+            nullptr,
+            -1,
+            -1,
+            State::CHARACTER_MODE_HIRES,
+            State::FOREGROUND_COLOR_GLOBAL,
+            props_300);
+        QCOMPARE(bank1, 1);
+
+        State::RoomGridConfig grid;
+        grid.enabled = true;
+        grid.roomSize = QSize(8, 8);
+        state.setRoomGridDirect(grid);
+        state.setRoomBankOverride(0, 0, bank1);
+        state.setRoomBankOverride(0, 1, bank1);
+        state.mapPaint(QPoint(1, 1), 280, false);
+        state.mapPaint(QPoint(9, 2), 290, false);
+        state.clearUndoStack();
+
+        QSignalSpy room_bank_spy(&state, &State::roomBankOverridesUpdated);
+        QSignalSpy map_content_spy(&state, &State::mapContentUpdated);
+        QSignalSpy contents_spy(&state, &State::contentsChanged);
+
+        state.clearRoomBankOverridesForMap(0);
+        QCOMPARE(state.getUndoStack()->count(), 1);
+        QCOMPARE(room_bank_spy.count(), 1);
+        QCOMPARE(map_content_spy.count(), 1);
+        QCOMPARE(contents_spy.count(), 1);
+        QVERIFY(!state.hasRoomBankOverrides(0));
+        QCOMPARE(state.mapAt(0)[1U * 16U + 1U], uint16_t { 255U });
+        QCOMPARE(state.mapAt(0)[2U * 16U + 9U], uint16_t { 255U });
+
+        state.undo();
+        QCOMPARE(state.roomBankOverride(0, 0), bank1);
+        QCOMPARE(state.roomBankOverride(1, 0), bank1);
+        QCOMPARE(state.mapAt(0)[1U * 16U + 1U], uint16_t { 280U });
+        QCOMPARE(state.mapAt(0)[2U * 16U + 9U], uint16_t { 290U });
+
+        state.redo();
+        QVERIFY(!state.hasRoomBankOverrides(0));
+        QCOMPARE(state.mapAt(0)[1U * 16U + 1U], uint16_t { 255U });
+        QCOMPARE(state.mapAt(0)[2U * 16U + 9U], uint16_t { 255U });
+    }
+
+    // P2-3: removing or pruning a room override while Room Grid is disabled still clamps
+    // affected cells (both in-range room rect and out-of-range fallback sweep).
+    {
+        State state(QString(), QSize(16, 8));
+        const State::TileProperties props_300 { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 300 };
+        const int bank1 = state.addCharsetBank(
+            QStringLiteral("Arb300"),
+            0,
+            nullptr,
+            -1,
+            -1,
+            State::CHARACTER_MODE_HIRES,
+            State::FOREGROUND_COLOR_GLOBAL,
+            props_300);
+        QCOMPARE(bank1, 1);
+
+        State::RoomGridConfig grid;
+        grid.enabled = true;
+        grid.roomSize = QSize(8, 8);
+        state.setRoomGridDirect(grid);
+        state.setRoomBankOverride(0, 1, bank1);
+        state.mapPaint(QPoint(9, 1), 290, false);
+        const size_t target_cell = 1U * 16U + 9U;
+        QCOMPARE(state.mapAt(0)[target_cell], uint16_t { 290U });
+
+        // Disable Room Grid while keeping roomSize=(8, 8): removing Room 1 clamps raw cell -> 255.
+        grid.enabled = false;
+        state.setRoomGridDirect(grid);
+        state.clearUndoStack();
+        state.setRoomBankOverride(0, 1, -1);
+        QCOMPARE(state.mapAt(0)[target_cell], uint16_t { 255U });
+        state.undo();
+        QCOMPARE(state.mapAt(0)[target_cell], uint16_t { 290U });
+
+        // Shrink room grid count so Room 1 is out-of-range while Room Grid is OFF:
+        // fallback sweep clamps uncovered cell -> 255.
+        grid.roomSize = QSize(16, 8);
+        state.setRoomGridDirect(grid);
+        state.clearUndoStack();
+        state.setRoomBankOverride(0, 1, -1);
+        QCOMPARE(state.mapAt(0)[target_cell], uint16_t { 255U });
+        state.undo();
+        QCOMPARE(state.mapAt(0)[target_cell], uint16_t { 290U });
+    }
+
+    // P2-4: switching into FOREGROUND_COLOR_PER_CHAR emits mapContentUpdated().
+    {
+        State state;
+        state.clearUndoStack();
+        QSignalSpy map_content_spy(&state, &State::mapContentUpdated);
+        state.setForegroundColorMode(State::FOREGROUND_COLOR_PER_CHAR);
+        QCOMPARE(map_content_spy.count(), 1);
+    }
+
+    // P2-5: _swapChars keeps _tileIndex in sync (or refreshes PER_TILE FG pen) and
+    // _swapTiles keeps _charIndex in sync with _tileIndex.
+    {
+        State state;
+        state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_TILE);
+        state.setCharIndex(2);
+        QCOMPARE(state.getTileIndex(), 2);
+        state.clearUndoStack();
+
+        QSignalSpy tile_idx_spy(&state, &State::tileIndexUpdated);
+        QVERIFY(state.swapChars(2, 5));
+        QCOMPARE(state.getCharIndex(), 5);
+        QCOMPARE(state.getTileIndex(), 5);
+        QCOMPARE(tile_idx_spy.count(), 1);
+        QCOMPARE(tile_idx_spy.at(0).at(0).toInt(), 5);
+
+        // Swapping unrelated chars keeps _tileIndex steady and emits colorPropertiesUpdated(PEN_FOREGROUND).
+        tile_idx_spy.clear();
+        QSignalSpy color_spy(&state, &State::colorPropertiesUpdated);
+        QVERIFY(state.swapChars(10, 11));
+        QCOMPARE(tile_idx_spy.count(), 0);
+        QVERIFY(color_spy.count() >= 1);
+        QCOMPARE(color_spy.at(0).at(0).toInt(), static_cast<int>(State::PEN_FOREGROUND));
+
+        // _swapTiles in 2x2 Formulaic updates _charIndex and emits charIndexUpdated().
+        QVERIFY(state.setTilePropertiesDirect(
+            State::TileProperties { QSize(2, 2), 1, State::TILE_LAYOUT_FORMULA, 0 }));
+        state.setTileIndex(1);
+        QCOMPARE(state.getCharIndex(), 4);
+        state.clearUndoStack();
+
+        QSignalSpy char_idx_spy(&state, &State::charIndexUpdated);
+        QVERIFY(state.swapTiles(1, 2));
+        QCOMPARE(state.getTileIndex(), 2);
+        QCOMPARE(state.getCharIndex(), 8);
+        QCOMPARE(char_idx_spy.count(), 1);
+        QCOMPARE(char_idx_spy.at(0).at(0).toInt(), 8);
+    }
+
+    // P2-7: pasting Bitmap CHARS payload with charScreenColors into Text mode does not
+    // allocate _charScreenColors.
+    {
+        State state;
+        QVERIFY(!state.isBitmapMode());
+        QVERIFY(state.charScreenColors().empty());
+
+        ClipboardPayload payload { };
+        payload.type = State::CopyRange::CHARS;
+        payload.offset = 0;
+        payload.blockSize = 1;
+        payload.skip = 0;
+        payload.count = 1;
+        payload.charset.assign(8U, uint8_t { 0x3CU });
+        payload.charScreenColors = { uint8_t { 0x72U } };
+
+        state.paste(3, payload);
+        QVERIFY(state.charScreenColors().empty());
+        QCOMPARE(state.charset()[3U * 8U], uint8_t { 0x3CU });
+    }
+
+    // P2-8: pasting a map payload without screen colors into a non-PER_CHAR Bitmap map
+    // preserves dormant per-cell Screen RAM.
+    {
+        State state;
+        const State::CharsetBuffer cs = State::makeDefaultCharsetBuffer(256);
+        const State::TileColorsBuffer tc = State::makeDefaultTileColorsBuffer(256);
+        const State::ScreenColorMapBuffer dormant_screen(16U, uint8_t { 0xABU });
+        QVERIFY(state.assignImportedBuffers(
+            cs,
+            tc,
+            QSize(4, 4),
+            { State::MapBuffer(16U, uint16_t { 1U }) },
+            { },
+            State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 },
+            { },
+            State::CHARACTER_MODE_BITMAP_HIRES,
+            { },
+            { dormant_screen }));
+        state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_GLOBAL);
+        state.clearUndoStack();
+
+        ClipboardPayload map_payload { };
+        map_payload.type = State::CopyRange::MAP;
+        map_payload.offset = 0;
+        map_payload.blockSize = 2;
+        map_payload.skip = 0;
+        map_payload.count = 1;
+        map_payload.sourceRowWidth = 2;
+        map_payload.mapCells = { uint16_t { 7U }, uint16_t { 8U } };
+
+        state.paste(0, map_payload);
+        QCOMPARE(state.getTileIndexFromMap(QPoint(0, 0)), 7);
+        QCOMPARE(state.getScreenColorFromMap(QPoint(0, 0)), 0xAB);
+        QCOMPARE(state.getScreenColorFromMap(QPoint(1, 0)), 0xAB);
+    }
+
+    // P2-9: swapChars, charInsertAt, charDeleteAt reject out-of-range indices in ECM
+    // before effectiveCharIndex() wraps them via & 0x3F.
+    {
+        State state;
+        state.setCharacterModeDirect(State::CHARACTER_MODE_EXTENDED_COLOR);
+        state.clearUndoStack();
+        QVERIFY(!state.swapChars(-1, 2));
+        QVERIFY(!state.swapChars(2, 256));
+        QVERIFY(!state.swapChars(2, 66)); // Same physical ECM char (2 == 66 & 0x3F).
+        state.charInsertAt(-1);
+        state.charInsertAt(256);
+        state.charDeleteAt(-5);
+        state.charDeleteAt(300);
+        QCOMPARE(state.getUndoStack()->count(), 0);
+    }
+
+    // P2-10: PaintMapCellsCommand::mergeWith rejects merges with different command text
+    // or _restoreScreenColors flags.
+    {
+        State state(QString(), QSize(8, 8));
+        state.clearUndoStack();
+        const std::vector<State::MapCellEdit> edit_a {
+            State::MapCellEdit { QPoint(0, 0), uint16_t { 3U }, false, State::TILE_COLORS_DEFAULT, false, State::kDefaultScreenColor }
+        };
+        const std::vector<State::MapCellEdit> edit_b {
+            State::MapCellEdit { QPoint(1, 0), uint16_t { 4U }, false, State::TILE_COLORS_DEFAULT, false, State::kDefaultScreenColor }
+        };
+        state.mapPaintCells(edit_a, true, QStringLiteral("Stamp"));
+        state.mapPaintCells(edit_b, true, QStringLiteral("Stamp"));
+        QCOMPARE(state.getUndoStack()->count(), 1);
+
+        const std::vector<State::MapCellEdit> edit_c {
+            State::MapCellEdit { QPoint(2, 0), uint16_t { 5U }, false, State::TILE_COLORS_DEFAULT, false, State::kDefaultScreenColor }
+        };
+        state.mapPaintCells(edit_c, true, QStringLiteral("Terrain"));
+        QCOMPARE(state.getUndoStack()->count(), 2);
+
+        state.setCharacterModeDirect(State::CHARACTER_MODE_BITMAP_HIRES);
+        const std::vector<State::MapCellEdit> edit_d {
+            State::MapCellEdit { QPoint(3, 0), uint16_t { 6U }, false, State::TILE_COLORS_DEFAULT, false, State::kDefaultScreenColor }
+        };
+        state.mapPaintCells(edit_d, true, QStringLiteral("Terrain"));
+        QCOMPARE(state.getUndoStack()->count(), 3);
+    }
+
+    // P2-12: CropMapCommand on heterogeneous maps snapshots only the active map and
+    // restores via _restoreSingleMap() even when the crop makes all maps equal-sized.
+    {
+        State state(QString(), QSize(40, 25));
+        state.mapAdd();
+        state.setActiveMapSize(QSize(20, 10));
+        state.mapPaint(QPoint(3, 4), 42, false);
+        state.colorMapPaint(QPoint(3, 4), 9);
+
+        state.setMapIndex(0);
+        state.mapPaint(QPoint(5, 6), 17, false);
+        state.clearUndoStack();
+
+        state.mapCrop(QRect(0, 0, 20, 10));
+        QCOMPARE(state.getMapCount(), 2);
+        QCOMPARE(state.getMapSize(0), QSize(20, 10));
+        QCOMPARE(state.getMapSize(1), QSize(20, 10));
+        QCOMPARE(state.getTileIndexFromMap(0, QPoint(5, 6)), 17);
+        QCOMPARE(state.getTileIndexFromMap(1, QPoint(3, 4)), 42);
+        QCOMPARE(state.getColorFromMap(1, QPoint(3, 4)), 9);
+
+        state.undo();
+        QCOMPARE(state.getMapCount(), 2);
+        QCOMPARE(state.getMapSize(0), QSize(40, 25));
+        QCOMPARE(state.getMapSize(1), QSize(20, 10));
+        QCOMPARE(state.getTileIndexFromMap(0, QPoint(5, 6)), 17);
+        QCOMPARE(state.getTileIndexFromMap(1, QPoint(3, 4)), 42);
+        QCOMPARE(state.getColorFromMap(1, QPoint(3, 4)), 9);
+
+        state.redo();
+        QCOMPARE(state.getMapCount(), 2);
+        QCOMPARE(state.getMapSize(0), QSize(20, 10));
+        QCOMPARE(state.getMapSize(1), QSize(20, 10));
+        QCOMPARE(state.getTileIndexFromMap(1, QPoint(3, 4)), 42);
+        QCOMPARE(state.getColorFromMap(1, QPoint(3, 4)), 9);
+    }
+
+    // Wave 4 prep: per-point tilePaintPixels() merges consecutive strokes across a
+    // PER_CHAR_DEF Multicolor/Hi-Res seam into one undo command without macros.
+    {
+        State state;
+        state.resetCharsetBuffer();
+        state.setCharacterModeDirect(State::CHARACTER_MODE_MULTICOLOR);
+        state.setForegroundColorModeDirect(State::FOREGROUND_COLOR_PER_CHAR_DEF);
+        QVERIFY(state.setTilePropertiesDirect(
+            State::TileProperties { QSize(2, 1), 1, State::TILE_LAYOUT_FORMULA, 0 }));
+        state.setCharColorDirect(0, 10U); // >= 8 -> Multicolor sub-char
+        state.setCharColorDirect(1, 2U); // < 8 -> Hi-Res sub-char
+        state.clearUndoStack();
+
+        const State::CharsetBuffer original = state.charset();
+        state.tilePaintPixels(
+            0,
+            std::vector<State::TilePixelPenEdit> {
+                { QPoint(0, 0), State::PEN_MULTICOLOR1 },
+                { QPoint(8, 0), State::PEN_FOREGROUND },
+            },
+            false);
+        state.tilePaintPixels(
+            0,
+            std::vector<State::TilePixelPenEdit> {
+                { QPoint(2, 0), State::PEN_MULTICOLOR2 },
+                { QPoint(9, 0), State::PEN_FOREGROUND },
+            },
+            true);
+        QCOMPARE(state.getUndoStack()->count(), 1);
+        QCOMPARE(state.charset()[0U], uint8_t { 0x60U });
+        QCOMPARE(state.charset()[8U], uint8_t { 0xC0U });
+
+        // Non-mergeable follow-up starts a new undo command.
+        state.tilePaintPixels(
+            0,
+            std::vector<State::TilePixelPenEdit> {
+                { QPoint(10, 0), State::PEN_FOREGROUND },
+            },
+            false);
+        QCOMPARE(state.getUndoStack()->count(), 2);
+        QCOMPARE(state.charset()[8U], uint8_t { 0xE0U });
+
+        state.undo();
+        QCOMPARE(state.charset()[0U], uint8_t { 0x60U });
+        QCOMPARE(state.charset()[8U], uint8_t { 0xC0U });
+
+        state.undo();
+        QCOMPARE(state.charset(), original);
+
+        state.redo();
+        QCOMPARE(state.charset()[0U], uint8_t { 0x60U });
+        QCOMPARE(state.charset()[8U], uint8_t { 0xC0U });
+
+        state.redo();
+        QCOMPARE(state.charset()[8U], uint8_t { 0xE0U });
+    }
 }
 
 QTEST_GUILESS_MAIN(TestStateAndCommands)

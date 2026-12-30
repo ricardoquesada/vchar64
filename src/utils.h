@@ -24,8 +24,8 @@ limitations under the License.
 
 class State;
 
-// Maps a printable ASCII code to a C64 screen code, probing the active charset
-// if needed.
+// Maps a printable ASCII code to a screen code using `state`'s active key map
+// (or the default C64 Upper/Graphics or Atari 8-bit ATASCII mapping).
 [[nodiscard]] quint8 utilsAsciiToScreenCode(const State* state, quint8 ascii);
 
 // Maps a printable ASCII code to its standard Commodore 8-bit PETSCII screen
