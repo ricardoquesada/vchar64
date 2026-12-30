@@ -59,7 +59,7 @@ Before writing a decoder, check these four architectural gates:
    `CHARACTER_MODE_BITMAP_MULTICOLOR`, `CHARACTER_MODE_BITMAP_HIRES`). **Never
    promote a Character Mode game to `CHARACTER_MODE_BITMAP_MULTICOLOR`.**
    - **Multiple charsets across levels or rooms (supported natively via
-     `BNKS` v2, up to `64` banks):** VChar64 supports independent per-bank
+     `BNKS` v2, up to `128` banks):** VChar64 supports independent per-bank
      charsets, `CHCL` colors, graphics modes, and tilesets in a **single**
      `.vchar64proj` — assign banks per map via `MBNK` (*Commando*, *Wonder
      Boy*, *Bubble Bobble*, *Rick Dangerous*, *Impossible Mission*, *Ghosts'n
@@ -122,8 +122,8 @@ Grids).
 | :--- | :--- | :--- |
 | Single native Character Mode charset (`<= 256` chars, static or runtime-patched, with `$D021–$D024` per map or per room) | `CHARACTER_MODE_MULTICOLOR` (or `HI_RES`/`ECM`) + `MCOL` and/or `RCOL` | *Giana Sisters*, *Boulder Dash*, *H.E.R.O.*, *Pitfall II* (`RCOL`), *1943* (`MCOL`), *Rescuing Orc* (`CHCL` + `ROOM`) |
 | Single native Character Mode charset with `2×2` metatiles and `<= 256` unique `(glyph, color)` pairs | `CHARACTER_MODE_MULTICOLOR` + `TILE_LAYOUT_ARBITRARY` (`2×2`) + `FOREGROUND_COLOR_PER_CHAR_DEF` (`CHCL`) + `MCOL` | *Super Mario Bros. 64* (`230` pairs, `102` `2×2` tiles, `34` maps) |
-| Multi-charset discrete stages / multimaps (`2..64` charsets/tilesets across levels or screens) | Native Character Mode + **`BNKS` (v2) + `MBNK` + `MCOL`** | *Commando*, *Wonder Boy*, *Bubble Bobble*, *Rick Dangerous*, *Impossible Mission*, *Ghosts'n Goblins Arcade*, *Maniac Mansion*, *Zak McKracken* |
-| Multi-charset connected Room Grid (`2..64` charsets/tilesets across rooms in one world) | Native Character Mode + **`BNKS` (v2) + `RBNK` + `RCOL` + `ROOM`** | *Bruce Lee*, *Antiriad*, *Cauldron II*, *Sherwood Forest* |
+| Multi-charset discrete stages / multimaps (`2..128` charsets/tilesets across levels or screens) | Native Character Mode + **`BNKS` (v2) + `MBNK` + `MCOL`** | *Commando*, *Wonder Boy*, *Bubble Bobble*, *Rick Dangerous*, *Impossible Mission*, *Ghosts'n Goblins Arcade*, *Maniac Mansion*, *Zak McKracken* |
+| Multi-charset connected Room Grid (`2..128` charsets/tilesets across rooms in one world) | Native Character Mode + **`BNKS` (v2) + `RBNK` + `RCOL` + `ROOM`** | *Bruce Lee*, *Antiriad*, *Cauldron II*, *Sherwood Forest* |
 | Native Bitmap Multicolor (`$D011` `BMM=1`, `$D016` `MCM=1`) with reusable tile/room cells (`<= 4,096` unique 8×8 cells) | `CHARACTER_MODE_BITMAP_MULTICOLOR` + `FOREGROUND_COLOR_PER_CHAR` or `GLOBAL` (+ `RCOL` / `MSCR`) | *Zorro* (`RCOL`), *The Goonies*, *Lode Runner* |
 
 **Room Grid (`ROOM`) Rule:** Enable Room Grid **only** for spatially

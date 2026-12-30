@@ -6529,6 +6529,38 @@ void StateImportTest::testPonytailAuditV6AnimClampingAndLargeBnksBudget()
         QCOMPARE(reloaded.maxTilesForBank(17), State::kMaxArbitraryTiles);
     }
 
+    // 1b. Full kMaxCharsetBanks (128 banks) round-trip save/load + cap enforcement.
+    {
+        QCOMPARE(State::kMaxCharsetBanks, 128);
+        State max_bank_state;
+        max_bank_state.setCharacterModeDirect(State::CHARACTER_MODE_MULTICOLOR);
+        max_bank_state.setMapSize(QSize(4, 4));
+        for (int bank_index = 1; bank_index < State::kMaxCharsetBanks; ++bank_index) {
+            QCOMPARE(max_bank_state.addCharsetBank(QStringLiteral("Bank %1").arg(bank_index)), bank_index);
+        }
+        QCOMPARE(max_bank_state.bankCount(), State::kMaxCharsetBanks);
+        QCOMPARE(max_bank_state.addCharsetBank(QStringLiteral("OverflowBank")), -1);
+        max_bank_state.setActiveBankIndex(State::kMaxCharsetBanks - 1);
+        State::CharsetBuffer last_bank_charset(static_cast<size_t>(State::CHAR_BUFFER_SIZE), 0U);
+        last_bank_charset[0] = uint8_t { 0xA5U };
+        max_bank_state.setCharsetBytes(last_bank_charset.data(), last_bank_charset.size());
+        max_bank_state.setMapBankIndex(0, State::kMaxCharsetBanks - 1);
+
+        QTemporaryDir temp_dir;
+        QVERIFY(temp_dir.isValid());
+        const QString path = temp_dir.filePath(QStringLiteral("max_128_banks.vchar64proj"));
+        const vchar64::Result<void> saved = max_bank_state.saveProject(path);
+        QVERIFY2(saved.isOk(), qPrintable(saved.isOk() ? QString() : saved.error().detail));
+
+        State reloaded;
+        const vchar64::Result<vchar64::ImportReport> loaded = reloaded.openFile(path);
+        QVERIFY2(loaded.isOk(), qPrintable(loaded.isOk() ? QString() : loaded.error().detail));
+        QCOMPARE(reloaded.bankCount(), State::kMaxCharsetBanks);
+        QCOMPARE(reloaded.bankName(State::kMaxCharsetBanks - 1), QStringLiteral("Bank 127"));
+        QCOMPARE(reloaded.mapBankIndex(0), State::kMaxCharsetBanks - 1);
+        QCOMPARE(reloaded.getCharsetBufferForBank(State::kMaxCharsetBanks - 1)[0], uint8_t { 0xA5U });
+    }
+
     // 2. #6: Crafted v6 ANIM chunk with out-of-range bankIndex and frame.tileIndex is clamped on load.
     {
         State baseline;

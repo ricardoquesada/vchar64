@@ -90,7 +90,7 @@ Write sections in this **exact** order immediately after the 48-byte header:
 | `MCOL` | `uint8 version=1`, `uint16 LE num_maps`, then `num_maps` × `6` bytes: `(enabled, bg, mc1, mc2, fg, bg3)` | Exact `State::Pen` order: `0=BG, 1=MC1, 2=MC2, 3=FG, 4=BG3`. Set `enabled=0` when identical to base header colors. |
 | `RCOL` | `uint8 version=1`, `uint32 LE count`, then `count` × `10` bytes: `struct.pack("<HHBBBBBB", map_index, room_index, enabled, bg, mc1, mc2, fg, bg3)` | Sparse per-room VIC-II color overrides. `room_index = (cell_y // room_h) * rooms_x + (cell_x // room_w)`. |
 | `ROOM` | `uint8 version=1`, `uint8 enabled`, `uint16 LE room_w`, `uint16 LE room_h`, `uint8 show_indices` | Only emit for spatially connected multi-room Room Grid worlds. |
-| `BNKS` | **v2 Multi-Bank Charsets/Tilesets** (`1..64` banks — see §3.1 below) | Bank 0 assets live in the primary v6 body + Bank-0 chunks; `BNKS` stores all bank names (`0..N-1`) plus full independent assets for banks `1..N-1`. |
+| `BNKS` | **v2 Multi-Bank Charsets/Tilesets** (`1..128` banks — see §3.1 below) | Bank 0 assets live in the primary v6 body + Bank-0 chunks; `BNKS` stores all bank names (`0..N-1`) plus full independent assets for banks `1..N-1`. |
 | `MBNK` | `uint8 version=1`, `uint16 LE count`, then `count` × `uint8 bank_index` | Per-map default bank index (`0..bank_count-1`). |
 | `RBNK` | `uint8 version=1`, `uint32 LE count`, then `count` × `5` bytes: `struct.pack("<HHB", map_index, room_index, bank_index)` | Sparse per-room bank override inside a Room Grid (overrides map's default bank for `room_index`). |
 | `MSCR` | `uint8 version=1`, `uint16 LE entry_count`, then strictly increasing `(uint16 LE map_index, w*h bytes)` | Sparse per-map Bitmap Screen RAM color planes when a multi-bank project mixes Text and Bitmap banks. |
@@ -104,12 +104,12 @@ Other optional v6 chunks supported by `stateimport.cpp` / `stateexport.cpp`:
 ### 3.1 `BNKS` (Version 2) Binary Layout
 
 Verified against `ParseCharsetBanksChunk()` in `src/stateimport.cpp` and
-`BuildCharsetBanksChunkPayload()` in `src/stateexport.cpp` (`kMaxCharsetBanks = 64`):
+`BuildCharsetBanksChunkPayload()` in `src/stateexport.cpp` (`kMaxCharsetBanks = 128`):
 
 ```python
 # Header:
 #   version    : uint8 (MUST be 2)
-#   bank_count : uint8 (1..64)
+#   bank_count : uint8 (1..128)
 #
 # Bank names for ALL banks b = 0..bank_count-1:
 #   name_len   : uint16 LE (<= 256)

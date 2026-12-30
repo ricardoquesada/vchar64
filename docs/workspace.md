@@ -131,7 +131,7 @@ Room Grid (`5×4` rooms, `40×11` tiles per room) in [`examples/game_bruce_lee_w
 
 ## Shared Charset / Tileset Banks (All 5 VIC-II Modes)
 
-A single `.vchar64proj` v6 project can hold up to **64 independent Charset/Tileset Banks** (`Bank 0` through `Bank 63`) across all 5 VIC-II modes (**Hi-Res**, **Multicolor**, **Extended Color**, **Bitmap Hi-Res**, and **Bitmap Multicolor**). Each bank owns its own name, video mode, foreground color mode, tile geometry (`1×1..32×32`, Formulaic or Arbitrary), charset or bitmap glyphs (`256`/`64` chars in Text/ECM, up to `4,096` cells in Bitmap), tile colors/tags/names, per-character colors (`CHCL`), and character materials (`CHMT`). One project can mix Text and Bitmap banks (for example, a Bitmap Multicolor title screen map alongside Text Multicolor level maps).
+A single `.vchar64proj` v6 project can hold up to **128 independent Charset/Tileset Banks** (`Bank 0` through `Bank 127`) across all 5 VIC-II modes (**Hi-Res**, **Multicolor**, **Extended Color**, **Bitmap Hi-Res**, and **Bitmap Multicolor**). Each bank owns its own name, video mode, foreground color mode, tile geometry (`1×1..32×32`, Formulaic or Arbitrary), charset or bitmap glyphs (`256`/`64` chars in Text/ECM, up to `4,096` cells in Bitmap), tile colors/tags/names, per-character colors (`CHCL`), and character materials (`CHMT`). One project can mix Text and Bitmap banks (for example, a Bitmap Multicolor title screen map alongside Text Multicolor level maps).
 
 Banks resolve with the same 3-tier cascade as per-room palettes: **`Room override -> Map bank -> Bank 0`**. Within a Room Grid map, room bank overrides filter to banks compatible with that map's default bank (matching video mode, foreground color mode, and tile size).
 

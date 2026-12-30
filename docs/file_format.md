@@ -515,12 +515,12 @@ Stores the active [Text Mode Key Map](hardware_and_keymaps.md#part-3-text-mode-k
 
 ### `BNKS` — Shared Charset / Tileset Banks
 
-Stores up to `64` shared Charset/Tileset banks across all 5 VIC-II modes (`Hi-Res`, `Multicolor`, `ECM`, `Bitmap Hi-Res`, and `Bitmap Multicolor`). **Bank `0`** always lives in the primary v6 body (along with its `CHCL`/`CHMT`/`TLTG`/`TLNM` chunks). `"BNKS"` carries all bank names (`0..bank_count - 1`) and full asset payloads for **Banks `1..bank_count - 1`** (max payload `128 MiB`):
+Stores up to `128` shared Charset/Tileset banks across all 5 VIC-II modes (`Hi-Res`, `Multicolor`, `ECM`, `Bitmap Hi-Res`, and `Bitmap Multicolor`). **Bank `0`** always lives in the primary v6 body (along with its `CHCL`/`CHMT`/`TLTG`/`TLNM` chunks). `"BNKS"` carries all bank names (`0..bank_count - 1`) and full asset payloads for **Banks `1..bank_count - 1`** (max payload `128 MiB`):
 
 | Field | Type | Description |
 | :--- | :--- | :--- |
 | `version` | `u8` | `2` (current writer; `StateImport` also reads legacy `version == 1` Character-mode banks that inherit Bank `0`'s video mode, color mode, and tile properties). |
-| `bank_count` | `u8` | Total banks in project (`1..64`). |
+| `bank_count` | `u8` | Total banks in project (`1..128`). |
 | `names[bank_count]` | repeated | Bank `0..bank_count - 1` names: `u16 LE utf8_len` + `utf8_len` UTF-8 bytes (clamped to `64` chars). |
 | `banks[bank_count - 1]` | repeated | Asset records for Banks `1..bank_count - 1` (layout below). |
 

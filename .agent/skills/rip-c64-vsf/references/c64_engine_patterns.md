@@ -46,7 +46,7 @@ Lessons extracted from reverse-engineering 17 C64 VICE snapshots for VChar64.
 ### D. Multi-Charset Connected Worlds & Runtime Character Patching (`BNKS` + `RBNK`)
 - **Single-bank runtime patching (`<= 256` chars total):** *Super Mario Bros.
   64* (`230 <= 256` chars in one native `CHARACTER_MODE_MULTICOLOR` bank).
-- **Multi-charset connected Room Grid worlds (`2..64` banks):** Games where
+- **Multi-charset connected Room Grid worlds (`2..128` banks):** Games where
   different rooms switch `$D018` across multiple distinct charsets or assemble
   per-room dynamic charsets from a master pool (*Bruce Lee* `3` banks,
   *Antiriad* `2` banks `$7000/$7800`, *Cauldron II* `11` banks from

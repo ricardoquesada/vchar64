@@ -214,7 +214,7 @@ public:
     // payload, covering up to 255 maps of max entities and trigger zones.
     static constexpr uint32_t kMaxEntityMetadataChunkBytes = 32U * 1024U * 1024U;
     // Upper bound (128 MiB) for a trailing v6 `"BNKS"` multi-bank
-    // charset/tileset chunk payload (up to 64 heterogeneous banks, including
+    // charset/tileset chunk payload (up to 128 heterogeneous banks, including
     // Bitmap tile tables).
     static constexpr uint32_t kMaxBanksMetadataChunkBytes = 128U * 1024U * 1024U;
     // Upper bound (64 MiB + 4 KiB) for a trailing v6 `"MSCR"` sparse per-map

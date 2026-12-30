@@ -689,9 +689,9 @@ public:
     static constexpr size_t kMaxMapCells = 4096ULL * 4096ULL;
     // Maximum number of maps (levels/rooms) per project (255).
     static constexpr int kMaxMaps = 255;
-    // Maximum number of self-contained Charset/Tileset banks per project (64
+    // Maximum number of self-contained Charset/Tileset banks per project (128
     // banks across all Text, ECM, and Bitmap modes).
-    static constexpr int kMaxCharsetBanks = 64;
+    static constexpr int kMaxCharsetBanks = 128;
     // Maximum UTF-16 character length stored for a custom Charset Bank name.
     static constexpr int kMaxBankNameLength = 64;
     // Maximum UTF-16 character length stored for a custom map name.
