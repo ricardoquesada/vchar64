@@ -94,8 +94,8 @@ struct VICESnapshotC128Mem {
     uint8_t ram[4 * 65536];
 };
 
-// Packed CIA2 module payload (39 bytes in v1.1+; ora & 0x03 selects the 16 KiB
-// VIC-II bank).
+// Packed CIA2 module payload (41 bytes in v1.1+, 37 bytes in v1.0; ora & 0x03
+// selects the 16 KiB VIC-II bank).
 struct VICESnapshotCIA2 {
     uint8_t ora;
     uint8_t orb;
@@ -130,6 +130,7 @@ struct VICESnapshotCIA2 {
     uint16_t tastate;
     uint16_t tbstate;
 };
+static_assert(sizeof(VICESnapshotCIA2) == 41, "Invalid VICESnapshotCIA2 size");
 
 // Packed VIC-II module payload providing 1 KiB Color RAM (color_ram) and 64
 // $D000 registers (registers).

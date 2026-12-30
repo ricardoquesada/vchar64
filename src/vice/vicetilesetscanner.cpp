@@ -132,6 +132,16 @@ constexpr std::array<vchar64::vice::ViceTileLayout, 3> kInterleavedTileLayouts {
     }
 
     const size_t pattern_count = std::min<size_t>(top_blocks.size(), 8U);
+    // Heap-allocated 65,537-entry table mapping each RAM byte to the first
+    // excluded address at or after it (or kRamSizeBytes if none), avoiding
+    // large stack allocations on QThreadPool workers.
+    std::vector<int> next_excluded(static_cast<size_t>(kRamSizeBytes) + 1U, kRamSizeBytes);
+    for (int byte_offset = kRamSizeBytes - 1; byte_offset >= 0; --byte_offset) {
+        next_excluded[static_cast<size_t>(byte_offset)] = (excluded[static_cast<size_t>(byte_offset)] != 0U)
+            ? byte_offset
+            : next_excluded[static_cast<size_t>(byte_offset + 1)];
+    }
+
     int best_matched_blocks = 0;
     int best_table_start = -1;
     int best_table_count = 0;
@@ -150,9 +160,15 @@ constexpr std::array<vchar64::vice::ViceTileLayout, 3> kInterleavedTileLayouts {
         // Collect (address, pattern_id) hits across unexcluded RAM.
         std::vector<std::pair<int, int>> hits;
         for (size_t pattern_index = 0U; pattern_index < patterns.size(); ++pattern_index) {
+            if (IsCanceled(cancel_flag)) {
+                return std::nullopt;
+            }
             const std::vector<uint8_t>& pattern = patterns[pattern_index];
             const uint8_t first_byte = pattern[0];
             for (int address = 0x0800; address + tile_area <= kRamSizeBytes; ++address) {
+                if ((address & 0x3FF) == 0 && IsCanceled(cancel_flag)) {
+                    return std::nullopt;
+                }
                 if (excluded[static_cast<size_t>(address)] != 0U || ram_64k[address] != first_byte) {
                     continue;
                 }
@@ -174,55 +190,101 @@ constexpr std::array<vchar64::vice::ViceTileLayout, 3> kInterleavedTileLayouts {
         }
         std::sort(hits.begin(), hits.end());
 
-        // Sliding window of up to 256 tiles (`256 * tile_area` bytes) with matching phase.
+        // Partition sorted hits by phase (`address % tile_area`) so each phase
+        // runs an O(hits) two-pointer sliding window without cross-phase scans.
+        std::vector<std::vector<std::pair<int, int>>> phase_hits(static_cast<size_t>(tile_area));
+        for (const std::pair<int, int>& hit : hits) {
+            phase_hits[static_cast<size_t>(hit.first % tile_area)].push_back(hit);
+        }
+
+        // Track per-layout best (tie-breaking equal matched counts by lowest
+        // anchor address within a layout, while preserving first-layout wins
+        // across layouts).
         const int max_window_bytes = std::min(256 * tile_area, 4096);
-        for (size_t start_index = 0U; start_index < hits.size(); ++start_index) {
-            const int anchor_address = hits[start_index].first;
-            const int phase = anchor_address % tile_area;
-            std::array<bool, 8> seen_patterns { };
+        int layout_best_matched_blocks = 0;
+        int layout_best_anchor = -1;
+        int layout_best_table_start = -1;
+        int layout_best_table_count = 0;
+
+        for (const std::vector<std::pair<int, int>>& bucket : phase_hits) {
+            if (bucket.size() < 3U) {
+                continue;
+            }
+            std::array<int, 8> pattern_counts { };
             int distinct_matched = 0;
-            int max_hit_address = anchor_address;
+            size_t right = 0U;
 
-            for (size_t probe_index = start_index; probe_index < hits.size(); ++probe_index) {
-                const int candidate_address = hits[probe_index].first;
-                if (candidate_address - anchor_address >= max_window_bytes) {
-                    break;
+            for (size_t left = 0U; left < bucket.size(); ++left) {
+                if ((left & 0x3FFU) == 0U && IsCanceled(cancel_flag)) {
+                    return std::nullopt;
                 }
-                if ((candidate_address % tile_area) != phase) {
-                    continue;
+                const int anchor_address = bucket[left].first;
+                const int max_clean_end = next_excluded[static_cast<size_t>(anchor_address)];
+                if (right < left) {
+                    right = left;
                 }
-                const size_t pattern_id = static_cast<size_t>(hits[probe_index].second);
-                if (!seen_patterns[pattern_id]) {
-                    seen_patterns[pattern_id] = true;
-                    ++distinct_matched;
+                while (right < bucket.size()) {
+                    const int candidate_address = bucket[right].first;
+                    if (candidate_address - anchor_address >= max_window_bytes
+                        || candidate_address + tile_area > max_clean_end) {
+                        break;
+                    }
+                    const size_t pattern_id = static_cast<size_t>(bucket[right].second);
+                    if (pattern_counts[pattern_id] == 0) {
+                        ++distinct_matched;
+                    }
+                    ++pattern_counts[pattern_id];
+                    ++right;
                 }
-                max_hit_address = candidate_address;
-            }
 
-            if (distinct_matched >= 3 && distinct_matched > best_matched_blocks) {
-                // Align start back to nearest 16-byte or 256-byte boundary if clean,
-                // otherwise use anchor_address.
-                int table_start = anchor_address;
-                const int page_start = anchor_address & ~0xFF;
-                if (page_start >= 0x0800
-                    && ((anchor_address - page_start) % tile_area) == 0
-                    && (anchor_address - page_start) <= 32 * tile_area
-                    && (((max_hit_address - page_start) / tile_area) + 1) <= 256
-                    && !OverlapsExcluded(excluded, page_start, (max_hit_address + tile_area) - page_start)) {
-                    table_start = page_start;
+                if (right > left
+                    && distinct_matched >= 3
+                    && (distinct_matched > layout_best_matched_blocks
+                        || (distinct_matched == layout_best_matched_blocks
+                            && (layout_best_anchor < 0 || anchor_address < layout_best_anchor)))) {
+                    const int max_hit_address = bucket[right - 1U].first;
+                    // Align start back to nearest 256-byte boundary if clean,
+                    // otherwise use anchor_address.
+                    int table_start = anchor_address;
+                    const int page_start = anchor_address & ~0xFF;
+                    if (page_start >= 0x0800
+                        && ((anchor_address - page_start) % tile_area) == 0
+                        && (anchor_address - page_start) <= 32 * tile_area
+                        && (((max_hit_address - page_start) / tile_area) + 1) <= 256
+                        && !OverlapsExcluded(excluded, page_start, (max_hit_address + tile_area) - page_start)) {
+                        table_start = page_start;
+                    }
+                    const int span_tiles = ((max_hit_address - table_start) / tile_area) + 1;
+                    if (!OverlapsExcluded(excluded, table_start, span_tiles * tile_area)) {
+                        const int first_excluded_after_start = next_excluded[static_cast<size_t>(table_start)];
+                        const int available_bytes = first_excluded_after_start - table_start;
+                        const int max_fitting_tiles = std::min(256, available_bytes / tile_area);
+                        if (max_fitting_tiles >= span_tiles && max_fitting_tiles >= 1) {
+                            const int min_tiles = std::min(16, max_fitting_tiles);
+                            const int rounded_tiles = std::clamp(span_tiles, min_tiles, max_fitting_tiles);
+                            layout_best_matched_blocks = distinct_matched;
+                            layout_best_anchor = anchor_address;
+                            layout_best_table_start = table_start;
+                            layout_best_table_count = rounded_tiles;
+                        }
+                    }
                 }
-                const int span_tiles = ((max_hit_address - table_start) / tile_area) + 1;
-                const int max_fitting_tiles = std::min(256, (kRamSizeBytes - table_start) / tile_area);
-                if (max_fitting_tiles < span_tiles || max_fitting_tiles < 1) {
-                    continue;
+
+                if (right > left) {
+                    const size_t leaving_pattern = static_cast<size_t>(bucket[left].second);
+                    --pattern_counts[leaving_pattern];
+                    if (pattern_counts[leaving_pattern] == 0) {
+                        --distinct_matched;
+                    }
                 }
-                const int min_tiles = std::min(16, max_fitting_tiles);
-                const int rounded_tiles = std::clamp(span_tiles, min_tiles, max_fitting_tiles);
-                best_matched_blocks = distinct_matched;
-                best_table_start = table_start;
-                best_table_count = rounded_tiles;
-                best_layout = layout;
             }
+        }
+
+        if (layout_best_matched_blocks > best_matched_blocks) {
+            best_matched_blocks = layout_best_matched_blocks;
+            best_table_start = layout_best_table_start;
+            best_table_count = layout_best_table_count;
+            best_layout = layout;
         }
     }
 
@@ -1862,38 +1924,52 @@ void SearchAxisForViewportHits(
 }
 
 // Evaluates horizontal visual seam similarity between two flat-catalog tiles.
+// Masks glyph indices to 6 bits (`& 0x3F`) in Extended Color Mode because bits
+// 6..7 encode background color selectors rather than glyph indices.
 [[nodiscard]] SeamMatch FlatTileHorizontalSeam(
     const ScreenAnchoredTileCatalog& catalog,
     int left_tile,
     int right_tile,
-    const vchar64::vice::CharsetSeamLuts& seam_luts) noexcept
+    const vchar64::vice::CharsetSeamLuts& seam_luts,
+    bool is_ecm) noexcept
 {
     const int tile_width = catalog.tile_width;
     const int tile_height = catalog.tile_height;
     const int tile_area = catalog.tile_area;
     SeamMatch match;
     for (int sub_y = 0; sub_y < tile_height; ++sub_y) {
-        const uint8_t left_char = catalog.flat_tiles[static_cast<size_t>(left_tile * tile_area + sub_y * tile_width + (tile_width - 1))];
-        const uint8_t right_char = catalog.flat_tiles[static_cast<size_t>(right_tile * tile_area + sub_y * tile_width)];
+        uint8_t left_char = catalog.flat_tiles[static_cast<size_t>(left_tile * tile_area + sub_y * tile_width + (tile_width - 1))];
+        uint8_t right_char = catalog.flat_tiles[static_cast<size_t>(right_tile * tile_area + sub_y * tile_width)];
+        if (is_ecm) {
+            left_char = static_cast<uint8_t>(left_char & 0x3FU);
+            right_char = static_cast<uint8_t>(right_char & 0x3FU);
+        }
         AccumulateSeamSample(seam_luts.hSeam, left_char, right_char, match);
     }
     return match;
 }
 
 // Evaluates vertical visual seam similarity between two flat-catalog tiles.
+// Masks glyph indices to 6 bits (`& 0x3F`) in Extended Color Mode because bits
+// 6..7 encode background color selectors rather than glyph indices.
 [[nodiscard]] SeamMatch FlatTileVerticalSeam(
     const ScreenAnchoredTileCatalog& catalog,
     int top_tile,
     int bottom_tile,
-    const vchar64::vice::CharsetSeamLuts& seam_luts) noexcept
+    const vchar64::vice::CharsetSeamLuts& seam_luts,
+    bool is_ecm) noexcept
 {
     const int tile_width = catalog.tile_width;
     const int tile_height = catalog.tile_height;
     const int tile_area = catalog.tile_area;
     SeamMatch match;
     for (int sub_x = 0; sub_x < tile_width; ++sub_x) {
-        const uint8_t top_char = catalog.flat_tiles[static_cast<size_t>(top_tile * tile_area + (tile_height - 1) * tile_width + sub_x)];
-        const uint8_t bottom_char = catalog.flat_tiles[static_cast<size_t>(bottom_tile * tile_area + sub_x)];
+        uint8_t top_char = catalog.flat_tiles[static_cast<size_t>(top_tile * tile_area + (tile_height - 1) * tile_width + sub_x)];
+        uint8_t bottom_char = catalog.flat_tiles[static_cast<size_t>(bottom_tile * tile_area + sub_x)];
+        if (is_ecm) {
+            top_char = static_cast<uint8_t>(top_char & 0x3FU);
+            bottom_char = static_cast<uint8_t>(bottom_char & 0x3FU);
+        }
         AccumulateSeamSample(seam_luts.vSeam, top_char, bottom_char, match);
     }
     return match;
@@ -1905,6 +1981,83 @@ enum class CodePageCheck {
     kReject,
 };
 
+// Heap-allocated 64 KiB prefix sums enabling O(1) strip validity and all-zero
+// checks inside Stage 5 (`CheckMapStripValid`) without stressing QThreadPool
+// worker stacks.
+struct StripPrefixSums {
+    // 1-byte cell prefix sums over byte addresses [0..65536] (65,537 entries).
+    std::vector<int> invalid_allow_code_1b;
+    std::vector<int> invalid_reject_code_1b;
+    std::vector<int> non_zero_1b;
+
+    // 2-byte LE cell prefix sums partitioned by byte-address parity
+    // (`parity 0` = even `2*k`, `parity 1` = odd `2*k + 1`, 32,769 entries each).
+    std::array<std::vector<int>, 2> invalid_allow_code_2b;
+    std::array<std::vector<int>, 2> invalid_reject_code_2b;
+    std::array<std::vector<int>, 2> non_zero_2b;
+};
+
+// Precomputes O(1) strip prefix sums once per `ExpandAndScoreViewportHits()`
+// pass for the requested cell widths (`build_1b` and/or `build_2b`).
+[[nodiscard]] StripPrefixSums BuildStripPrefixSums(
+    const uint8_t* ram_64k,
+    int tile_count,
+    const std::vector<uint8_t>& excluded,
+    const std::array<uint8_t, 256>& code_pages,
+    bool build_1b,
+    bool build_2b)
+{
+    StripPrefixSums prefix;
+    if (build_1b) {
+        const size_t count = static_cast<size_t>(kRamSizeBytes) + 1U;
+        prefix.invalid_allow_code_1b.assign(count, 0);
+        prefix.invalid_reject_code_1b.assign(count, 0);
+        prefix.non_zero_1b.assign(count, 0);
+        for (int address = 0; address < kRamSizeBytes; ++address) {
+            const bool accessible = IsRamCellAccessible(excluded, address, 1);
+            const uint16_t value = ReadMapCell(ram_64k, address, 1);
+            const bool in_code = (code_pages[static_cast<size_t>(address >> 8)] != 0U);
+            const bool invalid_allow = !accessible || (static_cast<int>(value) >= tile_count);
+            const bool invalid_reject = invalid_allow || in_code;
+            const size_t slot = static_cast<size_t>(address);
+            prefix.invalid_allow_code_1b[slot + 1U] = prefix.invalid_allow_code_1b[slot] + (invalid_allow ? 1 : 0);
+            prefix.invalid_reject_code_1b[slot + 1U] = prefix.invalid_reject_code_1b[slot] + (invalid_reject ? 1 : 0);
+            prefix.non_zero_1b[slot + 1U] = prefix.non_zero_1b[slot] + ((value != 0U) ? 1 : 0);
+        }
+    }
+    if (build_2b) {
+        constexpr size_t kHalfRamSlots = static_cast<size_t>(kRamSizeBytes / 2);
+        const size_t count = kHalfRamSlots + 1U;
+        for (size_t parity = 0U; parity < 2U; ++parity) {
+            prefix.invalid_allow_code_2b[parity].assign(count, 0);
+            prefix.invalid_reject_code_2b[parity].assign(count, 0);
+            prefix.non_zero_2b[parity].assign(count, 0);
+            for (size_t slot = 0U; slot < kHalfRamSlots; ++slot) {
+                const int address = static_cast<int>(slot * 2U + parity);
+                bool invalid_allow = true;
+                bool invalid_reject = true;
+                bool non_zero = false;
+                if (address + 2 <= kRamSizeBytes) {
+                    const bool accessible = IsRamCellAccessible(excluded, address, 2);
+                    const uint16_t value = ReadMapCell(ram_64k, address, 2);
+                    const bool in_code = (code_pages[static_cast<size_t>(address >> 8)] != 0U)
+                        || (code_pages[static_cast<size_t>((address + 1) >> 8)] != 0U);
+                    invalid_allow = !accessible || (static_cast<int>(value) >= tile_count);
+                    invalid_reject = invalid_allow || in_code;
+                    non_zero = (value != 0U);
+                }
+                prefix.invalid_allow_code_2b[parity][slot + 1U]
+                    = prefix.invalid_allow_code_2b[parity][slot] + (invalid_allow ? 1 : 0);
+                prefix.invalid_reject_code_2b[parity][slot + 1U]
+                    = prefix.invalid_reject_code_2b[parity][slot] + (invalid_reject ? 1 : 0);
+                prefix.non_zero_2b[parity][slot + 1U]
+                    = prefix.non_zero_2b[parity][slot] + (non_zero ? 1 : 0);
+            }
+        }
+    }
+    return prefix;
+}
+
 // Invariant RAM, map geometry, and mask state shared across Stage 5 strip
 // validation and boundary expansion for one verified viewport hit.
 struct MapExpansionContext {
@@ -1914,6 +2067,7 @@ struct MapExpansionContext {
     int tile_count = 0;
     const std::vector<uint8_t>& excluded;
     const std::array<uint8_t, 256>& code_pages;
+    const StripPrefixSums& strip_prefix;
 };
 
 // Validity and all-zero classification for one map strip in Stage 5.
@@ -1922,10 +2076,10 @@ struct StripCheckResult {
     bool all_zero = true;
 };
 
-// Checks whether a single `context.stride`-cell map strip at `address` is
-// in-bounds, unexcluded, within `context.tile_count`, not in a 6502 code page
-// (when `code_page_check == CodePageCheck::kReject`), and whether all cells
-// are zero.
+// Checks in O(1) whether a single `context.stride`-cell map strip at `address`
+// is in-bounds, unexcluded, within `context.tile_count`, not in a 6502 code
+// page (when `code_page_check == CodePageCheck::kReject`), and whether all
+// cells are zero.
 [[nodiscard]] StripCheckResult CheckMapStripValid(
     const MapExpansionContext& context,
     int address,
@@ -1935,26 +2089,31 @@ struct StripCheckResult {
     if (address < kMapScanStartAddress || address + strip_bytes > kRamSizeBytes) {
         return StripCheckResult { false, false };
     }
-    bool all_zero = true;
-    for (int offset = 0; offset < context.stride; ++offset) {
-        const int cell_address = address + offset * context.cell_bytes;
-        if (!IsRamCellAccessible(context.excluded, cell_address, context.cell_bytes)) {
+    if (context.cell_bytes == 1) {
+        const size_t start = static_cast<size_t>(address);
+        const size_t end = start + static_cast<size_t>(context.stride);
+        const std::vector<int>& invalid_prefix = (code_page_check == CodePageCheck::kReject)
+            ? context.strip_prefix.invalid_reject_code_1b
+            : context.strip_prefix.invalid_allow_code_1b;
+        if (invalid_prefix[end] - invalid_prefix[start] != 0) {
             return StripCheckResult { false, false };
         }
-        if (code_page_check == CodePageCheck::kReject) {
-            if (context.code_pages[static_cast<size_t>(cell_address >> 8)] != 0U
-                || (context.cell_bytes == 2 && context.code_pages[static_cast<size_t>((cell_address + 1) >> 8)] != 0U)) {
-                return StripCheckResult { false, false };
-            }
-        }
-        const uint16_t value = ReadMapCell(context.ram_64k, cell_address, context.cell_bytes);
-        if (static_cast<int>(value) >= context.tile_count) {
-            return StripCheckResult { false, false };
-        }
-        if (value != 0U) {
-            all_zero = false;
-        }
+        const bool all_zero = (context.strip_prefix.non_zero_1b[end] - context.strip_prefix.non_zero_1b[start]) == 0;
+        return StripCheckResult { true, all_zero };
     }
+
+    const size_t parity = static_cast<size_t>(address & 1);
+    const size_t slot_start = static_cast<size_t>(address >> 1);
+    const size_t slot_end = slot_start + static_cast<size_t>(context.stride);
+    const std::vector<int>& invalid_prefix = (code_page_check == CodePageCheck::kReject)
+        ? context.strip_prefix.invalid_reject_code_2b[parity]
+        : context.strip_prefix.invalid_allow_code_2b[parity];
+    if (invalid_prefix[slot_end] - invalid_prefix[slot_start] != 0) {
+        return StripCheckResult { false, false };
+    }
+    const bool all_zero = (context.strip_prefix.non_zero_2b[parity][slot_end]
+                              - context.strip_prefix.non_zero_2b[parity][slot_start])
+        == 0;
     return StripCheckResult { true, all_zero };
 }
 
@@ -2101,6 +2260,7 @@ struct WrapSeamResidues {
     const ScreenAnchoredTileCatalog& catalog,
     const vchar64::vice::CharsetSeamLuts& seam_luts,
     bool is_col_major,
+    bool is_ecm,
     int low_ram_strip_base,
     int high_ram_strip_base,
     int matched_span)
@@ -2142,8 +2302,8 @@ struct WrapSeamResidues {
                 continue;
             }
             const SeamMatch seam = is_col_major
-                ? FlatTileVerticalSeam(catalog, first_tile, second_tile, seam_luts)
-                : FlatTileHorizontalSeam(catalog, first_tile, second_tile, seam_luts);
+                ? FlatTileVerticalSeam(catalog, first_tile, second_tile, seam_luts, is_ecm)
+                : FlatTileHorizontalSeam(catalog, first_tile, second_tile, seam_luts, is_ecm);
             if (seam.edge_count > 0) {
                 const int delta_cells = (first_address - reference_address) / cell_bytes;
                 const int raw_modulo = delta_cells % stride;
@@ -2423,19 +2583,67 @@ void BuildAndDeduplicateMapDiscovery(
         return { };
     }
 
+    constexpr size_t kMaxStage5Hits = 512U;
+    std::vector<size_t> selected_hit_indices;
+    selected_hit_indices.reserve(hits.size());
+    for (size_t index = 0U; index < hits.size(); ++index) {
+        selected_hit_indices.push_back(index);
+    }
+    if (selected_hit_indices.size() > kMaxStage5Hits) {
+        auto rank_before = [&hits](size_t lhs_index, size_t rhs_index) {
+            const VerifiedViewportHit& lhs = hits[lhs_index];
+            const VerifiedViewportHit& rhs = hits[rhs_index];
+            if (lhs.match_ratio != rhs.match_ratio) {
+                return lhs.match_ratio > rhs.match_ratio;
+            }
+            if (lhs.matched_cells != rhs.matched_cells) {
+                return lhs.matched_cells > rhs.matched_cells;
+            }
+            if (lhs.stride != rhs.stride) {
+                return lhs.stride > rhs.stride;
+            }
+            return lhs_index < rhs_index;
+        };
+        std::nth_element(
+            selected_hit_indices.begin(),
+            selected_hit_indices.begin() + static_cast<std::ptrdiff_t>(kMaxStage5Hits),
+            selected_hit_indices.end(),
+            rank_before);
+        selected_hit_indices.resize(kMaxStage5Hits);
+        // Restore original discovery order so exact-tie deduplication stays deterministic.
+        std::sort(selected_hit_indices.begin(), selected_hit_indices.end());
+    }
+
     const std::array<uint8_t, 256> code_pages = BuildCodePageMask(ram_64k);
+    const bool is_ecm = (active_config.characterMode
+        == static_cast<uint8_t>(State::CHARACTER_MODE_EXTENDED_COLOR));
 
     bool has_multi_camera_hit = false;
-    for (const VerifiedViewportHit& hit : hits) {
+    bool need_1b_prefix = false;
+    bool need_2b_prefix = false;
+    for (const size_t hit_index : selected_hit_indices) {
+        const VerifiedViewportHit& hit = hits[hit_index];
+        if (hit.cell_bytes == 1) {
+            need_1b_prefix = true;
+        } else {
+            need_2b_prefix = true;
+        }
         const bool is_col_major = (hit.layout == vchar64::vice::ViceMapLayout::kColumnMajor);
         const int matched_span = is_col_major
             ? (hit.max_matched_row - hit.min_matched_row + 1)
             : (hit.max_matched_col - hit.min_matched_col + 1);
         if (hit.stride - matched_span > 0) {
             has_multi_camera_hit = true;
-            break;
         }
     }
+
+    const StripPrefixSums strip_prefix = BuildStripPrefixSums(
+        ram_64k,
+        catalog.tile_count,
+        excluded,
+        code_pages,
+        need_1b_prefix,
+        need_2b_prefix);
 
     std::unique_ptr<vchar64::vice::CharsetSeamLuts> seam_luts;
     if (has_multi_camera_hit) {
@@ -2446,12 +2654,13 @@ void BuildAndDeduplicateMapDiscovery(
     }
 
     std::vector<vchar64::vice::MapDiscovery> expanded_maps;
-    expanded_maps.reserve(hits.size());
+    expanded_maps.reserve(selected_hit_indices.size());
 
-    for (const VerifiedViewportHit& hit : hits) {
+    for (const size_t hit_index : selected_hit_indices) {
         if (IsCanceled(cancel_flag)) {
             return { };
         }
+        const VerifiedViewportHit& hit = hits[hit_index];
         const bool is_col_major = (hit.layout == vchar64::vice::ViceMapLayout::kColumnMajor);
         const int stride = hit.stride;
         const int cell_bytes = hit.cell_bytes;
@@ -2517,6 +2726,7 @@ void BuildAndDeduplicateMapDiscovery(
             .tile_count = catalog.tile_count,
             .excluded = excluded,
             .code_pages = code_pages,
+            .strip_prefix = strip_prefix,
         };
 
         WrapSeamResidues wrap_residues;
@@ -2526,6 +2736,7 @@ void BuildAndDeduplicateMapDiscovery(
                 catalog,
                 *seam_luts,
                 is_col_major,
+                is_ecm,
                 low_ram_strip_base,
                 high_ram_strip_base,
                 matched_span);
@@ -2535,6 +2746,9 @@ void BuildAndDeduplicateMapDiscovery(
         EvaluatedCamera best_clean;
         EvaluatedCamera best_any;
         for (int camera_offset = 0; camera_offset <= max_camera_offset; ++camera_offset) {
+            if ((camera_offset & 0x0F) == 0 && IsCanceled(cancel_flag)) {
+                return { };
+            }
             const EvaluatedCamera evaluated = EvaluateCameraOffset(
                 context,
                 hit,
@@ -2754,6 +2968,10 @@ struct NativeFormulaicMatch {
     const int col_in_sheet = base_char % row_stride;
     const int row_in_sheet = base_char / row_stride;
     if ((col_in_sheet % tile_width) != 0 || (row_in_sheet % tile_height) != 0) {
+        return false;
+    }
+    if (col_in_sheet + tile_width > row_stride
+        || row_in_sheet + tile_height > (char_budget / row_stride)) {
         return false;
     }
     for (int sub_y = 0; sub_y < tile_height; ++sub_y) {

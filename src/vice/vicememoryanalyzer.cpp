@@ -553,14 +553,14 @@ struct CharsetSlotMetrics {
     int stride1_total = 0;
     int stride3_same = 0;
     int stride3_total = 0;
-    for (int i = 0; i < byte_count - 3; ++i) {
-        const uint8_t current_byte = block[i];
-        const uint8_t next1 = block[i + 1];
+    for (int byte_offset = 0; byte_offset < byte_count - 3; ++byte_offset) {
+        const uint8_t current_byte = block[byte_offset];
+        const uint8_t next1 = block[byte_offset + 1];
         if (current_byte != 0U || next1 != 0U) {
             stride1_same += 8 - std::popcount(static_cast<uint8_t>(current_byte ^ next1));
             stride1_total += 8;
         }
-        const uint8_t next3 = block[i + 3];
+        const uint8_t next3 = block[byte_offset + 3];
         if (current_byte != 0U || next3 != 0U) {
             stride3_same += 8 - std::popcount(static_cast<uint8_t>(current_byte ^ next3));
             stride3_total += 8;
@@ -800,19 +800,73 @@ struct BitmapDetectionOutput {
             discovery.suggestedMulticolor = (active_vic.characterMode == static_cast<uint8_t>(State::CHARACTER_MODE_BITMAP_MULTICOLOR));
         } else {
             // Look for a 6502 cluster targeting the same 16 KiB VIC bank.
+            // Lower-half bitmaps ($4000/$8000/$C000) default Screen RAM to
+            // +$2000 so it never overlaps the 8 KiB bitmap payload.
             const uint8_t target_bank = static_cast<uint8_t>((slot_address >> 14U) & 0x03U);
-            discovery.screenRamAddress = static_cast<uint16_t>(static_cast<uint32_t>(target_bank) * 0x4000U + 0x0400U);
+            const bool is_lower_half = ((slot_address & 0x2000U) == 0U);
+            const uint32_t slot_start = static_cast<uint32_t>(slot_address);
+            const uint32_t slot_end = slot_start + static_cast<uint32_t>(kBitmapSlotBytes);
+            const uint32_t default_screen_offset = is_lower_half ? 0x2000U : 0x0400U;
+            discovery.screenRamAddress = static_cast<uint16_t>(
+                static_cast<uint32_t>(target_bank) * 0x4000U + default_screen_offset);
             discovery.suggestedMulticolor = EstimateMulticolorCharsetHint(block, 4096);
+
+            const vchar64::vice::VicRegisterCluster* best_cluster = nullptr;
+            std::optional<uint16_t> best_screen_address;
+            std::optional<uint8_t> best_mode;
+            int best_rank = 0;
             for (const vchar64::vice::VicRegisterCluster& cluster : vic_clusters) {
-                if (cluster.resolvedVicBank(active_vic.vicBank) == target_bank) {
-                    if (const std::optional<uint16_t> screen_address = cluster.resolvedScreenAddress(active_vic.vicBank)) {
-                        discovery.screenRamAddress = *screen_address;
+                if (cluster.resolvedVicBank(active_vic.vicBank) != target_bank) {
+                    continue;
+                }
+                // Skip clusters that explicitly configure a displayed text/ECM
+                // screen (DEN=1, BMM=0), while retaining screen-blanked setup
+                // clusters ($D011=$0B) whose $D018/$D016 belong to the bitmap.
+                if (cluster.d011.has_value() && ((*cluster.d011 & 0x30U) == 0x10U)) {
+                    continue;
+                }
+                std::optional<uint16_t> non_overlapping_screen;
+                if (const std::optional<uint16_t> resolved_screen = cluster.resolvedScreenAddress(active_vic.vicBank)) {
+                    const uint32_t screen_start = static_cast<uint32_t>(*resolved_screen);
+                    if (screen_start < slot_start || screen_start >= slot_end) {
+                        non_overlapping_screen = *resolved_screen;
                     }
-                    if (const std::optional<uint8_t> mode = cluster.resolvedCharacterMode()) {
-                        discovery.suggestedMulticolor = (*mode == static_cast<uint8_t>(State::CHARACTER_MODE_BITMAP_MULTICOLOR))
-                            || (*mode == static_cast<uint8_t>(State::CHARACTER_MODE_MULTICOLOR));
-                    }
-                    break;
+                }
+                const std::optional<uint8_t> resolved_mode = cluster.resolvedCharacterMode();
+                if (!non_overlapping_screen.has_value() && !resolved_mode.has_value()) {
+                    continue;
+                }
+
+                int rank = 0;
+                if (resolved_mode.has_value()
+                    && State::isBitmapMode(static_cast<State::CharacterMode>(*resolved_mode))) {
+                    rank += 8;
+                }
+                if (cluster.d018.has_value()
+                    && (((*cluster.d018 & 0x08U) != 0U) != is_lower_half)) {
+                    rank += 4;
+                }
+                if (non_overlapping_screen.has_value()) {
+                    rank += 2;
+                }
+                if (resolved_mode.has_value()) {
+                    rank += 1;
+                }
+
+                if (best_cluster == nullptr || rank > best_rank) {
+                    best_cluster = &cluster;
+                    best_screen_address = non_overlapping_screen;
+                    best_mode = resolved_mode;
+                    best_rank = rank;
+                }
+            }
+            if (best_cluster != nullptr) {
+                if (best_screen_address.has_value()) {
+                    discovery.screenRamAddress = *best_screen_address;
+                }
+                if (best_mode.has_value()) {
+                    discovery.suggestedMulticolor = (*best_mode == static_cast<uint8_t>(State::CHARACTER_MODE_BITMAP_MULTICOLOR))
+                        || (*best_mode == static_cast<uint8_t>(State::CHARACTER_MODE_MULTICOLOR));
                 }
             }
         }
@@ -1348,8 +1402,7 @@ void AttachMatchedLiveScreenMap(
     for (const vchar64::vice::TilesetDiscovery& tileset : analysis.tilesets) {
         if (tileset.charsetAddress == analysis.activeVic.charsetAddress
             && tileset.matchedLiveScreen
-            && (tileset.sourceKind == vchar64::vice::TilesetSourceKind::kFormulaicCharset
-                || tileset.sourceKind == vchar64::vice::TilesetSourceKind::kLiveScreenBlocks)) {
+            && tileset.sourceKind == vchar64::vice::TilesetSourceKind::kFormulaicCharset) {
             return &tileset;
         }
     }
@@ -1366,6 +1419,13 @@ void AttachMatchedLiveScreenMap(
                 && tileset.sourceKind == vchar64::vice::TilesetSourceKind::kRamTileTable) {
                 return &tileset;
             }
+        }
+    }
+    for (const vchar64::vice::TilesetDiscovery& tileset : analysis.tilesets) {
+        if (tileset.charsetAddress == analysis.activeVic.charsetAddress
+            && tileset.matchedLiveScreen
+            && tileset.sourceKind == vchar64::vice::TilesetSourceKind::kLiveScreenBlocks) {
+            return &tileset;
         }
     }
     for (const vchar64::vice::TilesetDiscovery& tileset : analysis.tilesets) {
@@ -1388,12 +1448,18 @@ void AttachMatchedLiveScreenMap(
 
 // Builds an upgraded live-screen tileset scene (SEUCK 5x5 blocks, native
 // Formulaic layout, live-screen arbitrary blocks, or RAM tile table paired with
-// a live-screen map) when the active VIC-II charset has a matching tileset.
+// a live-screen map) when the active VIC-II charset on RAM Bank 0 has a
+// matching tileset. Records the emitted tileset pointer in `*emitted_tileset`
+// when a scene is produced.
 [[nodiscard]] std::optional<vchar64::vice::ViceSceneDiscovery> BuildUpgradedLiveScene(
     const vchar64::vice::ViceSnapshot& snapshot,
-    const vchar64::vice::ViceAnalysisResult& analysis)
+    const vchar64::vice::ViceAnalysisResult& analysis,
+    const vchar64::vice::TilesetDiscovery** emitted_tileset)
 {
-    if (analysis.activeVic.isBitmapMode) {
+    if (emitted_tileset != nullptr) {
+        *emitted_tileset = nullptr;
+    }
+    if (analysis.ramBank != 0 || analysis.activeVic.isBitmapMode) {
         return std::nullopt;
     }
     const vchar64::vice::TilesetDiscovery* const best_live_tileset = FindBestLiveTileset(analysis);
@@ -1420,6 +1486,9 @@ void AttachMatchedLiveScreenMap(
                   .arg(upgraded.recipe.config.mapSize.height())
             : QStringLiteral("CS %1 · TL %2 (128x 5x5)")
                   .arg(FormatHex4(tileset.charsetAddress), FormatHex4(tileset.address));
+        if (emitted_tileset != nullptr) {
+            *emitted_tileset = best_live_tileset;
+        }
         return upgraded;
     }
     if (tileset.sourceKind == vchar64::vice::TilesetSourceKind::kFormulaicCharset) {
@@ -1448,6 +1517,9 @@ void AttachMatchedLiveScreenMap(
                                 .arg(FormatHex4(tileset.charsetAddress), pattern_tag)
                                 .arg(upgraded.recipe.config.mapSize.width())
                                 .arg(upgraded.recipe.config.mapSize.height());
+        if (emitted_tileset != nullptr) {
+            *emitted_tileset = best_live_tileset;
+        }
         return upgraded;
     }
     if (tileset.sourceKind == vchar64::vice::TilesetSourceKind::kLiveScreenBlocks) {
@@ -1464,6 +1536,9 @@ void AttachMatchedLiveScreenMap(
                                 .arg(tileset.tileCount)
                                 .arg(tileset.extractedMapSize.width())
                                 .arg(tileset.extractedMapSize.height());
+        if (emitted_tileset != nullptr) {
+            *emitted_tileset = best_live_tileset;
+        }
         return upgraded;
     }
     if (tileset.sourceKind == vchar64::vice::TilesetSourceKind::kRamTileTable) {
@@ -1476,6 +1551,9 @@ void AttachMatchedLiveScreenMap(
                                 .arg(tileset.tileCount)
                                 .arg(tileset.tileSize.width())
                                 .arg(tileset.tileSize.height());
+        if (emitted_tileset != nullptr) {
+            *emitted_tileset = best_live_tileset;
+        }
         return upgraded;
     }
     return std::nullopt;
@@ -1501,11 +1579,12 @@ void AttachMatchedLiveScreenMap(
     return subtitle_parts.join(QStringLiteral(" · "));
 }
 
-// Appends dormant / hidden level scenes for non-active charsets that have a
-// discovered RAM tileset or Formulaic charset paired with a map.
+// Appends dormant / hidden level scenes for discovered RAM tilesets or
+// Formulaic charsets not already emitted by BuildUpgradedLiveScene().
 void AppendDormantTilesetScenes(
     const vchar64::vice::ViceSnapshot& snapshot,
     const vchar64::vice::ViceAnalysisResult& analysis,
+    const vchar64::vice::TilesetDiscovery* emitted_live_tileset,
     std::vector<vchar64::vice::ViceSceneDiscovery>& scenes)
 {
     for (const vchar64::vice::TilesetDiscovery& tileset : analysis.tilesets) {
@@ -1516,7 +1595,7 @@ void AppendDormantTilesetScenes(
             && tileset.sourceKind != vchar64::vice::TilesetSourceKind::kFormulaicCharset) {
             continue;
         }
-        if (tileset.charsetAddress == analysis.activeVic.charsetAddress && !analysis.activeVic.isBitmapMode) {
+        if (emitted_live_tileset != nullptr && &tileset == emitted_live_tileset) {
             continue;
         }
 
@@ -1534,10 +1613,22 @@ void AppendDormantTilesetScenes(
         const int max_allowed_tile = (tileset.sourceKind == vchar64::vice::TilesetSourceKind::kFormulaicCharset)
             ? std::max(0, tileset.tileCount - 1)
             : (tileset.tileCount + 16);
+        const int tileset_start = static_cast<int>(tileset.address);
+        const int tileset_bytes = std::max(1, tileset.tileCount)
+            * std::max(1, tileset.tileSize.width())
+            * std::max(1, tileset.tileSize.height());
+        const int tileset_end = tileset_start + tileset_bytes;
         const vchar64::vice::MapDiscovery* matched_map = nullptr;
         for (const vchar64::vice::MapDiscovery& map_discovery : analysis.mapDiscoveries) {
             if (map_discovery.matchedLiveScreen) {
                 continue;
+            }
+            if (tileset.sourceKind == vchar64::vice::TilesetSourceKind::kRamTileTable) {
+                const int map_start = static_cast<int>(map_discovery.address);
+                const int map_end = map_start + std::max(1, map_discovery.byteLength);
+                if (map_start < tileset_end && map_end > tileset_start) {
+                    continue;
+                }
             }
             if (map_discovery.maxTileIndexUsed <= max_allowed_tile && map_discovery.byteLength >= 256) {
                 matched_map = &map_discovery;
@@ -1685,10 +1776,12 @@ void AppendDormantBitmapScenes(
 {
     std::vector<vchar64::vice::ViceSceneDiscovery> scenes;
     scenes.push_back(BuildLiveVicScene(snapshot, analysis));
-    if (std::optional<vchar64::vice::ViceSceneDiscovery> upgraded = BuildUpgradedLiveScene(snapshot, analysis)) {
+    const vchar64::vice::TilesetDiscovery* emitted_live_tileset = nullptr;
+    if (std::optional<vchar64::vice::ViceSceneDiscovery> upgraded
+        = BuildUpgradedLiveScene(snapshot, analysis, &emitted_live_tileset)) {
         scenes.push_back(std::move(*upgraded));
     }
-    AppendDormantTilesetScenes(snapshot, analysis, scenes);
+    AppendDormantTilesetScenes(snapshot, analysis, emitted_live_tileset, scenes);
     AppendDormantBitmapScenes(snapshot, analysis, scenes);
     return scenes;
 }
@@ -1780,8 +1873,8 @@ void AppendDormantBitmapScenes(
     bool valid_seuck_map = true;
     bool any_non_zero_map = false;
     int max_seuck_tile_id = 0;
-    for (int i = 0; i < kSeuckMapBytes; ++i) {
-        const uint8_t tile_id = ram_64k[kSeuckMapAddress + i];
+    for (int cell_index = 0; cell_index < kSeuckMapBytes; ++cell_index) {
+        const uint8_t tile_id = ram_64k[kSeuckMapAddress + cell_index];
         if (tile_id >= static_cast<uint8_t>(kSeuckBlockCount)) {
             valid_seuck_map = false;
             break;
@@ -1887,7 +1980,7 @@ void RefineMapLayoutsForTileset(
             if (inferred.confident) {
                 map_discovery.suggestedLayout = inferred.layout;
                 map_discovery.layoutInferred = true;
-                RefreshDuplicateHalfCropForLayout(map_discovery);
+                AnnotateDuplicateHalf(ram_64k, map_discovery);
             }
         }
     }
@@ -1905,13 +1998,12 @@ void RefineMapLayoutsForTileset(
     std::vector<vchar64::vice::MapDiscovery>& merged_maps)
 {
     const size_t charsets_to_probe = std::min<size_t>(charsets.size(), kMaxPassACharsetsToProbe);
-    for (size_t i = 0U; i < charsets_to_probe; ++i) {
+    for (size_t charset_index = 0U; charset_index < charsets_to_probe; ++charset_index) {
         if (IsCanceled(cancel_flag)) {
             return false;
         }
-        const vchar64::vice::CharsetDiscovery& charset = charsets[i];
-        const bool is_multicolor = (charset.suggestedCharacterMode == static_cast<uint8_t>(State::CHARACTER_MODE_MULTICOLOR))
-            || charset.multicolorHint;
+        const vchar64::vice::CharsetDiscovery& charset = charsets[charset_index];
+        const bool is_multicolor = (charset.suggestedCharacterMode == static_cast<uint8_t>(State::CHARACTER_MODE_MULTICOLOR));
         const std::unique_ptr<vchar64::vice::CharsetSeamLuts> seam_luts = vchar64::vice::BuildCharsetSeamLuts(
             ram_64k + charset.address,
             is_multicolor);
@@ -2535,8 +2627,8 @@ ViceMapScanResult ScanViceMapDiscoveries(
             }
 
             bool overlaps_pinned = false;
-            for (size_t i = 0U; i < pinned_count; ++i) {
-                const MapDiscovery& pinned = result.mapDiscoveries[i];
+            for (size_t pinned_index = 0U; pinned_index < pinned_count; ++pinned_index) {
+                const MapDiscovery& pinned = result.mapDiscoveries[pinned_index];
                 if (candidate.address == pinned.address && candidate.width == pinned.width) {
                     overlaps_pinned = true;
                     break;

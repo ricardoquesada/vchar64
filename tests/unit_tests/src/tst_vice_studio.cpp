@@ -311,6 +311,8 @@ private slots:
     void testPonytailAuditWave5ViceRegressions();
     void testPonytailAudit1x1PerTileColorsAndVic2ScModule();
     void testViceMergeCrossModeAddNewBankAndNewMapTab();
+    void testWave3BViceMergeAndSessionRegressions();
+    void testWave3BViceAnalyzerAndScannerRegressions();
 };
 
 void TestViceStudio::initTestCase()
@@ -7889,6 +7891,800 @@ void TestViceStudio::testViceMergeCrossModeAddNewBankAndNewMapTab()
         QCOMPARE(ripped.characterModeForBank(1), ripped.characterModeForBank(0));
         QCOMPARE(ripped.foregroundColorModeForBank(1), ripped.foregroundColorModeForBank(0));
         QCOMPARE(ripped.tilePropertiesForBank(1), ripped.tilePropertiesForBank(0));
+    }
+}
+
+void TestViceStudio::testWave3BViceMergeAndSessionRegressions()
+{
+    auto make_filled_charset = [](uint8_t byte_value) {
+        return State::CharsetBuffer(static_cast<size_t>(State::CHAR_BUFFER_SIZE), byte_value);
+    };
+
+    // 1. P1-8a: Bitmap Picture Rip Arbitrary kAddNewBank with importTileset = false
+    //    validates tileTable and populates the new bank's real {0..999} tileTable.
+    {
+        State target(QString(), QSize(10, 6));
+        target.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
+        target.setForegroundColorModeDirect(State::FOREGROUND_COLOR_GLOBAL);
+        target.clearUndoStack();
+
+        vchar64::ViceMergePayload bitmap_payload;
+        bitmap_payload.isBitmapSource = true;
+        bitmap_payload.characterMode = State::CHARACTER_MODE_BITMAP_MULTICOLOR;
+        bitmap_payload.foregroundColorMode = State::FOREGROUND_COLOR_PER_CHAR;
+        bitmap_payload.primaryCharsetBankName = QStringLiteral("Picture Rip $2000");
+        bitmap_payload.charset = State::makeDefaultCharsetBuffer(1000);
+        bitmap_payload.charset[999U * 8U] = 0x5AU;
+        bitmap_payload.tileProperties = State::TileProperties {
+            QSize(1, 1),
+            1,
+            State::TILE_LAYOUT_ARBITRARY,
+            1000,
+        };
+        bitmap_payload.tileTable.resize(1000U);
+        bitmap_payload.mapSize = QSize(40, 25);
+        bitmap_payload.mapCells.resize(1000U);
+        bitmap_payload.colorCells.assign(1000U, uint8_t { 0x0EU });
+        bitmap_payload.screenColorCells.assign(1000U, uint8_t { 0x10U });
+        for (size_t cell_index = 0U; cell_index < 1000U; ++cell_index) {
+            bitmap_payload.tileTable[cell_index] = static_cast<uint16_t>(cell_index);
+            bitmap_payload.mapCells[cell_index] = static_cast<uint16_t>(cell_index);
+        }
+
+        vchar64::ViceMergeSelection selection;
+        selection.importCharset = true;
+        selection.charsetMode = vchar64::ViceCharsetMergeMode::kAddNewBank;
+        selection.importTileset = false;
+        selection.importMap = true;
+        selection.mapMode = vchar64::ViceMapMergeMode::kAddNewMapTab;
+        selection.newMapName = QStringLiteral("Bitmap Pic");
+
+        // Negative: Arbitrary Bitmap payload with empty tileTable fails cleanly before macro.
+        vchar64::ViceMergePayload invalid_bitmap_payload = bitmap_payload;
+        invalid_bitmap_payload.tileTable.clear();
+        const vchar64::Result<vchar64::ImportReport> rejected
+            = vchar64::ApplyViceMergeToState(target, invalid_bitmap_payload, selection);
+        QVERIFY(!rejected.isOk());
+        QCOMPARE(target.undoStack()->count(), 0);
+        QCOMPARE(target.bankCount(), 1);
+
+        // Positive: valid Arbitrary Bitmap payload populates real {0..999} tileTable.
+        const vchar64::Result<vchar64::ImportReport> merged
+            = vchar64::ApplyViceMergeToState(target, bitmap_payload, selection);
+        QVERIFY2(merged.isOk(), qPrintable(merged.isOk() ? QString() : merged.error().detail));
+        QCOMPARE(target.undoStack()->count(), 1);
+        QCOMPARE(target.bankCount(), 2);
+        QCOMPARE(target.activeBankIndex(), 1);
+        QCOMPARE(target.tilePropertiesForBank(1).layoutMode, State::TILE_LAYOUT_ARBITRARY);
+        QCOMPARE(target.tilePropertiesForBank(1).tileCount, 1000);
+        QCOMPARE(target.getTileTableForBank(1).size(), size_t { 1000U });
+        QCOMPARE(target.getTileTableForBank(1)[0], uint16_t { 0U });
+        QCOMPARE(target.getTileTableForBank(1)[517], uint16_t { 517U });
+        QCOMPARE(target.getTileTableForBank(1)[999], uint16_t { 999U });
+
+        target.undo();
+        QCOMPARE(target.bankCount(), 1);
+        QCOMPARE(target.getMapCount(), 1);
+
+        target.redo();
+        QCOMPARE(target.bankCount(), 2);
+        QCOMPARE(target.getTileTableForBank(1)[999], uint16_t { 999U });
+    }
+
+    // 2. P1-8b: Non-Bitmap kAddNewBank with importTileset = false never leaves an
+    //    all-zero Arbitrary tileTable or stamps unimported PER_TILE mode.
+    {
+        State target;
+        target.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
+        target.setForegroundColorModeDirect(State::FOREGROUND_COLOR_GLOBAL);
+        std::vector<uint16_t> bank0_table(16U * 4U, uint16_t { 3U });
+        QVERIFY(target.setTileTableDirect(
+            State::TileProperties { QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 16 },
+            bank0_table));
+        target.clearUndoStack();
+
+        vchar64::ViceMergePayload payload;
+        payload.characterMode = State::CHARACTER_MODE_HIRES;
+        payload.foregroundColorMode = State::FOREGROUND_COLOR_PER_TILE;
+        payload.charset = make_filled_charset(0x5AU);
+        payload.primaryCharsetBankName = QStringLiteral("Font $2000");
+        payload.tileProperties = State::TileProperties { QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 32 };
+        payload.tileTable.assign(32U * 4U, uint16_t { 5U });
+
+        vchar64::ViceMergeSelection selection;
+        selection.importCharset = true;
+        selection.charsetMode = vchar64::ViceCharsetMergeMode::kAddNewBank;
+        selection.importTileset = false;
+        selection.importMap = false;
+
+        const vchar64::Result<vchar64::ImportReport> merged
+            = vchar64::ApplyViceMergeToState(target, payload, selection);
+        QVERIFY2(merged.isOk(), qPrintable(merged.isOk() ? QString() : merged.error().detail));
+        QCOMPARE(target.bankCount(), 2);
+        QCOMPARE(target.activeBankIndex(), 1);
+        QCOMPARE(target.tilePropertiesForBank(1).layoutMode, State::TILE_LAYOUT_FORMULA);
+        QCOMPARE(target.tilePropertiesForBank(1).size, QSize(1, 1));
+        QVERIFY(target.getTileTableForBank(1).empty());
+        QCOMPARE(target.foregroundColorModeForBank(1), State::FOREGROUND_COLOR_GLOBAL);
+        QCOMPARE(target.tilePropertiesForBank(0).layoutMode, State::TILE_LAYOUT_ARBITRARY);
+        QCOMPARE(target.getTileTableForBank(0)[0], uint16_t { 3U });
+
+        target.undo();
+        QCOMPARE(target.bankCount(), 1);
+    }
+
+    // 3. P1-9: Map-only kReplaceActiveMap binds active map to primary_bank_index
+    //    and clears stale room bank overrides BEFORE painting cells.
+    {
+        State target;
+        target.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
+        std::vector<uint16_t> bank0_table(16U, uint16_t { 1U });
+        QVERIFY(target.setTileTableDirect(
+            State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 16 },
+            bank0_table));
+        const int bank1 = target.addCharsetBank(QStringLiteral("Bank1"), -1, nullptr, -1, -1);
+        QCOMPARE(bank1, 1);
+        target.setTileProperties(State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_ARBITRARY, 80 });
+        State::MapBuffer initial_map(4U * 4U, uint16_t { 5U });
+        QVERIFY(target.replaceActiveMapDirect(QSize(4, 4), initial_map, State::ColorMapBuffer(16U, uint8_t { 1U })));
+        State::RoomGridConfig room_grid;
+        room_grid.enabled = true;
+        room_grid.roomSize = QSize(2, 2);
+        target.setRoomGridDirect(room_grid);
+        target.setRoomBankOverride(0, 0, 0);
+        target.setActiveBankIndex(1);
+        QCOMPARE(target.mapBankIndex(0), 0);
+        QCOMPARE(target.roomBankOverride(0, 0), 0);
+        target.clearUndoStack();
+
+        vchar64::ViceMergePayload payload;
+        payload.characterMode = State::CHARACTER_MODE_HIRES;
+        payload.tileProperties = target.tilePropertiesForBank(1);
+        payload.mapSize = QSize(4, 4);
+        payload.mapCells.assign(16U, uint16_t { 65U });
+        payload.colorCells.assign(16U, uint8_t { 3U });
+
+        vchar64::ViceMergeSelection selection;
+        selection.importCharset = false;
+        selection.importTileset = false;
+        selection.importMap = true;
+        selection.mapMode = vchar64::ViceMapMergeMode::kReplaceActiveMap;
+
+        const vchar64::Result<vchar64::ImportReport> merged
+            = vchar64::ApplyViceMergeToState(target, payload, selection);
+        QVERIFY2(merged.isOk(), qPrintable(merged.isOk() ? QString() : merged.error().detail));
+        QCOMPARE(target.mapBankIndex(0), 1);
+        QVERIFY(!target.hasRoomBankOverrides(0));
+        QCOMPARE(target.getTileIndexFromMap(0, QPoint(0, 0)), 65);
+        QCOMPARE(target.getTileIndexFromMap(0, QPoint(3, 3)), 65);
+
+        target.undo();
+        QCOMPARE(target.mapBankIndex(0), 0);
+        QCOMPARE(target.roomBankOverride(0, 0), 0);
+        QCOMPARE(target.getTileIndexFromMap(0, QPoint(0, 0)), 5);
+
+        target.redo();
+        QCOMPARE(target.mapBankIndex(0), 1);
+        QVERIFY(!target.hasRoomBankOverrides(0));
+        QCOMPARE(target.getTileIndexFromMap(0, QPoint(0, 0)), 65);
+    }
+
+    // 4. P2-31: Extra charset banks inherit primary_bank_index's final modes
+    //    and Arbitrary tileTable rather than raw payload modes or all-zero tables.
+    {
+        State target;
+        target.setCharacterModeDirect(State::CHARACTER_MODE_HIRES);
+        target.setForegroundColorModeDirect(State::FOREGROUND_COLOR_GLOBAL);
+        std::vector<uint16_t> bank0_table(12U * 4U, uint16_t { 0U });
+        for (size_t tile_index = 0U; tile_index < 12U; ++tile_index) {
+            bank0_table[tile_index * 4U + 0U] = uint16_t { 1U };
+            bank0_table[tile_index * 4U + 1U] = uint16_t { 2U };
+            bank0_table[tile_index * 4U + 2U] = uint16_t { 3U };
+            bank0_table[tile_index * 4U + 3U] = uint16_t { 4U };
+        }
+        QVERIFY(target.setTileTableDirect(
+            State::TileProperties { QSize(2, 2), 1, State::TILE_LAYOUT_ARBITRARY, 12 },
+            bank0_table));
+        target.clearUndoStack();
+
+        vchar64::ViceMergePayload payload;
+        payload.characterMode = State::CHARACTER_MODE_MULTICOLOR;
+        payload.foregroundColorMode = State::FOREGROUND_COLOR_PER_CHAR;
+        payload.charset = make_filled_charset(0x66U);
+        payload.tileProperties = target.getTileProperties();
+        payload.extraCharsetBanks.push_back({ QStringLiteral("extra $3000"), make_filled_charset(0x77U) });
+
+        vchar64::ViceMergeSelection selection;
+        selection.importCharset = true;
+        selection.charsetMode = vchar64::ViceCharsetMergeMode::kReplaceActiveBank;
+        selection.importTileset = false;
+        selection.importMap = false;
+
+        const vchar64::Result<vchar64::ImportReport> merged
+            = vchar64::ApplyViceMergeToState(target, payload, selection);
+        QVERIFY2(merged.isOk(), qPrintable(merged.isOk() ? QString() : merged.error().detail));
+        QCOMPARE(target.bankCount(), 2);
+        QCOMPARE(target.activeBankIndex(), 0);
+        QCOMPARE(target.characterModeForBank(1), State::CHARACTER_MODE_HIRES);
+        QCOMPARE(target.foregroundColorModeForBank(1), State::FOREGROUND_COLOR_GLOBAL);
+        QCOMPARE(target.tilePropertiesForBank(1), target.tilePropertiesForBank(0));
+        QCOMPARE(target.getTileTableForBank(1), target.getTileTableForBank(0));
+        QCOMPARE(target.getTileTableForBank(1)[0], uint16_t { 1U });
+        QCOMPARE(target.getTileTableForBank(1)[3], uint16_t { 4U });
+
+        target.undo();
+        QCOMPARE(target.bankCount(), 1);
+
+        target.redo();
+        QCOMPARE(target.bankCount(), 2);
+        QCOMPARE(target.getTileTableForBank(1)[3], uint16_t { 4U });
+    }
+
+    // 5. P2-34: ViceRipSession::setSnapshot() clears carried-over custom overrides.
+    {
+        std::vector<std::array<uint8_t, 65536>> banks(1U);
+        std::array<uint8_t, 1024> color_ram { };
+        const std::array<uint8_t, 64> vic_registers = MakeStandardTextVicRegisters();
+        const vchar64::Result<std::shared_ptr<const vchar64::vice::ViceSnapshot>> snap
+            = vchar64::vice::ViceSnapshot::fromRawMemory(
+                std::move(banks),
+                color_ram,
+                vic_registers,
+                /*cia2Ora=*/0x03U,
+                /*isC128=*/false,
+                QStringLiteral("OverrideClearTest"));
+        QVERIFY(snap.isOk());
+
+        vchar64::vice::ViceRipSession session;
+        session.setSnapshot(snap.value());
+        vchar64::vice::ViceRipConfig cfg = vchar64::vice::ViceRipSession::makeDefaultConfig(*snap.value());
+        cfg.customTileTableOverride = { 1U, 2U, 3U, 4U };
+        cfg.customMapCellsOverride = { 0U, 1U };
+        cfg.customMapColorsOverride = { 5U, 6U };
+        session.setConfig(cfg);
+        QVERIFY(!session.config().customTileTableOverride.empty());
+        QVERIFY(!session.config().customMapCellsOverride.empty());
+        QVERIFY(!session.config().customMapColorsOverride.empty());
+
+        session.setSnapshot(snap.value());
+        QVERIFY(session.config().customTileTableOverride.empty());
+        QVERIFY(session.config().customMapCellsOverride.empty());
+        QVERIFY(session.config().customMapColorsOverride.empty());
+    }
+}
+
+void TestViceStudio::testWave3BViceAnalyzerAndScannerRegressions()
+{
+    using vchar64::vice::AnalyzeViceSnapshot;
+    using vchar64::vice::BitmapDiscovery;
+    using vchar64::vice::BuildCharsetSeamLuts;
+    using vchar64::vice::CharsetSeamLuts;
+    using vchar64::vice::DetectLiveScreenTilesets;
+    using vchar64::vice::FindMapsMatchingLiveScreen;
+    using vchar64::vice::InferMapLayoutByVisualSeams;
+    using vchar64::vice::InferredMapLayout;
+    using vchar64::vice::LiveScreenTilesetOutput;
+    using vchar64::vice::MapDiscovery;
+    using vchar64::vice::ReverseMapSearch;
+    using vchar64::vice::TilesetDiscovery;
+    using vchar64::vice::TilesetSourceKind;
+    using vchar64::vice::ViceAnalysisResult;
+    using vchar64::vice::ViceRipConfig;
+    using vchar64::vice::ViceSceneDiscovery;
+    using vchar64::vice::ViceSnapshot;
+    using vchar64::vice::ViceTilesetMode;
+
+    // 1. P1-10: Live kRamTileTable + reverse-lookup map outranks kLiveScreenBlocks.
+    {
+        std::vector<std::array<uint8_t, 65536>> banks(1U);
+        std::array<uint8_t, 65536>& ram = banks[0];
+        std::array<uint8_t, 1024> color_ram { };
+        color_ram.fill(0x0EU);
+        const std::array<uint8_t, 64> vic_registers = MakeStandardTextVicRegisters(/*d018=*/0x18U);
+
+        // 10 non-formulaic 2x2 tiles at $5000..$5027 (reuse ratio 240/10 = 24 >= 3.2
+        // so DetectLiveScreenTilesets emits BOTH kRamTileTable and kLiveScreenBlocks).
+        constexpr uint16_t kTileTableAddress = 0x5000U;
+        for (int tile_index = 0; tile_index < 10; ++tile_index) {
+            const size_t dst = static_cast<size_t>(kTileTableAddress) + static_cast<size_t>(tile_index) * 4U;
+            ram[dst + 0U] = static_cast<uint8_t>(10 + tile_index * 2);
+            ram[dst + 1U] = static_cast<uint8_t>(80 + tile_index * 3);
+            ram[dst + 2U] = static_cast<uint8_t>(140 + tile_index * 2);
+            ram[dst + 3U] = static_cast<uint8_t>(200 + tile_index * 3);
+        }
+
+        // 32x20 Row-Major 8-bit map at $6000 bounded by 0xFF guards; top-left 20x12 matches screen $0400.
+        constexpr uint16_t kMapAddress = 0x6000U;
+        constexpr int kMapWidth = 32;
+        constexpr int kMapHeight = 20;
+        for (int guard = 0; guard < 16; ++guard) {
+            ram[static_cast<size_t>(kMapAddress - 16 + guard)] = 0xFFU;
+            ram[static_cast<size_t>(kMapAddress + kMapWidth * kMapHeight + guard)] = 0xFFU;
+        }
+        for (int map_y = 0; map_y < kMapHeight; ++map_y) {
+            for (int map_x = 0; map_x < kMapWidth; ++map_x) {
+                const int tile_id = (map_x * 7 + map_y * 13 + ((map_x ^ map_y) * 3)) % 10;
+                ram[static_cast<size_t>(kMapAddress + map_y * kMapWidth + map_x)] = static_cast<uint8_t>(tile_id);
+                if (map_x < 20 && map_y < 12) {
+                    const size_t tile_base = static_cast<size_t>(kTileTableAddress) + static_cast<size_t>(tile_id) * 4U;
+                    for (int sub_y = 0; sub_y < 2; ++sub_y) {
+                        for (int sub_x = 0; sub_x < 2; ++sub_x) {
+                            const int screen_index = (map_y * 2 + sub_y) * 40 + (map_x * 2 + sub_x);
+                            ram[static_cast<size_t>(0x0400 + screen_index)]
+                                = ram[tile_base + static_cast<size_t>(sub_y * 2 + sub_x)];
+                        }
+                    }
+                }
+            }
+        }
+
+        const vchar64::Result<std::shared_ptr<const ViceSnapshot>> snap = ViceSnapshot::fromRawMemory(
+            std::move(banks),
+            color_ram,
+            vic_registers,
+            /*cia2Ora=*/0x03U,
+            /*isC128=*/false,
+            QStringLiteral("LiveRamTablePriority"));
+        QVERIFY(snap.isOk());
+
+        const ViceAnalysisResult analysis = AnalyzeViceSnapshot(*snap.value(), /*ramBank=*/0);
+        QVERIFY(!analysis.wasCanceled);
+        QVERIFY(analysis.scenes.size() >= 2U);
+        const ViceSceneDiscovery& upgraded = analysis.scenes[1];
+        QVERIFY(upgraded.hasTileset);
+        QVERIFY(upgraded.hasCustomMap);
+        QCOMPARE(upgraded.recipe.config.tilesetMode, ViceTilesetMode::kTileTable);
+        QCOMPARE(upgraded.recipe.config.tileTableAddress, kTileTableAddress);
+        QCOMPARE(upgraded.recipe.config.mapRamAddress, static_cast<int32_t>(kMapAddress));
+        QVERIFY(upgraded.recipe.config.customTileTableOverride.empty());
+    }
+
+    // 2. P2-32: InferMapLayoutByVisualSeams stays unconfident when column-major
+    //    leads row-major by <= 0.030 even if row-major beats flip-Y by > 0.008.
+    {
+        std::vector<uint8_t> ram_64k(65536U, 0U);
+        // Exact 1bpp glyphs yielding vSeam(0,1)=75, vSeam(1,0)=50, hSeam(0,1)=87, hSeam(1,0)=37.
+        constexpr std::array<uint8_t, 8> kGlyph0 { 0x0FU, 0x01U, 0x01U, 0x01U, 0x01U, 0x01U, 0x01U, 0x03U };
+        constexpr std::array<uint8_t, 8> kGlyph1 { 0x81U, 0x81U, 0x81U, 0x81U, 0x81U, 0x80U, 0x80U, 0x00U };
+        std::copy(kGlyph0.begin(), kGlyph0.end(), ram_64k.begin() + 0x2000);
+        std::copy(kGlyph1.begin(), kGlyph1.end(), ram_64k.begin() + 0x2008);
+        ram_64k[0x3000] = 0U;
+        ram_64k[0x3001] = 1U;
+        for (int row = 0; row < 10; ++row) {
+            for (int col = 0; col < 10; ++col) {
+                ram_64k[static_cast<size_t>(0x4000 + row * 10 + col)] = static_cast<uint8_t>(row & 1);
+            }
+        }
+        const std::unique_ptr<CharsetSeamLuts> seam_luts = BuildCharsetSeamLuts(
+            ram_64k.data() + 0x2000,
+            /*isMulticolor=*/false);
+        MapDiscovery map_discovery;
+        map_discovery.address = 0x4000U;
+        map_discovery.width = 10;
+        map_discovery.height = 10;
+        map_discovery.byteLength = 100;
+        TilesetDiscovery tileset;
+        tileset.sourceKind = TilesetSourceKind::kRamTileTable;
+        tileset.address = 0x3000U;
+        tileset.tileSize = QSize(1, 1);
+        tileset.tileCount = 2;
+
+        const InferredMapLayout inferred = InferMapLayoutByVisualSeams(
+            ram_64k.data(),
+            map_discovery,
+            tileset,
+            *seam_luts);
+        QVERIFY(!inferred.confident);
+        QCOMPARE(inferred.margin, 0.0);
+    }
+
+    // 3. P2-35: C128 ramBank == 1 dormant scene on Bank 0's active VIC charset
+    //    address ($2000) is preserved and no live upgraded scene is forged for Bank 1.
+    {
+        std::vector<std::array<uint8_t, 65536>> banks(2U);
+        std::array<uint8_t, 65536>& bank1 = banks[1];
+        std::array<uint8_t, 1024> color_ram { };
+        const std::array<uint8_t, 64> vic_registers = MakeStandardTextVicRegisters(/*d018=*/0x18U);
+
+        // Populate a clean 48-tile 2x2 Linear Formulaic charset at $2000 in Bank 1
+        // whose interior seams match 100% under both 1bpp Hi-Res and 2bpp Multicolor.
+        for (int tile_index = 0; tile_index < 48; ++tile_index) {
+            const unsigned int parity_flip = ((tile_index & 1) != 0) ? 0x0EU : 0x00U;
+            const unsigned int left_nibble = (static_cast<unsigned int>(tile_index * 3) & 0x0FU) ^ parity_flip;
+            const unsigned int right_nibble = (static_cast<unsigned int>(tile_index * 5) & 0x0FU) ^ parity_flip;
+            const uint8_t left_fill = static_cast<uint8_t>(0x03U | (left_nibble << 2U));
+            const uint8_t right_fill = static_cast<uint8_t>(0xC0U | (right_nibble << 2U));
+            const int top_start = ((tile_index & 1) != 0) ? 5 : 1;
+            const int bottom_end = ((tile_index & 1) != 0) ? 2 : 6;
+            const int char_tl = tile_index * 4 + 0;
+            const int char_tr = tile_index * 4 + 1;
+            const int char_bl = tile_index * 4 + 2;
+            const int char_br = tile_index * 4 + 3;
+            for (int row = 0; row < 8; ++row) {
+                bank1[static_cast<size_t>(0x2000 + char_tl * 8 + row)] = (row >= top_start) ? left_fill : uint8_t { 0x00U };
+                bank1[static_cast<size_t>(0x2000 + char_tr * 8 + row)] = (row >= top_start) ? right_fill : uint8_t { 0x00U };
+                bank1[static_cast<size_t>(0x2000 + char_bl * 8 + row)] = (row <= bottom_end) ? left_fill : uint8_t { 0x00U };
+                bank1[static_cast<size_t>(0x2000 + char_br * 8 + row)] = (row <= bottom_end) ? right_fill : uint8_t { 0x00U };
+            }
+        }
+
+        const vchar64::Result<std::shared_ptr<const ViceSnapshot>> snap = ViceSnapshot::fromRawMemory(
+            std::move(banks),
+            color_ram,
+            vic_registers,
+            /*cia2Ora=*/0x03U,
+            /*isC128=*/true,
+            QStringLiteral("C128Bank1Dormant"));
+        QVERIFY(snap.isOk());
+
+        const ViceAnalysisResult analysis = AnalyzeViceSnapshot(*snap.value(), /*ramBank=*/1);
+        QVERIFY(!analysis.wasCanceled);
+        QCOMPARE(analysis.ramBank, 1);
+        bool found_bank1_dormant_2000 = false;
+        for (const ViceSceneDiscovery& scene : analysis.scenes) {
+            QVERIFY(!scene.title.startsWith(QStringLiteral("Live Screen +")));
+            QVERIFY(!scene.title.startsWith(QStringLiteral("Live Level +")));
+            if (!scene.isLiveVic && scene.hasTileset
+                && scene.recipe.config.ramBank == 1
+                && scene.recipe.config.charsetOrBitmapAddress == 0x2000U) {
+                found_bank1_dormant_2000 = true;
+            }
+        }
+        QVERIFY2(found_bank1_dormant_2000, "Expected Bank 1 dormant scene at $2000 to be preserved");
+    }
+
+    // 4. P2-38: Lower-half dormant bitmap ($4000) defaults Screen RAM to non-overlapping
+    //    $6000, ignores palette-only and displayed-text clusters, and adopts a valid bitmap cluster.
+    {
+        auto paint_dormant_bitmap_4000 = [](std::array<uint8_t, 65536>& ram) {
+            for (int row = 0; row < 25; ++row) {
+                for (int col = 0; col < 40; ++col) {
+                    const int cell = row * 40 + col;
+                    const uint8_t pattern = static_cast<uint8_t>(((col * 7 + (row / 2) * 3) & 0x7F) | 0x81);
+                    for (int pixel_y = 0; pixel_y < 8; ++pixel_y) {
+                        const uint8_t row_byte = static_cast<uint8_t>(
+                            (pixel_y < 4) ? pattern : static_cast<uint8_t>(pattern ^ 0x01U));
+                        ram[static_cast<size_t>(0x4000 + cell * 8 + pixel_y)] = row_byte;
+                    }
+                }
+            }
+        };
+
+        // 4a. Default + palette-only + displayed-text clusters in Bank 1 -> stays at $6000.
+        {
+            std::vector<std::array<uint8_t, 65536>> banks(1U);
+            std::array<uint8_t, 65536>& ram = banks[0];
+            paint_dormant_bitmap_4000(ram);
+            // Palette-only cluster in VIC bank 1 at $0A00 (5 registers).
+            constexpr std::array<uint8_t, 25> kPaletteOnlyCluster {
+                0xA9U,
+                0x02U,
+                0x8DU,
+                0x00U,
+                0xDDU, // LDA #$02; STA $DD00 (bank 1)
+                0xA9U,
+                0x01U,
+                0x8DU,
+                0x21U,
+                0xD0U,
+                0xA9U,
+                0x02U,
+                0x8DU,
+                0x22U,
+                0xD0U,
+                0xA9U,
+                0x03U,
+                0x8DU,
+                0x23U,
+                0xD0U,
+                0xA9U,
+                0x04U,
+                0x8DU,
+                0x24U,
+                0xD0U,
+            };
+            std::copy(kPaletteOnlyCluster.begin(), kPaletteOnlyCluster.end(), ram.begin() + 0x0A00);
+            // Displayed text-mode cluster in VIC bank 1 at $0B00 (DEN=1, BMM=0, overlapping SR $4400).
+            constexpr std::array<uint8_t, 15> kTextCluster {
+                0xA9U,
+                0x02U,
+                0x8DU,
+                0x00U,
+                0xDDU,
+                0xA9U,
+                0x1BU,
+                0x8DU,
+                0x11U,
+                0xD0U,
+                0xA9U,
+                0x14U,
+                0x8DU,
+                0x18U,
+                0xD0U,
+            };
+            std::copy(kTextCluster.begin(), kTextCluster.end(), ram.begin() + 0x0B00);
+
+            std::array<uint8_t, 1024> color_ram { };
+            const std::array<uint8_t, 64> vic_registers = MakeStandardTextVicRegisters(/*d018=*/0x14U);
+            const vchar64::Result<std::shared_ptr<const ViceSnapshot>> snap = ViceSnapshot::fromRawMemory(
+                std::move(banks),
+                color_ram,
+                vic_registers,
+                /*cia2Ora=*/0x03U,
+                /*isC128=*/false,
+                QStringLiteral("LowerHalfBitmapDefault"));
+            QVERIFY(snap.isOk());
+
+            const ViceAnalysisResult analysis = AnalyzeViceSnapshot(*snap.value(), /*ramBank=*/0);
+            const BitmapDiscovery* found = nullptr;
+            for (const BitmapDiscovery& bitmap : analysis.bitmaps) {
+                if (bitmap.address == 0x4000U && !bitmap.isActiveVic) {
+                    found = &bitmap;
+                    break;
+                }
+            }
+            QVERIFY2(found != nullptr, "Expected dormant lower-half bitmap at $4000");
+            QCOMPARE(found->screenRamAddress, uint16_t { 0x6000U });
+        }
+
+        // 4b. Palette-only 5-reg cluster plus valid 4-reg bitmap cluster ($6400, MC) -> picks $6400 MC.
+        {
+            std::vector<std::array<uint8_t, 65536>> banks(1U);
+            std::array<uint8_t, 65536>& ram = banks[0];
+            paint_dormant_bitmap_4000(ram);
+            constexpr std::array<uint8_t, 25> kPaletteOnlyCluster {
+                0xA9U,
+                0x02U,
+                0x8DU,
+                0x00U,
+                0xDDU,
+                0xA9U,
+                0x01U,
+                0x8DU,
+                0x21U,
+                0xD0U,
+                0xA9U,
+                0x02U,
+                0x8DU,
+                0x22U,
+                0xD0U,
+                0xA9U,
+                0x03U,
+                0x8DU,
+                0x23U,
+                0xD0U,
+                0xA9U,
+                0x04U,
+                0x8DU,
+                0x24U,
+                0xD0U,
+            };
+            std::copy(kPaletteOnlyCluster.begin(), kPaletteOnlyCluster.end(), ram.begin() + 0x0A00);
+            constexpr std::array<uint8_t, 20> kBitmapCluster {
+                0xA9U,
+                0x02U,
+                0x8DU,
+                0x00U,
+                0xDDU, // bank 1 ($4000)
+                0xA9U,
+                0x3BU,
+                0x8DU,
+                0x11U,
+                0xD0U, // BMM=1, DEN=1
+                0xA9U,
+                0x18U,
+                0x8DU,
+                0x16U,
+                0xD0U, // MCM=1
+                0xA9U,
+                0x90U,
+                0x8DU,
+                0x18U,
+                0xD0U, // SR=$6400, lower-half bitmap bit 3 = 0
+            };
+            std::copy(kBitmapCluster.begin(), kBitmapCluster.end(), ram.begin() + 0x0900);
+
+            std::array<uint8_t, 1024> color_ram { };
+            const std::array<uint8_t, 64> vic_registers = MakeStandardTextVicRegisters(/*d018=*/0x14U);
+            const vchar64::Result<std::shared_ptr<const ViceSnapshot>> snap = ViceSnapshot::fromRawMemory(
+                std::move(banks),
+                color_ram,
+                vic_registers,
+                /*cia2Ora=*/0x03U,
+                /*isC128=*/false,
+                QStringLiteral("LowerHalfBitmapCluster"));
+            QVERIFY(snap.isOk());
+
+            const ViceAnalysisResult analysis = AnalyzeViceSnapshot(*snap.value(), /*ramBank=*/0);
+            const BitmapDiscovery* found = nullptr;
+            for (const BitmapDiscovery& bitmap : analysis.bitmaps) {
+                if (bitmap.address == 0x4000U && !bitmap.isActiveVic) {
+                    found = &bitmap;
+                    break;
+                }
+            }
+            QVERIFY2(found != nullptr, "Expected dormant lower-half bitmap at $4000");
+            QCOMPARE(found->screenRamAddress, uint16_t { 0x6400U });
+            QVERIFY(found->suggestedMulticolor);
+        }
+    }
+
+    // 5. P2-40: SearchRamForLiveScreenBlocks rejects windows spanning excluded RAM
+    //    and caps tileCount before the next excluded byte.
+    {
+        std::vector<uint8_t> ram_64k(65536U, 0U);
+        std::vector<uint8_t> color_ram(1024U, 1U);
+        constexpr uint16_t kScreenAddress = 0x0400U;
+        constexpr uint16_t kCharsetAddress = 0x2000U;
+        const std::array<std::array<uint8_t, 4>, 4> blocks {
+            std::array<uint8_t, 4> { 0x11U, 0x37U, 0x73U, 0xB9U },
+            std::array<uint8_t, 4> { 0x22U, 0x5DU, 0x91U, 0xE4U },
+            std::array<uint8_t, 4> { 0x33U, 0x6AU, 0xA8U, 0xCFU },
+            std::array<uint8_t, 4> { 0x44U, 0x8EU, 0xB2U, 0xF1U },
+        };
+        for (int ty = 0; ty < 12; ++ty) {
+            for (int tx = 0; tx < 20; ++tx) {
+                const uint32_t hash = (static_cast<uint32_t>(tx + 1) * 2654435761U)
+                    ^ (static_cast<uint32_t>(ty + 1) * 2246822519U);
+                const std::array<uint8_t, 4>& block = blocks[static_cast<size_t>((hash >> 24U) & 3U)];
+                const size_t row0 = static_cast<size_t>(kScreenAddress) + static_cast<size_t>(ty * 2 * 40 + tx * 2);
+                const size_t row1 = static_cast<size_t>(kScreenAddress) + static_cast<size_t>((ty * 2 + 1) * 40 + tx * 2);
+                ram_64k[row0] = block[0];
+                ram_64k[row0 + 1U] = block[1];
+                ram_64k[row1] = block[2];
+                ram_64k[row1 + 1U] = block[3];
+            }
+        }
+
+        // 5a. Two blocks before and two blocks after an excluded hole at $5008 -> rejected.
+        std::copy(blocks[0].begin(), blocks[0].end(), ram_64k.begin() + 0x5000);
+        std::copy(blocks[1].begin(), blocks[1].end(), ram_64k.begin() + 0x5004);
+        std::copy(blocks[2].begin(), blocks[2].end(), ram_64k.begin() + 0x500C);
+        std::copy(blocks[3].begin(), blocks[3].end(), ram_64k.begin() + 0x5010);
+        const LiveScreenTilesetOutput split_output = DetectLiveScreenTilesets(
+            ram_64k.data(),
+            color_ram.data(),
+            kScreenAddress,
+            kCharsetAddress,
+            { { static_cast<int>(kCharsetAddress), 2048 }, { 0x5008, 4 } },
+            nullptr,
+            static_cast<uint8_t>(State::CHARACTER_MODE_HIRES),
+            ReverseMapSearch::kDisabled);
+        for (const TilesetDiscovery& tileset : split_output.tilesets) {
+            QVERIFY(tileset.sourceKind != TilesetSourceKind::kRamTileTable);
+        }
+
+        // 5b. Contiguous 4-tile table at $5000 with excluded range at $5020 -> capped at 8 tiles.
+        std::fill_n(ram_64k.begin() + 0x5000, 32, uint8_t { 0U });
+        for (size_t tile_index = 0U; tile_index < blocks.size(); ++tile_index) {
+            std::copy(
+                blocks[tile_index].begin(),
+                blocks[tile_index].end(),
+                ram_64k.begin() + 0x5000 + static_cast<std::ptrdiff_t>(tile_index * 4U));
+        }
+        const LiveScreenTilesetOutput capped_output = DetectLiveScreenTilesets(
+            ram_64k.data(),
+            color_ram.data(),
+            kScreenAddress,
+            kCharsetAddress,
+            { { static_cast<int>(kCharsetAddress), 2048 }, { 0x5020, 256 } },
+            nullptr,
+            static_cast<uint8_t>(State::CHARACTER_MODE_HIRES),
+            ReverseMapSearch::kDisabled);
+        const TilesetDiscovery* ram_tileset = nullptr;
+        for (const TilesetDiscovery& tileset : capped_output.tilesets) {
+            if (tileset.sourceKind == TilesetSourceKind::kRamTileTable) {
+                ram_tileset = &tileset;
+                break;
+            }
+        }
+        QVERIFY(ram_tileset != nullptr);
+        QCOMPARE(ram_tileset->address, uint16_t { 0x5000U });
+        QCOMPARE(ram_tileset->tileCount, 8);
+    }
+
+    // 6. P2-43: 3x3 16-col Formulaic sheet wrap at col_in_sheet == 15 is rejected.
+    {
+        std::vector<uint8_t> ram_64k(65536U, 0U);
+        std::vector<uint8_t> color_ram(1024U, 1U);
+        constexpr uint16_t kScreenAddress = 0x0400U;
+        constexpr uint16_t kCharsetAddress = 0x2000U;
+        constexpr std::array<int, 4> kWrappedBases { 15, 63, 111, 159 };
+        for (int ty = 0; ty < 8; ++ty) {
+            for (int tx = 0; tx < 13; ++tx) {
+                const int base_char = kWrappedBases[static_cast<size_t>((tx * 3 + ty * 5) % 4)];
+                for (int sub_y = 0; sub_y < 3; ++sub_y) {
+                    for (int sub_x = 0; sub_x < 3; ++sub_x) {
+                        const int screen_index = (ty * 3 + sub_y) * 40 + (tx * 3 + sub_x);
+                        ram_64k[static_cast<size_t>(kScreenAddress) + static_cast<size_t>(screen_index)]
+                            = static_cast<uint8_t>(base_char + sub_y * 16 + sub_x);
+                    }
+                }
+            }
+        }
+        const LiveScreenTilesetOutput output = DetectLiveScreenTilesets(
+            ram_64k.data(),
+            color_ram.data(),
+            kScreenAddress,
+            kCharsetAddress,
+            { { static_cast<int>(kCharsetAddress), 2048 } },
+            nullptr,
+            static_cast<uint8_t>(State::CHARACTER_MODE_HIRES),
+            ReverseMapSearch::kDisabled);
+        for (const TilesetDiscovery& tileset : output.tilesets) {
+            QVERIFY(tileset.sourceKind != TilesetSourceKind::kFormulaicCharset);
+        }
+    }
+
+    // 7. P2-44: ECM wrap-seam camera scoring masks 6-bit glyphs (& 0x3F) so raw
+    //    8-bit ECM maps with BG selector bits 6..7 resolve the true column phase.
+    {
+        std::vector<uint8_t> ram_64k(65536U, 0U);
+        std::vector<uint8_t> color_ram(1024U, 0x0EU);
+        constexpr uint16_t kCharsetAddress = 0x2000U;
+        constexpr uint16_t kScreenAddress = 0x0400U;
+
+        // Populate ONLY 6-bit ECM glyphs 1..12 (leaving glyphs 64..255 all zero):
+        // glyphs 1..10 have left=0xFF, right=0xFF; glyph 11 (col 0) has left=0x0F,
+        // right=0xFF; glyph 12 (col 47) has left=0xFF, right=0xF0 -> only seam 47->0 drops to 0.
+        for (int glyph = 1; glyph <= 10; ++glyph) {
+            const uint8_t row_byte = static_cast<uint8_t>(0x81U | ((static_cast<unsigned int>(glyph) & 0x3FU) << 1U));
+            std::fill_n(ram_64k.begin() + static_cast<std::ptrdiff_t>(kCharsetAddress) + glyph * 8, 8, row_byte);
+        }
+        for (int row = 0; row < 8; ++row) {
+            ram_64k[static_cast<size_t>(kCharsetAddress + 11 * 8 + row)] = (row < 4) ? uint8_t { 0x81U } : uint8_t { 0x01U };
+            ram_64k[static_cast<size_t>(kCharsetAddress + 12 * 8 + row)] = (row < 4) ? uint8_t { 0x80U } : uint8_t { 0x81U };
+        }
+
+        // Fill a contiguous 48-column raw 8-bit ECM band (bit 6 set on every cell)
+        // across all of $5E00..$663F anchored at phase $6001 ($5E21..$6630),
+        // with no zero-padding at boundaries while $5E20 is 16-byte aligned.
+        constexpr int kMapStride = 48;
+        constexpr int kViewportRow0Address = 0x6001;
+        constexpr int kCameraX = 4;
+        for (int rel_row = -11; rel_row < 35; ++rel_row) {
+            const int row_base = kViewportRow0Address + rel_row * kMapStride;
+            const int row_index = rel_row + 11;
+            const int row_seed = row_index * 7 + (row_index / 3) * 2 + (row_index / 7);
+            for (int col = 0; col < kMapStride; ++col) {
+                uint8_t glyph = 0U;
+                if (col == 0) {
+                    glyph = 11U;
+                } else if (col == kMapStride - 1) {
+                    glyph = 12U;
+                } else {
+                    glyph = static_cast<uint8_t>(1 + ((col * 3 + (col / 5) + row_seed) % 10));
+                }
+                const int address = row_base + col;
+                if (address >= 0x5E00 && address < 0x6640) {
+                    ram_64k[static_cast<size_t>(address)] = static_cast<uint8_t>(0x40U | glyph);
+                }
+            }
+        }
+        // Populate 40x25 live screen from camera X = 4 at row 0 ($6005..).
+        for (int row = 0; row < 25; ++row) {
+            for (int col = 0; col < 40; ++col) {
+                const int src = kViewportRow0Address + row * kMapStride + kCameraX + col;
+                ram_64k[static_cast<size_t>(kScreenAddress + row * 40 + col)] = ram_64k[static_cast<size_t>(src)];
+            }
+        }
+
+        ViceRipConfig config;
+        config.charsetOrBitmapAddress = kCharsetAddress;
+        config.screenRamAddress = kScreenAddress;
+        config.characterMode = static_cast<uint8_t>(State::CHARACTER_MODE_EXTENDED_COLOR);
+        config.tilesetMode = ViceTilesetMode::kStandard1x1;
+
+        const std::vector<MapDiscovery> maps = FindMapsMatchingLiveScreen(
+            ram_64k.data(),
+            color_ram.data(),
+            config,
+            { { 0x0800, 0x5600 }, { 0x6640, 0x99C0 } },
+            nullptr,
+            4);
+        QVERIFY(!maps.empty());
+        QCOMPARE(maps[0].width, kMapStride);
+        QCOMPARE(static_cast<int>(maps[0].address), 0x5E21);
     }
 }
 

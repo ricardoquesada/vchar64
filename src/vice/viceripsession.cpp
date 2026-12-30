@@ -234,6 +234,9 @@ void ViceRipSession::setSnapshot(std::shared_ptr<const ViceSnapshot> snapshot)
 {
     _snapshot = std::move(snapshot);
     _config.mapCropRect.reset();
+    _config.customTileTableOverride.clear();
+    _config.customMapCellsOverride.clear();
+    _config.customMapColorsOverride.clear();
     _extraCharsetAddresses.clear();
 
     if (!_snapshot) {
@@ -779,13 +782,13 @@ Result<std::unique_ptr<State>> ViceRipSession::buildFinalizedNewProjectState(
         const std::vector<uint16_t> extra_addresses = effectiveExtraCharsetAddresses();
         const uint8_t* const ram_64k = _snapshot->ramBankData(_config.ramBank);
         if (!extra_addresses.empty() && ram_64k != nullptr) {
-            const State::TileProperties props = result_state->getTileProperties();
+            const State::TileProperties tile_properties = result_state->getTileProperties();
             const bool is_arbitrary = result_state->isArbitraryTileLayout();
             const int default_tile_count = is_arbitrary
-                ? std::max(1, props.tileCount)
+                ? std::max(1, tile_properties.tileCount)
                 : result_state->maxTiles();
-            const size_t tile_area = static_cast<size_t>(props.size.width())
-                * static_cast<size_t>(props.size.height());
+            const size_t tile_area = static_cast<size_t>(tile_properties.size.width())
+                * static_cast<size_t>(tile_properties.size.height());
 
             std::vector<State::CharsetBank> banks;
             banks.reserve(1U + extra_addresses.size());
@@ -804,7 +807,7 @@ Result<std::unique_ptr<State>> ViceRipSession::buildFinalizedNewProjectState(
                 extra_bank.name = formatCharsetBankName(extra_address);
                 extra_bank.characterMode = result_state->characterMode();
                 extra_bank.foregroundColorMode = result_state->getForegroundColorMode();
-                extra_bank.tileProperties = props;
+                extra_bank.tileProperties = tile_properties;
                 if (is_arbitrary) {
                     extra_bank.tileProperties.tileCount = default_tile_count;
                 }

@@ -430,9 +430,9 @@ RippedMapData RipMapBuffers(
     // tile's top-left (x * W, y * H) screen cell and invert the active formula
     // (Linear, Interleaved, or 2D Sheet) back into a native tile index.
     if (!is_custom_map && config.tilesetMode == ViceTilesetMode::kFormulaic) {
-        const State::TileProperties formula_props = BuildFormulaicTileProperties(config);
-        const int tile_width = std::max(1, formula_props.size.width());
-        const int tile_height = std::max(1, formula_props.size.height());
+        const State::TileProperties formula_tile_properties = BuildFormulaicTileProperties(config);
+        const int tile_width = std::max(1, formula_tile_properties.size.width());
+        const int tile_height = std::max(1, formula_tile_properties.size.height());
         const bool is_ecm = (config.characterMode == static_cast<uint8_t>(State::CHARACTER_MODE_EXTENDED_COLOR));
         const int char_budget = FormulaicCharBudget(config.characterMode);
         for (int y = 0; y < map_height; ++y) {
@@ -452,7 +452,7 @@ RippedMapData RipMapBuffers(
                     top_left_char = static_cast<uint8_t>(top_left_char & 0x3FU);
                 }
                 const int tile_id = State::formulaTileFromCharIndex(
-                    formula_props,
+                    formula_tile_properties,
                     static_cast<int>(top_left_char),
                     char_budget);
                 result.mapCells[dest_index] = (tile_id >= 0 && tile_id < max_valid_cell)

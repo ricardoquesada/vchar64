@@ -77,41 +77,41 @@ struct InferredMapLayout {
 };
 
 // Precomputes 256x256 vertical and horizontal visual pixel-seam LUTs for a
-// 2,048-byte charset block. When `charset_2048` is null, returns tables filled
+// 2,048-byte charset block. When `charset2048` is null, returns tables filled
 // with -1 (no comparable edges) and all-false `nonEmptyGlyph` flags.
 [[nodiscard]] std::unique_ptr<CharsetSeamLuts> BuildCharsetSeamLuts(
-    const uint8_t* charset_2048,
-    bool is_multicolor);
+    const uint8_t* charset2048,
+    bool isMulticolor);
 
 // Classifies 256-byte pages containing 6502 code so tile and map scanners stop
-// before code regions. Returns `(start_address, 256)` byte ranges, or empty if
-// `ram_64k` is null.
+// before code regions. Returns `(startAddress, 256)` byte ranges, or empty if
+// `ram64k` is null.
 [[nodiscard]] std::vector<std::pair<int, int>> CollectBaselineCodeRanges(
-    const uint8_t* ram_64k);
+    const uint8_t* ram64k);
 
 // Searches 64 KiB RAM (`$0400..$FFFF`) for contiguous uncompressed 8-bit or
 // 16-bit LE maps (`kRowMajor`, `kRowMajorFlipY`, or `kColumnMajor`) matching
-// live 40x25 Screen RAM decoded through `active_config`.
+// live 40x25 Screen RAM decoded through `activeConfig`.
 //
 // Auto-excludes active Screen RAM, Charset, and non-overridden RAM Tile Table
-// in addition to `exclude_ranges`. Handles sub-tile scroll phases, clipped
+// in addition to `excludeRanges`. Handles sub-tile scroll phases, clipped
 // border tiles, color-narrowed tile aliases, ECM masking, and cancellation.
 //
 // Nullability and bounds:
-// - `ram_64k == nullptr` or `max_candidates <= 0` returns empty.
-// - `color_ram_1024 == nullptr` falls back to `active_config.colorRamAddress`
+// - `ram64k == nullptr` or `maxCandidates <= 0` returns empty.
+// - `colorRam1024 == nullptr` falls back to `activeConfig.colorRamAddress`
 //   (when `>= 0`) or `State::TILE_COLORS_DEFAULT`.
-// - `cancel_flag == nullptr` disables cooperative cancellation.
+// - `cancelFlag == nullptr` disables cooperative cancellation.
 //
-// Returns up to `max_candidates` discoveries ranked by match ratio and span, or
+// Returns up to `maxCandidates` discoveries ranked by match ratio and span, or
 // empty on cancellation, `pictureRipMode`, or non-contiguous/remapped maps.
 [[nodiscard]] std::vector<MapDiscovery> FindMapsMatchingLiveScreen(
-    const uint8_t* ram_64k,
-    const uint8_t* color_ram_1024,
-    const ViceRipConfig& active_config,
-    const std::vector<std::pair<int, int>>& exclude_ranges,
-    const std::atomic<bool>* cancel_flag = nullptr,
-    int max_candidates = 4);
+    const uint8_t* ram64k,
+    const uint8_t* colorRam1024,
+    const ViceRipConfig& activeConfig,
+    const std::vector<std::pair<int, int>>& excludeRanges,
+    const std::atomic<bool>* cancelFlag = nullptr,
+    int maxCandidates = 4);
 
 // Controls whether live-screen tileset detection also searches RAM for
 // matching uncompressed maps referencing the detected tileset.
@@ -125,67 +125,67 @@ enum class ReverseMapSearch {
 // for matching tile tables, and extracts formulaic or screen-composed tilesets.
 //
 // Nullability and options:
-// - `ram_64k == nullptr` returns an empty `LiveScreenTilesetOutput`.
-// - `color_ram_1024 == nullptr` falls back to `State::TILE_COLORS_DEFAULT` for
+// - `ram64k == nullptr` returns an empty `LiveScreenTilesetOutput`.
+// - `colorRam1024 == nullptr` falls back to `State::TILE_COLORS_DEFAULT` for
 //   extracted map colors and reverse-map color narrowing.
-// - `cancel_flag == nullptr` disables cooperative cancellation.
-// - `character_mode` takes a `State::CharacterMode` enumerator value (`0U` =
+// - `cancelFlag == nullptr` disables cooperative cancellation.
+// - `characterMode` takes a `State::CharacterMode` enumerator value (`0U` =
 //   Hi-Res; Extended Color Mode selects 64-character budgeting and `& 0x3F`
 //   screen masking).
-// - Set `reverse_map_search` to `ReverseMapSearch::kDisabled` when callers
+// - Set `reverseMapSearch` to `ReverseMapSearch::kDisabled` when callers
 //   discard `reverseLookupMaps` (for example, interactive Pass-B rescans).
 [[nodiscard]] LiveScreenTilesetOutput DetectLiveScreenTilesets(
-    const uint8_t* ram_64k,
-    const uint8_t* color_ram_1024,
-    uint16_t screen_ram_address,
-    uint16_t charset_address,
-    const std::vector<std::pair<int, int>>& exclude_ranges,
-    const std::atomic<bool>* cancel_flag = nullptr,
-    uint8_t character_mode = 0U,
-    ReverseMapSearch reverse_map_search = ReverseMapSearch::kEnabled);
+    const uint8_t* ram64k,
+    const uint8_t* colorRam1024,
+    uint16_t screenRamAddress,
+    uint16_t charsetAddress,
+    const std::vector<std::pair<int, int>>& excludeRanges,
+    const std::atomic<bool>* cancelFlag = nullptr,
+    uint8_t characterMode = 0U,
+    ReverseMapSearch reverseMapSearch = ReverseMapSearch::kEnabled);
 
 // Scans 64 KiB RAM for dormant multi-character tile tables paired with
-// `charset_address` and optional `paired_maps`, ranking candidates by visual
+// `charsetAddress` and optional `pairedMaps`, ranking candidates by visual
 // pixel-seam periodicity, span weight, and map-edge coherence.
 //
-// Returns empty when `ram_64k == nullptr` or `max_candidates <= 0`. Passing
-// `cancel_flag == nullptr` disables cooperative cancellation.
+// Returns empty when `ram64k == nullptr` or `maxCandidates <= 0`. Passing
+// `cancelFlag == nullptr` disables cooperative cancellation.
 [[nodiscard]] std::vector<TilesetDiscovery> DetectDormantTileTables(
-    const uint8_t* ram_64k,
-    uint16_t charset_address,
-    const CharsetSeamLuts& seam_luts,
-    const std::vector<MapDiscovery>& paired_maps,
-    const std::vector<std::pair<int, int>>& exclude_ranges,
-    const std::atomic<bool>* cancel_flag = nullptr,
-    int max_candidates = 6);
+    const uint8_t* ram64k,
+    uint16_t charsetAddress,
+    const CharsetSeamLuts& seamLuts,
+    const std::vector<MapDiscovery>& pairedMaps,
+    const std::vector<std::pair<int, int>>& excludeRanges,
+    const std::atomic<bool>* cancelFlag = nullptr,
+    int maxCandidates = 6);
 
 // Evaluates a 2 KiB charset directly for native VChar64 Formulaic tile
 // structure (Linear, Interleaved, and 2D Charset Sheet) using precomputed
 // visual pixel-seam LUTs and optional paired dormant maps.
 //
 // Nullability and options:
-// - `ram_64k == nullptr` or `max_candidates <= 0` returns empty.
-// - `character_mode` takes a `State::CharacterMode` enumerator value (`0U` =
+// - `ram64k == nullptr` or `maxCandidates <= 0` returns empty.
+// - `characterMode` takes a `State::CharacterMode` enumerator value (`0U` =
 //   Hi-Res; Extended Color Mode selects the 64-character budget).
-// - `cancel_flag == nullptr` disables cooperative cancellation.
+// - `cancelFlag == nullptr` disables cooperative cancellation.
 [[nodiscard]] std::vector<TilesetDiscovery> DetectFormulaicCharsets(
-    const uint8_t* ram_64k,
-    uint16_t charset_address,
-    uint8_t character_mode,
-    const CharsetSeamLuts& seam_luts,
-    const std::vector<MapDiscovery>& paired_maps,
-    const std::atomic<bool>* cancel_flag = nullptr,
-    int max_candidates = 2);
+    const uint8_t* ram64k,
+    uint16_t charsetAddress,
+    uint8_t characterMode,
+    const CharsetSeamLuts& seamLuts,
+    const std::vector<MapDiscovery>& pairedMaps,
+    const std::atomic<bool>* cancelFlag = nullptr,
+    int maxCandidates = 2);
 
 // Evaluates inter-tile visual pixel-seam continuity across non-identical
-// adjacent cells in `map_discovery` to infer `kRowMajor`, `kRowMajorFlipY`, or
+// adjacent cells in `mapDiscovery` to infer `kRowMajor`, `kRowMajorFlipY`, or
 // `kColumnMajor` for either RAM-backed or Formulaic tilesets. Returns an
-// unconfident default result when `ram_64k == nullptr`.
+// unconfident default result when `ram64k == nullptr`.
 [[nodiscard]] InferredMapLayout InferMapLayoutByVisualSeams(
-    const uint8_t* ram_64k,
-    const MapDiscovery& map_discovery,
+    const uint8_t* ram64k,
+    const MapDiscovery& mapDiscovery,
     const TilesetDiscovery& tileset,
-    const CharsetSeamLuts& seam_luts) noexcept;
+    const CharsetSeamLuts& seamLuts) noexcept;
 
 } // namespace vchar64::vice
 

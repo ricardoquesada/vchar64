@@ -331,7 +331,7 @@ struct RippedPaletteData {
     const ViceRipConfig& config);
 
 // Extracts TileProperties and _tileTable (1,000 Bitmap cells, Arbitrary tile
-// table, or 1x1 Formulaic).
+// table, 1x1 Standard, or multi-char Formulaic Linear/Interleaved/Sheet).
 [[nodiscard]] RippedTilesetData RipTilesetTable(
     const uint8_t* ram64k,
     const ViceRipConfig& config);

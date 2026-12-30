@@ -91,7 +91,8 @@ public:
     ViceRipSession& operator=(const ViceRipSession&) = delete;
 
     // Binds a new immutable snapshot (or nullptr to reset) and marks kAll
-    // dirty. Clears any session-only extra charset addresses.
+    // dirty. Clears any carried-over map crop, custom live-screen overrides,
+    // and session-only extra charset addresses.
     void setSnapshot(std::shared_ptr<const ViceSnapshot> snapshot);
     // Returns the currently bound immutable ViceSnapshot (may be null).
     [[nodiscard]] const std::shared_ptr<const ViceSnapshot>& snapshot() const noexcept;
@@ -179,7 +180,7 @@ public:
         const QString& bankNamePrefix = QString()) const;
 
 private:
-    void runFullRebuild(const uint8_t* ram_64k, const std::array<uint8_t, 64>& effective_vic);
+    void runFullRebuild(const uint8_t* ram64k, const std::array<uint8_t, 64>& effectiveVic);
 
     std::shared_ptr<const ViceSnapshot> _snapshot;
     ViceRipConfig _config { };

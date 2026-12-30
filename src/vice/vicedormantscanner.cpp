@@ -367,8 +367,10 @@ struct EvaluatedDormantTable {
 
 // Evaluates a single candidate RAM tile table window `[address, address +
 // tile_count * tile_width * tile_height)` using precomputed visual pixel-seam
-// LUTs and optional paired map-edge coherence. Returns `valid == false` when
-// glyph coverage, diversity, or vertical seam periodicity gates fail.
+// LUTs and optional paired map-edge coherence. Callers pre-validate non-empty
+// glyph coverage (`>= 0.70`) and distinct character diversity (`>= 12`) once
+// per `(address, table_bytes)` window before iterating tile layouts. Returns
+// `valid == false` when vertical seam periodicity gates fail.
 [[nodiscard]] EvaluatedDormantTable EvaluateDormantTileWindow(
     const uint8_t* ram_64k,
     int address,
@@ -384,25 +386,6 @@ struct EvaluatedDormantTable {
     const int tile_area = tile_width * tile_height;
     const int table_bytes = tile_count * tile_area;
     if (address < 0 || table_bytes < 64 || (address + table_bytes) > kRamSizeBytes) {
-        return result;
-    }
-
-    // Verify non-empty glyph coverage and distinct character diversity.
-    std::array<uint8_t, 256> seen_chars { };
-    int distinct_chars = 0;
-    int non_empty_bytes = 0;
-    for (int offset = 0; offset < table_bytes; ++offset) {
-        const uint8_t char_index = ram_64k[address + offset];
-        if (seen_chars[char_index] == 0U) {
-            seen_chars[char_index] = 1U;
-            ++distinct_chars;
-        }
-        if (seam_luts.nonEmptyGlyph[char_index]) {
-            ++non_empty_bytes;
-        }
-    }
-    const double coverage = static_cast<double>(non_empty_bytes) / static_cast<double>(table_bytes);
-    if (coverage < 0.70 || distinct_chars < 12) {
         return result;
     }
 
@@ -873,6 +856,14 @@ std::vector<TilesetDiscovery> DetectDormantTileTables(
     }
 
     const std::vector<uint8_t> excluded = BuildExclusionMask(exclude_ranges);
+    // Heap-allocated 65,537-entry prefix sum so glyph coverage evaluates in
+    // O(1) per window without consuming QThreadPool worker stack.
+    std::vector<int> non_empty_prefix(static_cast<size_t>(kRamSizeBytes) + 1U, 0);
+    for (int byte_offset = 0; byte_offset < kRamSizeBytes; ++byte_offset) {
+        non_empty_prefix[static_cast<size_t>(byte_offset + 1)]
+            = non_empty_prefix[static_cast<size_t>(byte_offset)]
+            + (seam_luts.nonEmptyGlyph[ram_64k[byte_offset]] ? 1 : 0);
+    }
 
     // Build deduplicated target (tile_count, paired_map) pairs.
     std::vector<CountHypothesis> count_hypotheses;
@@ -924,13 +915,34 @@ std::vector<TilesetDiscovery> DetectDormantTileTables(
                 const int tile_width = tile_dimensions.width;
                 const int tile_height = tile_dimensions.height;
                 const int table_bytes = hypothesis.tile_count * tile_width * tile_height;
-                if (address + table_bytes > kRamSizeBytes || table_bytes > 16384) {
+                if (table_bytes < 64 || address + table_bytes > kRamSizeBytes || table_bytes > 16384) {
                     continue;
                 }
                 if (paired_start >= 0 && address < paired_end && (address + table_bytes) > paired_start) {
                     continue;
                 }
+                const int non_empty_bytes = non_empty_prefix[static_cast<size_t>(address + table_bytes)]
+                    - non_empty_prefix[static_cast<size_t>(address)];
+                const double coverage = static_cast<double>(non_empty_bytes) / static_cast<double>(table_bytes);
+                if (coverage < 0.70) {
+                    continue;
+                }
                 if (OverlapsExcluded(excluded, address, table_bytes)) {
+                    continue;
+                }
+                std::array<uint8_t, 256> seen_chars { };
+                int distinct_chars = 0;
+                for (int offset = 0; offset < table_bytes; ++offset) {
+                    const uint8_t char_index = ram_64k[address + offset];
+                    if (seen_chars[char_index] == 0U) {
+                        seen_chars[char_index] = 1U;
+                        ++distinct_chars;
+                        if (distinct_chars >= 12) {
+                            break;
+                        }
+                    }
+                }
+                if (distinct_chars < 12) {
                     continue;
                 }
 
@@ -1146,15 +1158,15 @@ InferredMapLayout InferMapLayoutByVisualSeams(
     if (flip_y_score > row_major_score + 0.008 && flip_y_score >= column_major_score) {
         result.layout = ViceMapLayout::kRowMajorFlipY;
         result.confident = true;
-        result.margin = flip_y_score - row_major_score;
+        result.margin = flip_y_score - std::max(row_major_score, column_major_score);
     } else if (column_major_score > std::max(row_major_score, flip_y_score) + 0.030) {
         result.layout = ViceMapLayout::kColumnMajor;
         result.confident = true;
         result.margin = column_major_score - std::max(row_major_score, flip_y_score);
-    } else if (row_major_score > flip_y_score + 0.008) {
+    } else if (row_major_score > flip_y_score + 0.008 && row_major_score >= column_major_score) {
         result.layout = ViceMapLayout::kRowMajor;
         result.confident = true;
-        result.margin = row_major_score - flip_y_score;
+        result.margin = row_major_score - std::max(flip_y_score, column_major_score);
     }
 
     return result;

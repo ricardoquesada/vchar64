@@ -210,7 +210,14 @@ private:
         }
     }
 
-    if (selection.importTileset) {
+    const bool adds_primary_bank = selection.importCharset
+        && (selection.charsetMode == vchar64::ViceCharsetMergeMode::kAddNewBank);
+    const bool apply_bitmap_arbitrary_tileset = adds_primary_bank
+        && !selection.importTileset
+        && effective_is_bitmap
+        && (payload.tileProperties.layoutMode == State::TILE_LAYOUT_ARBITRARY);
+
+    if (selection.importTileset || apply_bitmap_arbitrary_tileset) {
         const State::TileProperties& tile_properties = payload.tileProperties;
         if (!State::isValidTileProperties(tile_properties, effective_mode)) {
             return vchar64::Result<void>::err(
@@ -235,7 +242,7 @@ private:
                         .arg(tile_properties.size.width())
                         .arg(tile_properties.size.height()));
             }
-            const int char_limit = cross_mode_new_bank
+            const int char_limit = adds_primary_bank
                 ? std::max(1, static_cast<int>(payload.charset.size() / 8U))
                 : target.activeCharCount();
             for (const uint16_t entry : payload.tileTable) {
@@ -762,15 +769,54 @@ Result<ImportReport> ApplyViceMergeToState(
 
     int primary_bank_index = target.activeBankIndex();
 
+    const bool apply_bitmap_arbitrary_tileset = adds_primary_bank
+        && !selection.importTileset
+        && State::isBitmapMode(payload.characterMode)
+        && (payload.tileProperties.layoutMode == State::TILE_LAYOUT_ARBITRARY);
+
     // 1. Primary charset: either add a new bank (becoming active) or replace
     //    the active bank's glyph bytes while preserving metadata and maps.
     if (adds_primary_bank) {
+        const bool payload_is_bitmap = State::isBitmapMode(payload.characterMode);
         const std::optional<State::CharacterMode> bank_mode = payload.characterMode;
-        const std::optional<State::ForegroundColorMode> bank_fg_mode = payload.foregroundColorMode;
-        const std::optional<State::TileProperties> bank_tile_props
-            = State::isValidTileProperties(payload.tileProperties, payload.characterMode)
-            ? std::optional<State::TileProperties>(payload.tileProperties)
-            : std::nullopt;
+        std::optional<State::ForegroundColorMode> bank_fg_mode;
+        if (payload_is_bitmap || selection.importTileset) {
+            bank_fg_mode = payload.foregroundColorMode;
+        } else if (selection.importMap && !payload.colorCells.empty()) {
+            // Preserve per-cell $D800 map colors on the new bank without
+            // stamping unimported PER_TILE / PER_CHAR_DEF tileset color modes.
+            if (payload.foregroundColorMode == State::FOREGROUND_COLOR_PER_TILE
+                || payload.foregroundColorMode == State::FOREGROUND_COLOR_PER_CHAR_DEF) {
+                bank_fg_mode = State::FOREGROUND_COLOR_PER_CHAR;
+            } else {
+                bank_fg_mode = payload.foregroundColorMode;
+            }
+        }
+
+        std::optional<State::TileProperties> bank_tile_properties;
+        if (payload_is_bitmap || selection.importTileset) {
+            bank_tile_properties = State::isValidTileProperties(payload.tileProperties, payload.characterMode)
+                ? std::optional<State::TileProperties>(payload.tileProperties)
+                : std::optional<State::TileProperties>(
+                      State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 });
+        } else {
+            // Never create an Arbitrary bank with an all-zero tile table when
+            // no tileset was imported; keep compatible Formulaic geometry or
+            // fall back cleanly to 1x1 Formulaic.
+            const State::TileProperties current_tile_properties = target.getTileProperties();
+            if (cross_mode_new_bank
+                && selection.importMap
+                && !compatibility.canMergeMap
+                && payload.tileProperties.layoutMode != State::TILE_LAYOUT_ARBITRARY
+                && State::isValidTileProperties(payload.tileProperties, payload.characterMode)) {
+                bank_tile_properties = payload.tileProperties;
+            } else if (current_tile_properties.layoutMode != State::TILE_LAYOUT_ARBITRARY
+                && State::isValidTileProperties(current_tile_properties, payload.characterMode)) {
+                bank_tile_properties = current_tile_properties;
+            } else {
+                bank_tile_properties = State::TileProperties { QSize(1, 1), 1, State::TILE_LAYOUT_FORMULA, 0 };
+            }
+        }
         primary_bank_index = target.addCharsetBank(
             payload.primaryCharsetBankName,
             /*duplicateFromBank=*/-1,
@@ -779,7 +825,7 @@ Result<ImportReport> ApplyViceMergeToState(
             /*assignToRoom=*/-1,
             bank_mode,
             bank_fg_mode,
-            bank_tile_props);
+            bank_tile_properties);
         report.bytesRead += static_cast<qint64>(payload.charset.size());
     } else if (replace_primary_charset) {
         target.replaceCharset(payload.charset);
@@ -788,7 +834,9 @@ Result<ImportReport> ApplyViceMergeToState(
 
     // 2. Tileset replacement on the active bank (`primary_bank_index`, running
     //    before map merge so newly imported maps target the incoming tile
-    //    geometry and tile count).
+    //    geometry and tile count). Also populates Arbitrary Bitmap Picture Rip
+    //    tile tables ({0..999}) when creating a new Bitmap bank with
+    //    importTileset unchecked.
     if (selection.importTileset && WillTilesetMergeMutate(target, payload)) {
         const State::TileColorsBuffer* tile_colors = (payload.hasExplicitTileOrCharColors && !payload.tileColors.empty())
             ? &payload.tileColors
@@ -809,6 +857,14 @@ Result<ImportReport> ApplyViceMergeToState(
             char_colors,
             foreground_mode);
         report.bytesRead += static_cast<qint64>(payload.tileTable.size());
+    } else if (apply_bitmap_arbitrary_tileset && target.tileTable() != payload.tileTable) {
+        target.replaceTileset(
+            payload.tileProperties,
+            payload.tileTable,
+            nullptr,
+            nullptr,
+            nullptr);
+        report.bytesRead += static_cast<qint64>(payload.tileTable.size());
     }
 
     // 3. Character materials replacement (4-bit per-char collision/property tags)
@@ -820,20 +876,24 @@ Result<ImportReport> ApplyViceMergeToState(
 
     // 4. Map merge (runs BEFORE VIC colors so newly added tabs update base project pens
     //    instead of mutating a previous map's MapColorOverride). When replacing the active
-    //    map alongside a new/merged primary bank, bind the active map (and clear stale
-    //    room bank overrides) BEFORE painting cells so `mapPaintCells()` clamps against
-    //    `primary_bank_index` rather than the previous bank. New map tabs bind to
-    //    `primary_bank_index` atomically inside `addImportedMap()`.
+    //    map, bind it to `primary_bank_index` (matching what CheckViceMergeCompatibility()
+    //    validated against `_activeBankIndex`) and clear stale room bank overrides BEFORE
+    //    painting cells so `mapPaintCells()` clamps against `primary_bank_index` rather
+    //    than a previous bank. New map tabs bind to `primary_bank_index` atomically inside
+    //    `addImportedMap()`.
     if (selection.importMap) {
-        const bool bind_replace_to_primary = target.supportsCharsetBanks()
-            && primary_bank_index >= 0
-            && (adds_primary_bank || selection.importCharset || selection.importTileset);
         if (selection.mapMode == ViceMapMergeMode::kReplaceActiveMap
-            && bind_replace_to_primary) {
-            if (target.hasRoomBankOverrides(target.getMapIndex())) {
-                target.clearRoomBankOverridesForMap(target.getMapIndex());
+            && target.supportsCharsetBanks()
+            && primary_bank_index >= 0) {
+            const int active_map_index = target.getMapIndex();
+            const bool bank_changed = (target.mapBankIndex(active_map_index) != primary_bank_index);
+            if ((bank_changed || adds_primary_bank || selection.importCharset || selection.importTileset)
+                && target.hasRoomBankOverrides(active_map_index)) {
+                target.clearRoomBankOverridesForMap(active_map_index);
             }
-            target.setMapBankIndex(target.getMapIndex(), primary_bank_index);
+            if (bank_changed) {
+                target.setMapBankIndex(active_map_index, primary_bank_index);
+            }
         }
         ApplyMapMerge(target, payload, selection, primary_bank_index, report);
     }
@@ -845,18 +905,38 @@ Result<ImportReport> ApplyViceMergeToState(
 
     // 6. Additional opt-in charsets appended as clean charset-only banks.
     //    Runs after tileset updates so extra banks inherit the final primary
-    //    bank geometry/mode, then restores active bank focus to `primary_bank_index`.
+    //    bank geometry, mode, and arbitrary tile table, then restores active
+    //    bank focus to `primary_bank_index`.
     if (adds_extra_banks) {
+        const State::CharacterMode extra_bank_mode = target.characterModeForBank(primary_bank_index);
+        const State::ForegroundColorMode extra_bank_fg_mode = target.foregroundColorModeForBank(primary_bank_index);
+        const State::TileProperties extra_bank_tile_properties = target.tilePropertiesForBank(primary_bank_index);
+        // Copy by value before addCharsetBank() swaps live active-bank buffers.
+        const std::vector<uint16_t> extra_bank_tile_table
+            = (extra_bank_tile_properties.layoutMode == State::TILE_LAYOUT_ARBITRARY)
+            ? target.getTileTableForBank(primary_bank_index)
+            : std::vector<uint16_t> { };
         for (const ViceExtraCharsetBank& extra_bank : payload.extraCharsetBanks) {
-            static_cast<void>(target.addCharsetBank(
+            const int added_bank_index = target.addCharsetBank(
                 extra_bank.name,
                 /*duplicateFromBank=*/-1,
                 &extra_bank.charset,
                 /*assignToMap=*/-1,
                 /*assignToRoom=*/-1,
-                payload.characterMode,
-                payload.foregroundColorMode,
-                target.tilePropertiesForBank(primary_bank_index)));
+                extra_bank_mode,
+                extra_bank_fg_mode,
+                extra_bank_tile_properties);
+            if (added_bank_index >= 0
+                && extra_bank_tile_properties.layoutMode == State::TILE_LAYOUT_ARBITRARY
+                && !extra_bank_tile_table.empty()
+                && target.tileTable() != extra_bank_tile_table) {
+                target.replaceTileset(
+                    extra_bank_tile_properties,
+                    extra_bank_tile_table,
+                    nullptr,
+                    nullptr,
+                    nullptr);
+            }
             report.bytesRead += static_cast<qint64>(extra_bank.charset.size());
         }
         if (primary_bank_index >= 0 && primary_bank_index < target.bankCount()) {
