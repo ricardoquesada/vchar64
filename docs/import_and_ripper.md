@@ -137,7 +137,7 @@ Open **`File -> Import TTF Font...`** or drop a `.ttf` or `.otf` file onto the m
 ![TrueType Font Import Dialog](assets/screenshot_import_ttf.png)
 
 /// caption
-TrueType Font Importer (`File -> Import TTF Font...`) converting `Arial Bold.ttf` into a `2×2` (`16×16 px`) Hi-Res alphanumeric font with live optical kerning ([`examples/demo_ttf_font_kerning_2x2.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_ttf_font_kerning_2x2.vchar64proj)).
+TrueType Font Importer (`File -> Import TTF Font...`) converting `Georgia Bold.ttf` into an `8×7` (`64×56 px`) Bitmap Hi-Res alphanumeric font with live optical kerning.
 ///
 
 ### Import TTF Font Options

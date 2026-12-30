@@ -7459,7 +7459,38 @@ void TestGuiWorkflows::testCaptureDocumentationScreenshots()
         }
     }
 
-    // Shot 12 & 13: TrueType Font Import Dialog + Font Kerning Editor + exact imported TTF project!
+    // Shot 12: TrueType Font Import Dialog showcasing an 8x7 (64x56 px) Bitmap Hi-Res serif font!
+    {
+        ImportFontDialog font_dialog(main_window);
+        const QString georgia_path = QStringLiteral("/System/Library/Fonts/Supplemental/Georgia Bold.ttf");
+        if (QFileInfo::exists(georgia_path)) {
+            font_dialog.setFontFilepath(georgia_path);
+        }
+        QComboBox* const preset_combo = font_dialog.findChild<QComboBox*>(QStringLiteral("comboPreset"));
+        QVERIFY(preset_combo != nullptr);
+        preset_combo->setCurrentIndex(1); // Alphanumeric
+        QComboBox* const mode_combo = font_dialog.findChild<QComboBox*>(QStringLiteral("comboCharacterMode"));
+        QVERIFY(mode_combo != nullptr);
+        mode_combo->setCurrentIndex(1); // Bitmap Hi-Res
+        QSpinBox* const height_spin = font_dialog.findChild<QSpinBox*>(QStringLiteral("spinTileHeight"));
+        QVERIFY(height_spin != nullptr);
+        height_spin->setValue(7);
+        QLineEdit* const sample_edit = font_dialog.findChild<QLineEdit*>(QStringLiteral("lineEditKerningSample"));
+        QVERIFY(sample_edit != nullptr);
+        sample_edit->setText(QStringLiteral("VCHAR64!"));
+        QPushButton* const import_button = font_dialog.findChild<QPushButton*>(QStringLiteral("pushButtonImport"));
+        QLabel* const tile_stats_label = font_dialog.findChild<QLabel*>(QStringLiteral("labelTileStats"));
+        QVERIFY(import_button != nullptr);
+        QVERIFY(tile_stats_label != nullptr);
+        font_dialog.show();
+        QTRY_VERIFY_WITH_TIMEOUT(
+            import_button->isEnabled() && tile_stats_label->text().contains(QStringLiteral("x7 chars")),
+            5000);
+        QApplication::processEvents();
+        SaveScreenshotIfRequested(&font_dialog, QStringLiteral("screenshot_import_ttf.png"));
+    }
+
+    // Shot 13: Font Kerning Editor + exact 2x2 Hi-Res imported TTF demo project!
     {
         ImportFontDialog font_dialog(main_window);
         const QString ttf_path = QStringLiteral("/System/Library/Fonts/Supplemental/Arial Bold.ttf");
@@ -7482,7 +7513,6 @@ void TestGuiWorkflows::testCaptureDocumentationScreenshots()
             import_button->isEnabled() && tile_stats_label->text().contains(QStringLiteral("x2 chars")),
             5000);
         QApplication::processEvents();
-        SaveScreenshotIfRequested(&font_dialog, QStringLiteral("screenshot_import_ttf.png"));
 
         // Click Import directly so the saved .vchar64proj and FontKerningDialog match the dialog 100%!
         import_button->click();

@@ -59,7 +59,7 @@ Inspect charset editing, TrueType font import, level maps, Room Grids, multi-map
     ![TrueType Font Import Dialog](assets/screenshot_import_ttf.png){ loading=lazy }
 
     /// caption
-    TrueType Font Importer generating [`examples/demo_ttf_font_kerning_2x2.vchar64proj`](https://github.com/ricardoquesada/vchar64/blob/main/examples/demo_ttf_font_kerning_2x2.vchar64proj) as a `2×2` Hi-Res alphanumeric font with live kerned preview.
+    TrueType Font Importer converting `Georgia Bold.ttf` into an `8×7` (`64×56 px`) Bitmap Hi-Res alphanumeric font with live kerned preview.
     ///
 
 === "Main Workspace"
